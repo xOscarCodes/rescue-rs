@@ -50,6 +50,9 @@ impl Header {
             ),
         )?;
         // Preserve fingerprints of conventional scans from earlier builds.
+        if opts.photorec_compat {
+            serde_json::to_writer(&mut strategy, &"photorec_compat")?;
+        }
         if opts.mode_ext2 {
             serde_json::to_writer(&mut strategy, &("mode_ext2", opts.fragment_block_size))?;
         }

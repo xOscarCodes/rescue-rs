@@ -60,10 +60,10 @@ def reference(photorec, src, hints):
     return outputs
 
 
-def candidate(rescue, src, key):
+def candidate(rescue, src, key, mode):
     folder = Path("rust")
     formats = ",".join(sorted({key, "png"}))
-    hits = findings(rescue, "recover", src, "-o", folder, "--extended", "--threads", "1",
+    hits = findings(rescue, "recover", src, "-o", folder, mode, "--threads", "1",
                     "--alignment", str(SECTOR), "--formats", formats)
     outputs = {}
     for hit in hits:
@@ -85,7 +85,7 @@ def classify(c, rust):
     return "same" if c[0] == rust[0] else "different suffix"
 
 
-def compare(index, rule, hints, photorec, rescue):
+def compare(index, rule, hints, photorec, rescue, mode):
     image = fixture(rule)
     with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
         src = Path("probe.dd")
@@ -94,7 +94,7 @@ def compare(index, rule, hints, photorec, rescue):
         c = reference(photorec, src, hints)
         if src.read_bytes() != image:
             raise ValueError("PhotoRec modified the input")
-        rust, integrity = candidate(rescue, src, rule["key"])
+        rust, integrity = candidate(rescue, src, rule["key"], mode)
         if src.read_bytes() != image:
             raise ValueError("Rescue modified the input")
     rows = []
@@ -121,7 +121,11 @@ def main():
     reference_bin = os.environ.get("REFERENCE_BIN")
     parser.add_argument("--photorec", type=Path, help="trusted PhotoRec binary",
                         default=Path(reference_bin) / "photorec" if reference_bin else None)
+    parser.add_argument("--photorec-compat", action="store_true",
+                        help="enable the opt-in fallback reader and original suffixes")
     args = parser.parse_args()
+    mode = "--photorec-compat" if args.photorec_compat else "--extended"
+    print("scan mode", mode)
     if args.photorec is None:
         parser.error("provide --photorec or set REFERENCE_BIN")
     if args.output.exists():
@@ -143,7 +147,7 @@ def main():
         for index, rule in enumerate(rules):
             if rule["recover"]:
                 try:
-                    rows.extend(compare(index, rule, families[rule["key"]], photorec, rescue))
+                    rows.extend(compare(index, rule, families[rule["key"]], photorec, rescue, mode))
                 except Exception as exc:
                     raise RuntimeError(f"registration {index} ({rule['hint']})") from exc
     save(args.output, rows)

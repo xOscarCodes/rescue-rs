@@ -10,7 +10,9 @@ use std::{
 };
 
 fn name(offset: u64, ext: &str, integrity: Integrity, fragmented: bool) -> io::Result<String> {
-    if !(1..=16).contains(&ext.len()) || !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
+    if !(1..=16).contains(&ext.len())
+        || (!matches!(ext, "cp_" | "DS_Store") && !ext.bytes().all(|c| c.is_ascii_alphanumeric()))
+    {
         return Err(invalid("invalid file extension"));
     }
     let suffix = match integrity {

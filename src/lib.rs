@@ -86,6 +86,9 @@ pub struct Options {
     pub embedded: bool,
     pub partial: bool,
     pub extended: bool,
+    /// Include extended signatures and PhotoRec's more permissive estimated
+    /// recoveries. Does not change identification or override fragment rejection.
+    pub photorec_compat: bool,
     /// Only scan free runs of the volume starting at offset.
     pub unallocated: bool,
     /// Try bounded, format-validated recovery across multiple physical runs.
@@ -117,6 +120,7 @@ impl Default for Options {
             embedded: false,
             partial: false,
             extended: false,
+            photorec_compat: false,
             unallocated: false,
             fragments: false,
             mode_ext2: false,

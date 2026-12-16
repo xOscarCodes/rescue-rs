@@ -152,7 +152,17 @@ pub(crate) fn list(extended: bool) -> Vec<Format> {
     registry(extended).0.into_values().collect()
 }
 pub(crate) fn signatures(opts: &Options) -> io::Result<Vec<Signature>> {
-    select(opts, registry(opts.extended))
+    let mut signatures = select(opts, registry(opts.extended || opts.photorec_compat))?;
+    if opts.photorec_compat && signatures.iter().any(|s| s.structured && s.key == "ogg") {
+        // The compatibility reader can also recover streams missing the BOS page.
+        signatures.push(Signature {
+            key: "ogg".into(),
+            offset: 0,
+            magic: b"OggS\0".to_vec(),
+            structured: true,
+        });
+    }
+    Ok(signatures)
 }
 
 pub(crate) fn identify_signatures(opts: &Options) -> io::Result<Vec<Signature>> {
@@ -209,6 +219,18 @@ fn select(opts: &Options, (mut list, mut sigs): Registry) -> io::Result<Vec<Sign
     }
     Ok(sigs)
 }
+// Preserve the upstream spelling without changing selector names. Several
+// different families share a case-folded selector, including DB and db.
+pub(crate) fn upstream_suffix(sig: &Signature, extension: &mut String) {
+    match (sig.key.as_str(), extension.as_str()) {
+        ("db", "db") if sig.offset == 0 => *extension = "DB".into(),
+        ("cp", "cp") => *extension = "cp_".into(),
+        ("dsstore", "dsstore") => *extension = "DS_Store".into(),
+        ("myi", "myi") => *extension = "MYI".into(),
+        _ => (),
+    }
+}
+
 pub(crate) fn probe(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
     if boundaries::supplemental(s) {
         return boundaries::measure(s, v, None);

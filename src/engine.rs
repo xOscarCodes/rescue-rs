@@ -103,8 +103,10 @@ impl Scanner {
         // Reuse the automaton across disk images in long-running library and GUI sessions.
         static SCANNERS: [OnceLock<Arc<Scanner>>; 2] = [OnceLock::new(), OnceLock::new()];
         let cache = &SCANNERS[opts.extended as usize];
-        let standard =
-            opts.formats.is_empty() && opts.signature_file.is_none() && opts.alignment.is_none();
+        let standard = !opts.photorec_compat
+            && opts.formats.is_empty()
+            && opts.signature_file.is_none()
+            && opts.alignment.is_none();
         if standard && let Some(scanner) = cache.get() {
             Self::validate_options(opts, scanner.overlap)?;
             return Ok(scanner.clone());
@@ -363,12 +365,17 @@ impl Scanner {
     }
 }
 
+struct Recheck {
+    signature: Signature,
+    original: u64,
+    compatibility_reader: bool,
+}
 struct Candidate {
     text: bool,
     offset: u64,
     minimum: u64,
     // Keep the original validator and size only for native estimates.
-    recheck: Option<(Signature, u64)>,
+    recheck: Option<Recheck>,
     extent: Extent,
     runs: Vec<Fragment>,
 }
@@ -489,14 +496,27 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             // cut away fields that justified this estimate. Repeat the same
             // checks on the shorter view, under the original read budget.
             if tail.extent.size >= tail.minimum
-                && let Some((sig, original)) = &tail.recheck
-                && tail.extent.size < *original
+                && let Some(check) = &tail.recheck
+                && tail.extent.size < check.original
             {
                 let view = View::new(self.image, tail.offset, tail.extent.size, self.cancel)?
                     .with_probe_budget(&self.probe_bytes_left);
-                tail.extent.size = match catalog::probe(sig, &view) {
-                    Ok(Some(e)) if e.size <= view.len() && e.extension == tail.extent.extension => {
-                        e.size
+                let sig = &check.signature;
+                let result = if check.compatibility_reader {
+                    compat::probe(sig, &view)
+                } else {
+                    catalog::probe(sig, &view)
+                };
+                tail.extent.size = match result {
+                    Ok(Some(mut e)) if e.size <= view.len() => {
+                        if self.opts.photorec_compat {
+                            catalog::upstream_suffix(sig, &mut e.extension);
+                        }
+                        if e.extension == tail.extent.extension {
+                            e.size
+                        } else {
+                            0
+                        }
                     }
                     Ok(_) => 0,
                     Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => 0,
@@ -538,8 +558,43 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         let limit = (self.end - offset).min(self.opts.max_file_size);
         let view = View::new(source, offset, limit, self.cancel)?
             .with_probe_budget(&self.probe_bytes_left);
+        // A data sector immediately after a TAR header belongs to that member.
+        // Only compatibility recovery mirrors this PhotoRec suppression rule.
+        let pending = self.pending.as_ref().and_then(|p| {
+            p.recheck
+                .as_ref()
+                .filter(|c| c.compatibility_reader)
+                .map(|c| (p.offset, c.signature.key.as_str()))
+        });
+        if !self.opts.embedded
+            && let Some((start, "tar")) = pending
+            && offset - start >= 512
+        {
+            let mut header = [0; 512];
+            View::new(source, offset - 512, 512, self.cancel)?
+                .with_probe_budget(&self.probe_bytes_left)
+                .read_at(0, &mut header)?;
+            if compat::tar_header(&header) {
+                return Ok(None);
+            }
+        }
         for (index, &(_, id)) in hits.iter().enumerate() {
             let sig = &scanner.signatures[id as usize];
+            if sig.structured
+                && let Some((_, family)) = pending
+                && family == sig.key
+            {
+                if family == "tar" && !self.opts.embedded {
+                    continue;
+                }
+                if family == "ogg" && limit >= 6 {
+                    let mut flags = [0];
+                    view.read_at(5, &mut flags)?;
+                    if flags[0] & 2 == 0 {
+                        continue;
+                    }
+                }
+            }
             let text = matches!(sig.key.as_str(), "txt" | "fasttxt" | "snz") && sig.structured;
             if text && self.pending.as_ref().is_some_and(|c| c.text) {
                 continue;
@@ -570,10 +625,10 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                     Ok(v) => (v.filter(|e| (minimum..=limit).contains(&e.size)), false),
                 };
                 let mut runs = Vec::new();
-                if (self.opts.fragments || self.opts.mode_ext2)
+                let fragment_search = (self.opts.fragments || self.opts.mode_ext2)
                     && !variants::handles(sig)
-                    && fragments::eligible(&sig.key, extent.is_some())
-                {
+                    && fragments::eligible(&sig.key, extent.is_some());
+                if fragment_search {
                     let physical = View::new(
                         source,
                         self.range_start,
@@ -605,9 +660,21 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         }
                     }
                 }
+                let compatibility_reader =
+                    self.opts.photorec_compat && extent.is_none() && !fragment_search;
+                if compatibility_reader {
+                    extent = match compat::probe(sig, &view) {
+                        Ok(e) => e.filter(|e| (minimum..=limit).contains(&e.size)),
+                        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => None,
+                        Err(e) => return Err(e),
+                    };
+                }
                 if let Some(mut extent) = extent {
+                    if self.opts.photorec_compat {
+                        catalog::upstream_suffix(sig, &mut extent.extension);
+                    }
                     if extent.integrity == Integrity::Estimated {
-                        if !self.opts.extended {
+                        if !(self.opts.extended || self.opts.photorec_compat) {
                             continue;
                         }
                         // Some registered signatures contain a shorter signature
@@ -615,7 +682,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         // Its start is inside the accepted header. Do not cut
                         // the longer match in half or lose its true offset.
                         if let Some(tail) = &self.pending
-                            && let Some((outer, _)) = &tail.recheck
+                            && let Some(outer) = tail.recheck.as_ref().map(|r| &r.signature)
                             && outer.key == sig.key
                             && outer.magic.len() > sig.magic.len()
                             && outer.magic.ends_with(&sig.magic)
@@ -633,7 +700,11 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                             text,
                             offset,
                             minimum,
-                            recheck: Some((sig.clone(), original)),
+                            recheck: Some(Recheck {
+                                signature: sig.clone(),
+                                original,
+                                compatibility_reader,
+                            }),
                             extent,
                             runs: Vec::new(),
                         });

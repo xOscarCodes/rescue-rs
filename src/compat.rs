@@ -179,6 +179,12 @@ impl Reader<'_> {
     }
 }
 
+pub(crate) fn tar_header(h: &[u8]) -> bool {
+    h.len() >= 512
+        && (h[154] == 0 || h[155] == b' ')
+        && (&h[257..263] == b"ustar\0" || &h[257..265] == b"ustar  \0")
+}
+
 pub(crate) fn probe(sig: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
     let key = sig.key.as_str();
     if !sig.structured
@@ -241,13 +247,7 @@ pub(crate) fn probe(sig: &Signature, v: &View<'_>) -> io::Result<Option<Extent>>
         | ("plist", b"bplist00") => (key, len),
         // file_tar.c's digit tests use || and accept every byte. The
         // terminator check remains. This does not validate the checksum.
-        ("tar", b"ustar" | b"ustar\0" | b"ustar  \0")
-            if len >= 512
-                && (h[154] == 0 || h[155] == b' ')
-                && (&h[257..263] == b"ustar\0" || &h[257..265] == b"ustar  \0") =>
-        {
-            (key, len)
-        }
+        ("tar", b"ustar" | b"ustar\0" | b"ustar  \0") if tar_header(h) => (key, len),
         ("fasttxt", b"\n<!DOCTYPE html" | b"<!DOCTYPE html" | b"<!DOCTYPE HTML")
             if len >= 15 && h[14] != 0 =>
         {

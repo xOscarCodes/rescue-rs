@@ -630,6 +630,9 @@ struct Search {
     /// Enable extra signatures with estimated boundaries.
     #[arg(long)]
     extended: bool,
+    /// Include extended formats, permissive PhotoRec estimates and original suffixes.
+    #[arg(long)]
+    photorec_compat: bool,
     /// Classify findings with a local model from train.
     #[arg(long)]
     ai_model: Option<PathBuf>,
@@ -670,6 +673,7 @@ fn search(
         embedded: args.embedded,
         partial: args.partial,
         extended: args.extended,
+        photorec_compat: args.photorec_compat,
         ai_model: args.ai_model,
         signature_file: args.signature_file,
     };
@@ -686,6 +690,7 @@ fn search(
             max_files: opts.max_files,
             max_output_bytes: opts.max_output_bytes,
             embedded: opts.embedded,
+            photorec_compat: opts.photorec_compat,
             ai_model: opts.ai_model,
             ..selected
         };

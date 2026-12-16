@@ -124,15 +124,7 @@ impl<'a> Matcher<'a> {
                 }
             }
             if upstream_labels {
-                // Preserve the case and punctuation of the upstream label
-                // while keeping portable canonical selectors for recovery.
-                match (sig.key.as_str(), hit.extension.as_str()) {
-                    ("db", "db") if sig.offset == 0 => hit.extension = "DB".into(),
-                    ("cp", "cp") => hit.extension = "cp_".into(),
-                    ("dsstore", "dsstore") => hit.extension = "DS_Store".into(),
-                    ("myi", "myi") => hit.extension = "MYI".into(),
-                    _ => (),
-                }
+                catalog::upstream_suffix(sig, &mut hit.extension);
             }
             if matches!(hit.integrity, Integrity::Checksum | Integrity::Structural) {
                 return Ok(Some(hit));
