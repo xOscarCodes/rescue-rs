@@ -1,6 +1,6 @@
 //! A previous directory is read-only evidence. Its state never determines
 //! which image bytes to recover, which offsets to skip or which paths to open.
-use crate::*;
+use crate::{file_lock::FileLock, *};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, Metadata},
@@ -96,13 +96,12 @@ impl Header {
         self
     }
 
-    pub fn write(&self, dir: &Path) -> io::Result<File> {
+    pub fn write(&self, dir: &Path) -> io::Result<FileLock> {
         // A live run cannot be mistaken for an interrupted run.
-        let mut file = File::create_new(dir.join(NAME))?;
-        file.try_lock().map_err(io::Error::from)?;
-        serde_json::to_writer(&mut file, self)?;
-        file.sync_all()?;
-        Ok(file)
+        let mut guard = FileLock::exclusive(File::create_new(dir.join(NAME))?)?;
+        serde_json::to_writer(&mut guard.0, self)?;
+        guard.0.sync_all()?;
+        Ok(guard)
     }
 
     fn read(file: &File) -> io::Result<Self> {
@@ -173,7 +172,7 @@ fn regular(path: &Path) -> io::Result<File> {
 }
 
 pub(crate) struct Previous {
-    _guard: File,
+    _guard: FileLock,
     dir: PathBuf,
     manifest: BufReader<File>,
     remaining: u64,
@@ -201,9 +200,8 @@ impl Previous {
         if parent.canonicalize()?.starts_with(&dir) {
             return Err(invalid("new output would modify the previous recovery"));
         }
-        let guard = regular(&dir.join(NAME))?;
-        guard.try_lock_shared().map_err(io::Error::from)?;
-        if &Header::read(&guard)? != header {
+        let guard = FileLock::shared(regular(&dir.join(NAME))?)?;
+        if &Header::read(&guard.0)? != header {
             return Err(invalid("previous source or recovery settings differ"));
         }
         let manifest = BufReader::new(regular(&dir.join("manifest.jsonl"))?);

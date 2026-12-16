@@ -53,7 +53,7 @@ fn copy_reporting(
 pub(crate) struct Output {
     dest: Option<(PathBuf, File)>,
     model: Option<ai::Model>,
-    _guard: Option<File>,
+    _guard: Option<file_lock::FileLock>,
     previous: Option<resume::Previous>,
 }
 impl Output {

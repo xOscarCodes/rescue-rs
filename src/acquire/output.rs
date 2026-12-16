@@ -1,7 +1,7 @@
 //! All writable names are fixed here. A private parent directory is required:
 //! path checks cannot defend against concurrent directory replacement.
 use super::{CHUNK, Header, Report, check_cancel};
-use crate::{Cancel, invalid};
+use crate::{Cancel, file_lock::FileLock, invalid};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, Metadata, OpenOptions},
@@ -92,10 +92,10 @@ fn sync_dir(_dir: &Path) -> io::Result<()> {
 pub(super) struct Output<'a> {
     dir: &'a Path,
     header: &'a Header,
-    // Exclusive advisory lock for the whole run. The header is immutable.
-    _guard: File,
     image: File,
     map: File,
+    // Drop the image and sector map before releasing the header lock.
+    _guard: FileLock,
     pub(super) prefix: u64,
     compared: Vec<u8>,
 }
@@ -128,8 +128,7 @@ impl<'a> Output<'a> {
             }
             builder.create(dir)?;
         }
-        let mut guard = open(&dir.join(HEADER), header, resume)?;
-        guard.try_lock().map_err(io::Error::from)?;
+        let mut guard = FileLock::exclusive(open(&dir.join(HEADER), header, resume)?)?;
         let expected = serde_json::to_vec_pretty(header)?;
         if resume {
             for entry in dir.read_dir()? {
@@ -140,15 +139,15 @@ impl<'a> Output<'a> {
                 }
             }
             let mut actual = vec![0; expected.len()];
-            guard.read_exact(&mut actual)?;
-            if actual != expected || guard.metadata()?.len() != expected.len() as u64 {
+            guard.0.read_exact(&mut actual)?;
+            if actual != expected || guard.0.metadata()?.len() != expected.len() as u64 {
                 return Err(invalid(
                     "source, sector size or acquisition metadata changed",
                 ));
             }
         } else {
-            guard.write_all(&expected)?;
-            guard.sync_all()?;
+            guard.0.write_all(&expected)?;
+            guard.0.sync_all()?;
         }
         let image = open(&dir.join(IMAGE), header, resume)?;
         let map = open(&dir.join(MAP), header, resume)?;
