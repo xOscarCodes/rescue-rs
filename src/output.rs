@@ -182,6 +182,16 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
 }
 /// Verify a run with cancellation between each manifest row and 128 KiB read.
 pub fn verify_with_cancel(dir: &Path, cancel: &Cancel) -> io::Result<Verification> {
+    Ok(verify_entries(dir, cancel, |_| Ok(()))?.0)
+}
+
+/// Visit rows as they pass individual verification. Callers must wait for the
+/// final directory and summary checks before publishing any derived report.
+pub(crate) fn verify_entries(
+    dir: &Path,
+    cancel: &Cancel,
+    mut visit: impl FnMut(&Finding) -> io::Result<()>,
+) -> io::Result<(Verification, Option<Stats>)> {
     cancel.check()?;
     let mut result = Verification {
         checked: 0,
@@ -284,7 +294,9 @@ pub fn verify_with_cancel(dir: &Path, cancel: &Cancel) -> io::Result<Verificatio
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(e) => return Err(e),
         };
-        if !correct {
+        if correct {
+            visit(&f)?;
+        } else {
             result.failed += 1;
             if result.examples.len() < 10 {
                 result.examples.push(expected)
@@ -300,7 +312,7 @@ pub fn verify_with_cancel(dir: &Path, cancel: &Cancel) -> io::Result<Verificatio
         }
     }
     result.extra = actual.saturating_sub(seen);
-    match regular(&dir.join("summary.json")) {
+    let summary = match regular(&dir.join("summary.json")) {
         Ok(file) => {
             if file.metadata()?.len() > 16384 {
                 return Err(invalid("oversized summary"));
@@ -328,9 +340,10 @@ pub fn verify_with_cancel(dir: &Path, cancel: &Cancel) -> io::Result<Verificatio
                 && s.range_offset
                     .checked_add(s.total)
                     .is_some_and(|end| max_end <= end);
+            Some(s)
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
-    }
-    Ok(result)
+    };
+    Ok((result, summary))
 }
