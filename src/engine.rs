@@ -487,7 +487,13 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             if text && self.pending.as_ref().is_some_and(|c| c.text) {
                 continue;
             }
-            let minimum = (sig.offset + sig.magic.len()) as u64;
+            // An estimated Dovecot file shortened at a competing header
+            // must still contain the nonzero bytes after the zero prefix.
+            let minimum = if sig.structured && sig.key == "dovecot" {
+                remain::DOVECOT as u64 + 2
+            } else {
+                (sig.offset + sig.magic.len()) as u64
+            };
             if minimum > limit
                 || hits[..index].iter().any(|&(_, prev)| {
                     let other = &scanner.signatures[prev as usize];

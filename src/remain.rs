@@ -59,7 +59,7 @@ fn estimate(v: &View<'_>, key: &str, cap: u64) -> Probe {
     extent(v, key, v.len().min(cap), Integrity::Estimated)
 }
 
-const DOVECOT: usize = 0x14000;
+pub(crate) const DOVECOT: usize = 0x14000;
 
 pub(crate) fn prefilter(key: &str, prefix: &[u8]) -> bool {
     key != "dovecot"
