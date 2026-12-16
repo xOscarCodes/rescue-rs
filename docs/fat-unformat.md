@@ -17,6 +17,28 @@ The offset and exact volume length are in **bytes**. For a partition in a larger
 
 The Rust APIs are `rescue::fatvol::unformat::list(image, base, length, sector, cancel, visit)` and `rescue::fatvol::unformat::recover(image, base, length, sector, id, destination, cancel)`. The listing includes an absolute short-record ID, display path, file size, absolute data offset, inferred cluster size and `estimated = true`. A name such as `/inode_4/Family history.bin` identifies the parent directory by its historical cluster number. Original ancestor names may be lost. Recovery rescans the image, finds the selected ID, writes only the declared length to a private temporary file and publishes without overwriting. It returns the SHA-256 digest of the recovered bytes.
 
+## Batch scan and export
+
+To estimate all eligible files on a standalone, freshly formatted FAT image, run the directory pass with `scan`. This creates no files. Use the same selection and quotas with `recover` and a new directory on separate storage when ready to export.
+
+```sh
+script='partition_none,freespace,search,status=unformat'
+rescue --json scan volume.img --photorec-cmd "$script" --sector-size 512 \
+  --max-files 10000 --max-file-size 1073741824 --max-output-bytes 8589934592
+rescue recover volume.img --photorec-cmd "$script" --sector-size 512 \
+  --max-files 10000 --max-file-size 1073741824 --max-output-bytes 8589934592 \
+  -o /mnt/recovery/fat-estimates
+rescue verify /mnt/recovery/fat-estimates
+```
+
+Use a [partition selector](photorec-cmd.md) such as `partition_i386,1` in place of `partition_none` for an embedded volume. The selection must cover the exact volume. `freespace` requires a readable current allocation map. `wholespace` allows recovery when the boot record is gone, but still excludes allocated and disputed clusters whenever a FAT survives. If too few free directories survive to infer a layout, the command stops before creating output.
+
+This command runs PhotoRec's directory pass alone. It infers the historical cluster size from surviving directories. Carving filters such as `fileopt` and the `blocksize` grid do not limit which directory records qualify. To look for files by signature, run a separate scan. When importing an [unformat session](photorec-session.md), Rescue also intersects the search with its remaining sector ranges after the saved cursor. It reads volume metadata where necessary, but each directory cluster and each file's complete rounded cluster range must fit inside that intersection. A session that omits the directory evidence needed for inference can fail.
+
+The Rust API is `rescue::fatvol::unformat::run(image, output, &options, sector, &cancel, event)`. Supply `options.offset` and `options.length = Some(volume_bytes)`. An optional `options.scope` must match the image identity and entire selection. Use `output = None` to preview findings or `Some(new_dir)` for export. A single read-only snapshot stays open for discovery and export. Both modes reject the whole plan if it exceeds `max_files`, `max_file_size` or `max_output_bytes`. Files are never shortened to meet a quota.
+
+Findings appear in ascending data offset order. During export, each file receives a name like `f0000000000002800.estimated.bin` derived from its absolute byte offset in hexadecimal. Match the offset against `unformat-list` to find the historical label. No part of that label becomes a host path. The output directory contains the normal SHA-256 `manifest.jsonl` and a `summary.json`. Cancellation during export preserves already published files and marks the run incomplete. Verification checks those copies and the completion status. It cannot confirm that the contiguous estimates reconstruct the original files.
+
 ## Evidence and limits
 
 * A current FAT12, FAT16 or FAT32 boot record must match the selected volume. The scanner then considers only runs marked free in the enabled allocation tables, skipping disputed clusters. If no recognizable boot record remains, the scanner searches beyond the first sector without a current allocation check. Recognized competing formats and a plausible BPB with a missing signature are refused. For cases with intact allocation tables, see [FAT boot reconstruction](fat-rebuild.md) and [ordinary FAT recovery](fatvol.md).
@@ -26,11 +48,12 @@ The Rust APIs are `rescue::fatvol::unformat::list(image, base, length, sector, c
 
 ## Validation
 
-The portable fixtures cover all supported sector sizes, embedded partitions, erased tables, overwritten space, overlapping candidates, ambiguous geometry, cancellation and output collisions. The optional native test formats temporary FAT12, FAT16 and FAT32 images with `mkfs.fat`, creates two directories with `mmd`, copies a file with `mcopy`, quick-formats again and compares the estimated export byte for byte. It also checks that new allocations suppress recovery.
+The portable fixtures cover all supported sector sizes, embedded partitions, erased tables, overwritten space, overlapping candidates, ambiguous geometry, saved-range gaps, compressed EWF input, source replacement, quota failures, cancellation and output collisions. The optional native test formats temporary FAT12, FAT16 and FAT32 images with `mkfs.fat`, creates two directories with `mmd`, copies a file with `mcopy`, quick-formats again and compares the estimated export byte for byte. It also checks that new allocations suppress recovery.
 
 ```sh
-cargo test --no-default-features --test fat_unformat
-cargo test --no-default-features --test fat_unformat native_quick_format -- --ignored
+cargo test --locked --no-default-features --lib fatvol::unformat
+cargo test --locked --no-default-features --test fat_unformat
+cargo test --locked --no-default-features --test fat_unformat native_quick_format -- --ignored
 ```
 
 ### Compare with PhotoRec
@@ -44,7 +67,7 @@ REFERENCE_BIN=/absolute/path/to/testdisk/src \
 
 The test makes temporary regular files and runs PhotoRec twice on each image, both before and after quick formatting. The command uses `partition_none,blocksize,512,fileopt,everything,disable,bmp,enable,SCOPE,search,status=unformat`, replacing `SCOPE` with `freespace` or `wholespace`. The fixed block size and BMP filter constrain subsequent carving. PhotoRec infers the FAT cluster size independently during pass zero. A separate FAT12 probe without the fixed block size timed out after 15 seconds following that pass.
 
-After quick formatting, both PhotoRec scopes and Rust recovered the same files byte for byte. The test checks the paths, lengths and contents against the original inputs. It checks the Rust cluster size and PhotoRec's logged selection against the original boot record.
+After quick formatting, both PhotoRec scopes and both Rust batch exports recovered the same files byte for byte. The test verifies each Rust manifest, joins the estimates to the listing by absolute data offset and checks the display paths, lengths and contents against the original inputs. It checks the Rust cluster size and PhotoRec's logged selection against the original boot record.
 
 | Image | Cluster bytes | 6-byte file | 42,000-byte file |
 | --- | ---: | --- | --- |

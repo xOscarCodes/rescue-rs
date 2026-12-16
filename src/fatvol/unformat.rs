@@ -7,6 +7,9 @@ use super::{
 };
 use std::ops::Range;
 
+mod batch;
+pub(crate) use batch::run_in;
+
 /// One nonempty file whose entire estimated run fits inside the search area.
 /// Positions are absolute image bytes. The path is a display hint only.
 #[derive(Debug, Clone, Serialize)]
@@ -23,6 +26,7 @@ pub struct Entry {
     pub estimated: bool,
 }
 
+const MAX_RUNS: usize = 1_048_576;
 const MAX_DIRS: usize = 65_536;
 const MAX_FILES: usize = 262_144;
 
@@ -31,7 +35,7 @@ struct Area(Vec<Range<u64>>);
 impl Area {
     // A quick format may have written a new FAT and new files. Only accept
     // old directories and data wholly inside a single current free run.
-    fn new(v: &View<'_>, sector: u64) -> io::Result<Self> {
+    fn new(v: &View<'_>, sector: u64, require_map: bool) -> io::Result<Self> {
         let mut prefix = vec![0; (sector * 2).max(2048) as usize];
         v.read_at(0, &mut prefix)?;
         if matches!(
@@ -52,7 +56,7 @@ impl Area {
                     if !at.is_multiple_of(sector) || !len.is_multiple_of(sector) {
                         return Err(invalid("unaligned FAT free runs"));
                     }
-                    if runs.len() >= 1_048_576 {
+                    if runs.len() >= MAX_RUNS {
                         return Err(invalid("too many free runs for FAT unformat"));
                     }
                     runs.push(at..at + len);
@@ -71,6 +75,9 @@ impl Area {
                         "damaged FAT boot signature, recover the boot record first",
                     ));
                 }
+                if require_map {
+                    return Err(invalid("free-space unformat requires a current FAT"));
+                }
                 runs.push(sector..v.len());
             }
             _ => return Err(invalid("conflicting volume or mismatched FAT range")),
@@ -85,7 +92,13 @@ impl Area {
             .is_some_and(|r| r.start <= start && end <= r.end)
     }
 
-    fn directories(&self, v: &View<'_>, sector: u64) -> io::Result<Vec<Directory>> {
+    fn files(
+        &self,
+        v: &View<'_>,
+        base: u64,
+        sector: u64,
+        mut progress: impl FnMut(u64),
+    ) -> io::Result<Vec<Entry>> {
         let mut dirs = Vec::new();
         let mut buf = vec![0; 1 << 20];
         for run in &self.0 {
@@ -102,9 +115,11 @@ impl Area {
                     }
                     at += sector;
                 }
+                progress(at);
             }
         }
-        Ok(dirs)
+        let geometry = Geometry::infer(v, sector, self, &dirs)?;
+        geometry.files(v, base, self, &dirs)
     }
 }
 
@@ -153,6 +168,9 @@ impl Geometry {
         let mut found = None;
         let mut starts = Vec::with_capacity(dirs.len());
         for shift in 0..=7 {
+            if v.cancelled() {
+                return Err(io::Error::other("cancelled"));
+            }
             let unit = sector << shift;
             starts.clear();
             for dir in dirs {
@@ -257,10 +275,6 @@ impl Geometry {
                 if units == 0 || r.first + units > self.limit {
                     continue;
                 }
-                let end = at + units * self.unit;
-                if !area.contains(at, end) {
-                    continue;
-                }
                 if files.len() >= MAX_FILES {
                     return Err(invalid("too many FAT unformat candidates"));
                 }
@@ -286,11 +300,17 @@ impl Geometry {
         let mut safe = Vec::new();
         let mut iter = files.into_iter().peekable();
         while let Some(e) = iter.next() {
+            if v.cancelled() {
+                return Err(io::Error::other("cancelled"));
+            }
             let at = e.offset - base;
             let end = at + e.size.div_ceil(self.unit) * self.unit;
             let i = occupied.partition_point(|&n| n < at);
             let j = dirs.partition_point(|d| d.at < at);
+            // A record straddling a free-space or saved-range boundary
+            // can still conflict with a second record inside the range.
             if at >= previous_end
+                && area.contains(at, end)
                 && dirs.get(j).is_none_or(|d| d.at >= end)
                 && iter.peek().is_none_or(|next| next.offset - base >= end)
                 && occupied.get(i).is_none_or(|&n| n >= end)
@@ -303,14 +323,13 @@ impl Geometry {
     }
 }
 
-fn find(
-    s: &Snapshot,
+fn volume<'a>(
+    s: &'a Snapshot,
     base: u64,
     length: u64,
-    sector: u32,
-    cancel: &Cancel,
-) -> io::Result<Vec<Entry>> {
-    let sector = u64::from(sector);
+    sector: u64,
+    cancel: &'a Cancel,
+) -> io::Result<View<'a>> {
     if !matches!(sector, 512 | 1024 | 2048 | 4096)
         || !base.is_multiple_of(sector)
         || !length.is_multiple_of(sector)
@@ -321,11 +340,19 @@ fn find(
             "expected aligned, in-bounds FAT volume of at least 24 logical sectors",
         ));
     }
-    let v = View::new(&s.file, base, length, cancel)?;
-    let area = Area::new(&v, sector)?;
-    let dirs = area.directories(&v, sector)?;
-    let geometry = Geometry::infer(&v, sector, &area, &dirs)?;
-    let files = geometry.files(&v, base, &area, &dirs)?;
+    View::new(&s.file, base, length, cancel)
+}
+
+fn find(
+    s: &Snapshot,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<Vec<Entry>> {
+    let sector = u64::from(sector);
+    let v = volume(s, base, length, sector, cancel)?;
+    let files = Area::new(&v, sector, false)?.files(&v, base, sector, |_| {})?;
     s.check()?;
     if cancel.cancelled() {
         return Err(io::Error::other("cancelled"));
@@ -387,4 +414,33 @@ pub fn recover(
     }
     filesystem::publish(tmp, destination, &source, cancel)?;
     Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Run only the FAT directory pass of PhotoRec's `search,status=unformat`.
+/// Select an exact volume with [crate::Options::offset] and [crate::Options::length].
+/// Carving signatures and alignment do not filter directory records. A surviving
+/// FAT always restricts recovery to free clusters. Setting `unallocated` requires
+/// that map to exist. Every finding has [crate::Integrity::Estimated].
+///
+/// Use `None` for a dry run, or a fresh directory in a trusted parent for
+/// recovery. All three size and count quotas apply before publication. Use
+/// [crate::verify] to check copied bytes and completion, and [list] to look up
+/// historical name hints by absolute data offset.
+pub fn run(
+    image: &Path,
+    output: Option<&Path>,
+    opts: &crate::Options,
+    sector: u32,
+    cancel: &Cancel,
+    event: impl FnMut(crate::Event),
+) -> io::Result<crate::Stats> {
+    run_in(
+        Snapshot::open(image)?,
+        output,
+        opts,
+        sector,
+        None,
+        cancel,
+        event,
+    )
 }

@@ -1,6 +1,7 @@
 use rescue::{
-    Cancel,
+    Cancel, Event, Integrity, Options,
     fatvol::unformat::{self, Entry},
+    verify,
 };
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io, path::Path, process::Command};
@@ -117,6 +118,12 @@ fn skips_reused_ambiguous_deleted_and_out_of_volume_runs() -> io::Result<()> {
         let dst = dir.path().join("refused");
         assert!(unformat::recover(&src, 0, len, 512, id, &dst, &Cancel::default()).is_err());
         assert!(!dst.exists());
+        // The two-cluster file still conflicts with a shorter estimate
+        // starting at the same free cluster, even if its tail is allocated.
+        slot(&mut d, child + 96, b"ALIAS   BIN", 32, 8, 2);
+        fs::write(&src, &d)?;
+        assert!(list(&src, 0, len, 512)?.is_empty());
+        d[child + 96] = 0;
     }
     Ok(())
 }
@@ -223,6 +230,7 @@ fn compare_photorec(
     let exe = Path::new(&std::env::var_os("REFERENCE_BIN").expect("set REFERENCE_BIN"))
         .join("photorec")
         .canonicalize()?;
+    assert!(src.symlink_metadata()?.is_file());
     // PhotoRec appends to its log. Isolate each run, including HOME and session files.
     let run = tempfile::tempdir()?;
     // Keep the subsequent carving pass deterministic. The unformat pass
@@ -320,40 +328,330 @@ fn pinned_photorec_unformat() -> io::Result<()> {
                 .contains("need two surviving FAT directories"),
             "{err}"
         );
-        compare_photorec(&src, "freespace", &BTreeMap::new(), cluster_size)?;
-        compare_photorec(&src, "wholespace", &expected, cluster_size)?;
+        let options = |scope: &str| Options {
+            length: Some(len),
+            unallocated: scope == "freespace",
+            formats: vec!["bmp".into()],
+            alignment: Some(512),
+            ..Options::default()
+        };
+        let cancel = Cancel::default();
+        let empty = BTreeMap::new();
+        for (scope, reference) in [("freespace", &empty), ("wholespace", &expected)] {
+            let dst = dir.path().join(scope);
+            let err =
+                unformat::run(&src, Some(&dst), &options(scope), 512, &cancel, |_| {}).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("need two surviving FAT directories")
+            );
+            assert!(!dst.exists());
+            compare_photorec(&src, scope, reference, cluster_size)?;
+        }
         eprintln!("FAT{bits} intact: Rust refused, PhotoRec freespace 0, wholespace 2");
 
         format_volume(&src, bits)?;
-        let mut recovered = BTreeMap::new();
-        for e in list(&src, 0, len, 512)? {
-            assert!(e.estimated);
-            assert_eq!(e.cluster_size, cluster_size);
-            let dst = dir.path().join(e.id.to_string());
-            let digest = unformat::recover(&src, 0, len, 512, e.id, &dst, &Cancel::default())?;
-            let bytes = fs::read(dst)?;
-            assert_eq!(e.size, bytes.len() as u64);
-            assert_eq!(digest, format!("{:x}", Sha256::digest(&bytes)));
-            assert!(
-                expected.get(&e.path) == Some(&bytes),
-                "FAT{bits} unexpected {e:?}"
-            );
-            assert!(recovered.insert(e.path, bytes).is_none());
-        }
-        assert!(
-            recovered.keys().eq(expected.keys()),
-            "FAT{bits} {:?}",
-            recovered.keys()
-        );
+        let entries: BTreeMap<_, _> = list(&src, 0, len, 512)?
+            .into_iter()
+            .map(|e| (e.offset, e))
+            .collect();
+        assert_eq!(entries.len(), expected.len());
         for scope in ["freespace", "wholespace"] {
+            let dst = dir.path().join(scope);
+            let mut findings = Vec::new();
+            let stats = unformat::run(&src, Some(&dst), &options(scope), 512, &cancel, |event| {
+                if let Event::Found(f) = event {
+                    findings.push(f);
+                }
+            })?;
+            assert!(verify(&dst)?.ok());
+            assert_eq!((stats.files, stats.bytes), (2, 42006));
+            let mut recovered = BTreeMap::new();
+            for f in findings {
+                let e = &entries[&f.offset];
+                assert!(e.estimated);
+                assert_eq!(e.cluster_size, cluster_size);
+                assert_eq!(f.integrity, Integrity::Estimated);
+                assert_eq!(f.size, e.size);
+                let bytes = fs::read(dst.join(f.filename.unwrap()))?;
+                assert_eq!(e.size, bytes.len() as u64);
+                assert_eq!(f.sha256.unwrap(), format!("{:x}", Sha256::digest(&bytes)));
+                assert!(
+                    expected.get(&e.path) == Some(&bytes),
+                    "FAT{bits} unexpected {e:?}"
+                );
+                assert!(recovered.insert(e.path.clone(), bytes).is_none());
+            }
+            assert!(
+                recovered.keys().eq(expected.keys()),
+                "FAT{bits} {:?}",
+                recovered.keys()
+            );
             compare_photorec(&src, scope, &recovered, cluster_size)?;
-        }
-        for (name, bytes) in recovered {
             eprintln!(
-                "FAT{bits} quick format: Rust and both PhotoRec scopes {name} {} bytes, cluster {cluster_size}",
-                bytes.len()
+                "FAT{bits} quick format: Rust and PhotoRec {scope} matched 2 files, 42006 bytes, cluster {cluster_size}"
             );
         }
     }
+    Ok(())
+}
+
+fn batch_fixture() -> Vec<u8> {
+    let mut disk = fixture(512);
+    // A reserved device name and an executable extension must not reach
+    // the destination. The second directory record points at earlier data.
+    slot(&mut disk, 16 * 512 + 96, b"CON     EXE", 32, 7, 3);
+    disk[18 * 512..18 * 512 + 3].copy_from_slice(b"abc");
+    disk
+}
+
+fn batch_options() -> Options {
+    Options {
+        length: Some(128 * 512),
+        max_files: 2,
+        max_file_size: 1029,
+        max_output_bytes: 1032,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn dry_run_then_export_verifiable_estimates_in_data_order() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk");
+    let dst = dir.path().join("out");
+    let cancel = Cancel::default();
+    let mut disk = vec![0x33; 3 * 512];
+    disk.extend(batch_fixture());
+    disk.extend_from_slice(&[7; 77]);
+    fs::write(&src, &disk)?;
+    let opts = Options {
+        offset: 3 * 512,
+        ..batch_options()
+    };
+    for output in [None, Some(dst.as_path())] {
+        let mut files = Vec::new();
+        let stats = unformat::run(&src, output, &opts, 512, &cancel, |event| {
+            if let Event::Found(f) = event {
+                files.push(f)
+            }
+        })?;
+        assert_eq!(
+            (stats.range_offset, stats.total, stats.scanned),
+            (1536, 65536, 65536)
+        );
+        assert_eq!((stats.files, stats.candidates, stats.bytes), (2, 2, 1032));
+        assert_eq!(files.len(), 2);
+        for (f, offset, bytes) in [
+            (&files[0], 21 * 512, b"abc".to_vec()),
+            (&files[1], 23 * 512, vec![0x5a; 1029]),
+        ] {
+            assert_eq!((f.offset, f.size), (offset, bytes.len() as u64));
+            assert_eq!(f.integrity, Integrity::Estimated);
+            assert_eq!(f.extension, "bin");
+            assert!(f.fragments.is_empty());
+            if let Some(folder) = output {
+                let name = format!("f{offset:016x}.estimated.bin");
+                assert_eq!(f.filename.as_ref(), Some(&name));
+                assert_eq!(f.sha256, Some(format!("{:x}", Sha256::digest(&bytes))));
+                assert_eq!(fs::read(folder.join(name))?, bytes);
+            } else {
+                assert!(f.filename.is_none() && f.sha256.is_none());
+                assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+            }
+        }
+    }
+    assert!(verify(&dst)?.ok());
+    for collision in [&src, &dst] {
+        let err = unformat::run(&src, Some(collision), &opts, 512, &cancel, |_| {}).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    }
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("dangling");
+        let target = dir.path().join("missing");
+        std::os::unix::fs::symlink(&target, &link)?;
+        assert!(unformat::run(&src, Some(&link), &opts, 512, &cancel, |_| {}).is_err());
+        assert!(link.is_symlink() && !target.exists());
+    }
+    assert_eq!(fs::read(&src)?, disk);
+    assert!(verify(&dst)?.ok());
+    fs::write(dst.join("f0000000000002a00.estimated.bin"), b"bad")?;
+    assert_eq!(verify(&dst)?.failed, 1);
+    Ok(())
+}
+
+#[test]
+fn quota_and_selection_errors_precede_publication() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk");
+    let dst = dir.path().join("out");
+    fs::write(&src, batch_fixture())?;
+    for (opts, cause) in [
+        (
+            Options {
+                max_files: 1,
+                ..batch_options()
+            },
+            "max_files",
+        ),
+        (
+            Options {
+                max_output_bytes: 1031,
+                ..batch_options()
+            },
+            "max_output_bytes",
+        ),
+        (
+            Options {
+                max_file_size: 1028,
+                ..batch_options()
+            },
+            "max_file_size",
+        ),
+        (
+            Options {
+                length: None,
+                ..batch_options()
+            },
+            "exact volume",
+        ),
+        (
+            Options {
+                offset: 512,
+                ..batch_options()
+            },
+            "outside image",
+        ),
+        (
+            Options {
+                unallocated: true,
+                ..batch_options()
+            },
+            "current FAT",
+        ),
+    ] {
+        for output in [None, Some(dst.as_path())] {
+            let err = unformat::run(&src, output, &opts, 512, &Cancel::default(), |e| {
+                assert!(matches!(e, Event::Progress(_)));
+            })
+            .unwrap_err();
+            assert!(err.to_string().contains(cause), "{err}");
+            assert!(!dst.exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelled_run_keeps_only_finished_files_and_no_success_summary() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk");
+    let dst = dir.path().join("out");
+    fs::write(&src, batch_fixture())?;
+    let cancel = Cancel::default();
+    cancel.cancel();
+    let stats = unformat::run(&src, Some(&dst), &batch_options(), 512, &cancel, |_| {})?;
+    assert!(stats.cancelled && !dst.exists());
+    let cancel = Cancel::default();
+    let mut last = None;
+    let stats = unformat::run(
+        &src,
+        Some(&dst),
+        &batch_options(),
+        512,
+        &cancel,
+        |e| match e {
+            Event::Found(_) => cancel.cancel(),
+            Event::Progress(s) => last = Some(s),
+        },
+    )?;
+    assert!(stats.cancelled && last.unwrap().cancelled);
+    assert_eq!((stats.files, stats.bytes), (1, 3));
+    let result = verify(&dst)?;
+    assert_eq!((result.checked, result.failed, result.extra), (1, 0, 0));
+    assert!(!result.completed);
+    Ok(())
+}
+
+#[test]
+fn snapshot_stays_pinned_and_detects_in_place_changes() -> io::Result<()> {
+    for replace in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("disk");
+        let dst = dir.path().join("out");
+        fs::write(&src, batch_fixture())?;
+        let mut count = 0;
+        let result = unformat::run(
+            &src,
+            Some(&dst),
+            &batch_options(),
+            512,
+            &Cancel::default(),
+            |e| {
+                if let Event::Found(_) = e {
+                    count += 1;
+                    if count == 1 {
+                        if replace {
+                            fs::rename(&src, dir.path().join("original")).unwrap();
+                        }
+                        fs::write(&src, [0; 512]).unwrap();
+                    }
+                }
+            },
+        );
+        if replace {
+            assert_eq!(result?.files, 2);
+            assert!(verify(&dst)?.ok());
+            assert_eq!(
+                fs::read(dst.join("f0000000000002800.estimated.bin"))?,
+                vec![0x5a; 1029]
+            );
+        } else {
+            assert!(result.unwrap_err().to_string().contains("source changed"));
+            assert_eq!(count, 1);
+            assert!(!dst.join("summary.json").exists());
+            assert!(!verify(&dst)?.completed);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn compressed_image_respects_resolved_scope_and_identity() -> io::Result<()> {
+    use ewf_image::{EwfWriter, WriteCompression, WriteFormat, WriteOptions};
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("source.E01");
+    let dst = dir.path().join("out");
+    let mut writer = EwfWriter::create(
+        &src,
+        WriteOptions {
+            format: WriteFormat::Ewf1Physical,
+            compression: WriteCompression::Zlib,
+            ..WriteOptions::default()
+        },
+    )
+    .map_err(io::Error::other)?;
+    writer
+        .write_all(&batch_fixture())
+        .map_err(io::Error::other)?;
+    writer.finish().map_err(io::Error::other)?;
+    let original = fs::read(&src)?;
+    let cancel = Cancel::default();
+    let opts = rescue::photorec_cmd::parse("partition_none,search")?.resolve(&src, 512, &cancel)?;
+    assert!(opts.scope.is_some());
+    let short = Options {
+        length: Some(127 * 512),
+        ..opts.clone()
+    };
+    assert!(unformat::run(&src, Some(&dst), &short, 512, &cancel, |_| {}).is_err());
+    let raw = dir.path().join("raw");
+    fs::write(&raw, batch_fixture())?;
+    assert!(unformat::run(&raw, Some(&dst), &opts, 512, &cancel, |_| {}).is_err());
+    assert!(!dst.exists());
+    let stats = unformat::run(&src, Some(&dst), &opts, 512, &cancel, |_| {})?;
+    assert_eq!((stats.files, stats.bytes), (2, 1032));
+    assert!(verify(&dst)?.ok());
+    assert_eq!(fs::read(&src)?, original);
     Ok(())
 }
