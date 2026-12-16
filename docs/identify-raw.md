@@ -105,7 +105,7 @@ python3 -B tools/compare_fidentify_originals.py --check --output checked-1024.cs
 python3 -B tools/compare_fidentify_originals.py --check --limit 512 --output checked-512.csv
 ```
 
-The checked runs include the sizes printed by the two CLIs. The CSV
+Both the [512-byte comparison](comparison/fidentify-checked-512.csv) and the [1,024-byte comparison](comparison/fidentify-checked-1024.csv) include complete originals. The checked runs include the sizes printed by the two CLIs. The CSV
 `size` column holds the input length, while `upstream_size` and
 `rescue_size` hold optional checked ends. The tool reports size differences
 separately and leaves a missing end blank.
