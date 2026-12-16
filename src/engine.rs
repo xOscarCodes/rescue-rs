@@ -6,6 +6,7 @@ use std::{
     cmp::Reverse,
     fs::File,
     path::Path,
+    sync::atomic::AtomicU64,
     time::{Duration, Instant},
 };
 
@@ -19,11 +20,16 @@ struct Scanner {
     overlap: usize,
 }
 
+// Relative offsets fit under the scan buffer cap. Aho-Corasick pattern
+// identifiers are u32, so a full hit list requires only 512 KiB per worker.
+type Hit = (u32, u32);
+
 #[derive(Default)]
 struct Chunk {
     data: Vec<u8>,
     // (file start relative to this chunk, signature priority)
-    hits: Vec<(usize, usize)>,
+    hits: Vec<Hit>,
+    error: Option<io::Error>,
 }
 
 impl Scanner {
@@ -74,7 +80,7 @@ impl Scanner {
                         "too many signatures in one chunk, reduce chunk size or filter formats",
                     ));
                 }
-                chunk.hits.push((pos, id));
+                chunk.hits.push((pos as u32, m.pattern().as_u32()));
             }
         }
         chunk.hits.sort_unstable();
@@ -86,34 +92,43 @@ impl Scanner {
         image: &View<'_>,
         opts: &Options,
         cancel: &Cancel,
-        mut consume: impl FnMut(u64, usize, &[(usize, usize)]) -> io::Result<()>,
+        mut consume: impl FnMut(u64, usize, &[Hit]) -> io::Result<()>,
     ) -> io::Result<()> {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(opts.threads)
-            .build()
-            .map_err(io::Error::other)?;
-        let mut chunks = (0..opts.threads)
-            .map(|_| Chunk::default())
-            .collect::<Vec<_>>();
         let stride = opts.chunk_size as u64;
+        let workers = image.len().div_ceil(stride).min(opts.threads as u64) as usize;
+        let pool = (workers > 1)
+            .then(|| rayon::ThreadPoolBuilder::new().num_threads(workers).build())
+            .transpose()
+            .map_err(io::Error::other)?;
+        let mut chunks = (0..workers).map(|_| Chunk::default()).collect::<Vec<_>>();
         let mut base = 0;
         while base < image.len() && !cancel.cancelled() {
             let remaining = image.len() - base;
             let count = remaining.div_ceil(stride).min(opts.threads as u64) as usize;
             let batch = &mut chunks[..count];
-            pool.install(|| {
-                batch.par_iter_mut().enumerate().try_for_each(|(i, chunk)| {
-                    let pos = base + i as u64 * stride;
-                    let available = image.len() - pos;
-                    let size = available.min(stride + self.overlap as u64) as usize;
-                    chunk.data.resize(size, 0);
-                    image.read_at(pos, &mut chunk.data)?;
-                    self.search(chunk, available.min(stride) as usize, cancel)
-                })
-            })?;
+            // Store errors alongside the corresponding data. A later worker
+            // failing must never discard an earlier chunk or mask its error.
+            let load = |(i, chunk): (usize, &mut Chunk)| {
+                let pos = base + i as u64 * stride;
+                let available = image.len() - pos;
+                let size = available.min(stride + self.overlap as u64) as usize;
+                chunk.data.resize(size, 0);
+                chunk.error = image
+                    .read_at(pos, &mut chunk.data)
+                    .and_then(|()| self.search(chunk, available.min(stride) as usize, cancel))
+                    .err();
+            };
+            if let Some(pool) = &pool {
+                pool.install(|| batch.par_iter_mut().enumerate().for_each(load));
+            } else {
+                load((0, &mut batch[0]));
+            }
             for chunk in batch {
                 if cancel.cancelled() {
                     break;
+                }
+                if let Some(error) = chunk.error.take() {
+                    return Err(error);
                 }
                 let core = chunk.data.len().min(opts.chunk_size);
                 consume(opts.offset + base, core, &chunk.hits)?;
@@ -143,6 +158,7 @@ struct Recovery<'a, F> {
     start: Instant,
     last_progress: Instant,
     covered_until: u64,
+    probe_bytes_left: AtomicU64,
     pending: Option<Pending>,
 }
 
@@ -191,25 +207,21 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         Ok(())
     }
 
-    fn candidate(
-        &mut self,
-        offset: u64,
-        hits: &[(usize, usize)],
-        scanner: &Scanner,
-    ) -> io::Result<()> {
+    fn candidate(&mut self, offset: u64, hits: &[Hit], scanner: &Scanner) -> io::Result<()> {
         self.stats.candidates += 1;
         if !self.opts.embedded && offset < self.covered_until {
             self.stats.rejected += 1;
             return Ok(());
         }
         let limit = (self.end - offset).min(self.opts.max_file_size);
-        let view = View::new(self.image, offset, limit, self.cancel)?;
+        let view = View::new(self.image, offset, limit, self.cancel)?
+            .with_probe_budget(&self.probe_bytes_left);
         for (index, &(_, id)) in hits.iter().enumerate() {
-            let sig = &scanner.signatures[id];
+            let sig = &scanner.signatures[id as usize];
             let minimum = (sig.offset + sig.magic.len()) as u64;
             if minimum > limit
                 || hits[..index].iter().any(|&(_, prev)| {
-                    let other = &scanner.signatures[prev];
+                    let other = &scanner.signatures[prev as usize];
                     other.key == sig.key
                         && other.structured == sig.structured
                         && (other.offset + other.magic.len()) as u64 <= limit
@@ -262,7 +274,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         &mut self,
         start: u64,
         core: usize,
-        hits: &[(usize, usize)],
+        hits: &[Hit],
         scanner: &Scanner,
     ) -> io::Result<()> {
         self.stats.scanned += core as u64;
@@ -293,7 +305,10 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
 
 /// Scan a byte range of a seekable image. Pass `None` for a dry run, or a
 /// new directory for recovery. Events are delivered on the calling thread
-/// in source order. Cancellation returns the totals committed so far.
+/// in source order. Progress updates occur between chunks and candidates,
+/// so long probes and copies can delay an update. Cancellation returns the
+/// totals committed so far. Cumulative format reads are limited to 16 times
+/// the selected image length plus 64 MiB. Output copies are separate.
 pub fn run(
     image: &Path,
     output: Option<&Path>,
@@ -327,6 +342,7 @@ pub fn run(
         start,
         last_progress: start,
         covered_until: 0,
+        probe_bytes_left: AtomicU64::new(total.saturating_mul(16).saturating_add(64 << 20)),
         pending: None,
     };
     recovery.progress(true);
@@ -438,6 +454,62 @@ mod tests {
         })?;
         assert!(stats.cancelled);
         assert_eq!((stats.bytes, stats.files), (10, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn dense_second_chunk_keeps_the_same_committed_prefix() -> io::Result<()> {
+        let mut image = tempfile::NamedTempFile::new()?;
+        let dense = b"BLENDER".repeat(MAX_HITS + 1);
+        image.write_all(b"BLENDER")?;
+        image.as_file().set_len(dense.len() as u64)?;
+        std::io::Seek::seek(&mut image, io::SeekFrom::End(0))?;
+        image.write_all(&dense)?;
+        let mut manifests = Vec::new();
+        let tmp = tempfile::tempdir()?;
+        for threads in [1, 2] {
+            let dest = tmp.path().join(threads.to_string());
+            let opts = Options {
+                threads,
+                chunk_size: dense.len(),
+                formats: vec!["blend".into()],
+                extended: true,
+                max_file_size: 7,
+                ..Options::default()
+            };
+            let err =
+                run(image.path(), Some(&dest), &opts, &Cancel::default(), |_| {}).unwrap_err();
+            assert!(err.to_string().contains("too many signatures"));
+            let manifest = std::fs::read(dest.join("manifest.jsonl"))?;
+            let only: Finding = serde_json::from_slice(&manifest)?;
+            assert_eq!((only.offset, only.size), (0, 7));
+            assert_eq!(
+                std::fs::read(dest.join(only.filename.unwrap()))?,
+                b"BLENDER"
+            );
+            assert!(!dest.join("summary.json").exists());
+            manifests.push(manifest);
+        }
+        assert_eq!(manifests[0], manifests[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_probes_share_one_budget_but_scans_and_copies_are_free() -> io::Result<()> {
+        let image = tempfile::tempfile()?;
+        image.set_len(16)?;
+        let cancel = Cancel::default();
+        let bytes = AtomicU64::new(10);
+        let probe = View::new(&image, 0, 16, &cancel)?.with_probe_budget(&bytes);
+        probe.read_at(0, &mut [0; 4])?;
+        use std::io::Read;
+        probe.clone().read_exact(&mut [0; 4])?;
+        let next = View::new(&image, 4, 12, &cancel)?.with_probe_budget(&bytes);
+        let err = next.read_at(0, &mut [0; 3]).unwrap_err();
+        assert!(err.to_string().contains("probe read budget exceeded"));
+        next.read_at(0, &mut [0; 2])?;
+        assert!(probe.read_at(0, &mut [0; 1]).is_err());
+        View::new(&image, 0, 16, &cancel)?.read_at(0, &mut [0; 16])?;
         Ok(())
     }
 

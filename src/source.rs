@@ -2,6 +2,7 @@ use crate::{Cancel, invalid};
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
+    sync::atomic::{AtomicU64, Ordering},
 };
 /// Seekable slice of one open read-only file. Positions are relative to this slice.
 #[derive(Clone)]
@@ -11,6 +12,8 @@ pub struct View<'a> {
     len: u64,
     pos: u64,
     cancel: &'a Cancel,
+    // Only format probes have a budget. A cloned reader keeps sharing it.
+    probe_bytes_left: Option<&'a AtomicU64>,
 }
 impl<'a> View<'a> {
     pub fn cancelled(&self) -> bool {
@@ -26,7 +29,12 @@ impl<'a> View<'a> {
             len,
             pos: 0,
             cancel,
+            probe_bytes_left: None,
         })
+    }
+    pub(crate) fn with_probe_budget(mut self, remaining: &'a AtomicU64) -> Self {
+        self.probe_bytes_left = Some(remaining);
+        self
     }
     pub fn len(&self) -> u64 {
         self.len
@@ -37,6 +45,19 @@ impl<'a> View<'a> {
     pub fn read_at(&self, pos: u64, mut buf: &mut [u8]) -> io::Result<()> {
         if pos > self.len || buf.len() as u64 > self.len - pos {
             return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if let Some(bytes) = self.probe_bytes_left {
+            // Charge a logical read once, even if the OS retries it. Never
+            // allow a rejected request to wrap the counter back to u64::MAX.
+            bytes
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(buf.len() as u64)
+                })
+                .map_err(|_| {
+                    io::Error::other(
+                        "format probe read budget exceeded, narrow the range or filter formats",
+                    )
+                })?;
         }
         let mut off = self.start + pos;
         while !buf.is_empty() {
