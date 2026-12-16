@@ -30,6 +30,7 @@ pub mod assembly;
 pub mod boot;
 mod boundaries;
 mod catalog;
+mod compat;
 mod custom;
 pub mod devices;
 mod dfxml;
