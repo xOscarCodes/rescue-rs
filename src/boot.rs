@@ -1,6 +1,7 @@
 //! Restore boot records or mirrored FATs on a new whole-image copy.
 //! See docs/boot.md and docs/fat-rebuild.md for limits and required evidence.
 mod companions;
+pub(crate) mod discovery;
 mod fat;
 pub use fat::{compare_fat, compare_fat_report, rebuild_fat, repair_fat};
 

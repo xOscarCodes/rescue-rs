@@ -1,6 +1,11 @@
 //! Read-only partition inspection and copy-out recovery. LBAs are converted to
 //! checked, half-open byte ranges. Never opens the source with write access.
-use crate::{Cancel, View, invalid};
+use crate::{
+    Cancel, View,
+    boot::discovery::{Placement, Probe},
+    invalid,
+    source::Snapshot,
+};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
@@ -328,6 +333,7 @@ pub(crate) fn filesystem(b: &[u8]) -> Option<(&'static str, u64)> {
         && le32(b, 1048) <= 6
         && le32(b, 1056) > 0
         && le16(b, 1114) == 0
+        && crate::ext::checksum_valid(&b[1024..])
     {
         let flags = le32(b, 1120);
         let mut blocks = le32(b, 1028) as u64;
@@ -354,7 +360,14 @@ pub(crate) fn filesystem(b: &[u8]) -> Option<(&'static str, u64)> {
     }
     None
 }
-fn add_candidate(l: &mut Layout, offset: u64, size: u64, fs: &str, name: String) -> io::Result<()> {
+fn add_candidate(
+    l: &mut Layout,
+    offset: u64,
+    size: u64,
+    fs: &str,
+    name: String,
+    source: String,
+) -> io::Result<()> {
     if l.partitions.len() >= MAX_PARTS {
         return Err(invalid("too many volume candidates"));
     }
@@ -370,12 +383,47 @@ fn add_candidate(l: &mut Layout, offset: u64, size: u64, fs: &str, name: String)
         kind: kind.into(),
         name,
         filesystem: Some(fs.into()),
-        source: "volume scan".into(),
+        source,
     });
     Ok(())
 }
 
-fn deep_scan(v: &View<'_>, l: &mut Layout, table_md: &BTreeSet<u64>) -> io::Result<()> {
+// Keep the original table bounds and name when identifying a volume whose
+// primary was unreadable. Ignore subsequent copies at the same recovered start.
+fn from_backup(
+    l: &mut Layout,
+    known: &mut BTreeSet<u64>,
+    base: u64,
+    size: u64,
+    fs: &str,
+    name: String,
+    source: String,
+) -> io::Result<()> {
+    if known.insert(base) {
+        add_candidate(l, base, size, fs, name, source)?;
+    } else if let Some(p) = l
+        .partitions
+        .iter_mut()
+        .find(|p| p.offset == base && p.filesystem.is_none())
+        && size <= p.size
+    {
+        p.filesystem = Some(fs.into());
+        if p.name.is_empty() {
+            p.name = name;
+        }
+        p.source.push_str(" + ");
+        p.source.push_str(&source);
+    }
+    Ok(())
+}
+
+fn deep_scan(
+    snapshot: &Snapshot,
+    cancel: &Cancel,
+    l: &mut Layout,
+    table_md: &BTreeSet<u64>,
+) -> io::Result<()> {
+    let v = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
     let step = l.sector_size as usize;
     let window = 4 << 20;
     let mut buf = vec![0; window + legacy::LOOKAHEAD];
@@ -389,32 +437,76 @@ fn deep_scan(v: &View<'_>, l: &mut Layout, table_md: &BTreeSet<u64>) -> io::Resu
         let n = (v.len() - offset).min(buf.len() as u64) as usize;
         v.read_at(offset, &mut buf[..n])?;
         let mut probes = legacy::Probes::new(n, step as u64);
+        let mut boot = Probe::new(snapshot, cancel, step as u64);
         for pos in (0..window.min(n)).step_by(step) {
             let start = offset + pos as u64;
             let b = &buf[pos..n];
-            // Recognize distant metadata where it occurs. Neither the
-            // offset nor the claimed size can cause a seek during a scan.
+            // MD, VMFS and ext records are checked inside the scan window.
+            // A 1 KiB ext block group may start at sector + 1024 if the disk
+            // uses larger sectors. Examine each eligible location only once.
+            for delta in [0, 1024] {
+                if delta < step
+                    && let Some(sb) = b.get(delta..)
+                    && let Some((base, copy)) =
+                        crate::ext::backup_superblock(sb, start + delta as u64, v.len())
+                    && base.is_multiple_of(step as u64)
+                {
+                    from_backup(
+                        l,
+                        &mut known,
+                        base,
+                        copy.volume_size,
+                        &copy.filesystem,
+                        copy.label,
+                        format!(
+                            "{} backup superblock at byte {} (group {})",
+                            copy.filesystem, copy.offset, copy.group
+                        ),
+                    )?;
+                }
+            }
             if let Some(m) = md::scan(b, &mut probes)
                 && !table_md.contains(&start)
                 && let Some(at) = start.checked_sub(m.delta)
                 && m.size <= v.len() - at
                 && members.insert(at)
             {
-                add_candidate(l, at, m.size, m.fs, m.name)?;
+                add_candidate(l, at, m.size, m.fs, m.name, "volume scan".into())?;
             }
             if let Some(size) = legacy::vmfs(b)
                 && let Some(at) = start.checked_sub(legacy::VMFS_AT)
                 && size <= v.len() - at
                 && known.insert(at)
             {
-                add_candidate(l, at, size, "VMFS", String::new())?;
+                add_candidate(l, at, size, "VMFS", String::new(), "volume scan".into())?;
             }
-            if let Some((fs, size)) = probes.probe(b)?
-                && size <= v.len() - start
-                && !replicas.duplicate(b, start, fs, size)
-                && known.insert(start)
-            {
-                add_candidate(l, start, size, fs, legacy::label(fs, b))?;
+            if let Some((fs, size)) = probes.probe(b)? {
+                match boot.locate(b, start, fs, size)? {
+                    Placement::Backup(base) => from_backup(
+                        l,
+                        &mut known,
+                        base,
+                        size,
+                        fs,
+                        String::new(),
+                        format!("{fs} backup boot sector at byte {start}"),
+                    )?,
+                    Placement::Primary
+                        if size <= v.len() - start
+                            && !replicas.duplicate(b, start, fs, size)
+                            && known.insert(start) =>
+                    {
+                        add_candidate(
+                            l,
+                            start,
+                            size,
+                            fs,
+                            legacy::label(fs, b),
+                            "volume scan".into(),
+                        )?;
+                    }
+                    _ => (),
+                }
             }
         }
         offset += window.min(n) as u64;
@@ -434,7 +526,7 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
     let mut l = tables(&view, sector, ss, None)?;
     let table_md = identify(&view, &mut l)?;
     if deep {
-        deep_scan(&view, &mut l, &table_md)?
+        deep_scan(&snapshot, cancel, &mut l, &table_md)?
     }
     snapshot.check()?;
     Ok(l)

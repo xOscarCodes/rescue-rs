@@ -20,8 +20,8 @@ mod volume;
 pub(crate) use journal::replay_in;
 pub use journal::{JournalReport, replay_journal};
 use map::Data;
-pub(crate) use search::target_ranges_in;
 pub use search::{Superblock, TargetRange, superblocks};
+pub(crate) use search::{backup_superblock, checksum_valid, target_ranges_in};
 use volume::Volume;
 
 #[derive(Debug, Clone, Serialize)]

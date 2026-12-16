@@ -504,3 +504,100 @@ fn native_fat32_fsinfo() -> io::Result<()> {
     assert!(checked.status.success(), "{checked:?}");
     Ok(())
 }
+
+// Leave more than another volume's worth of space after each boot copy.
+// A forward-only scan would erroneously return a partition at that copy.
+fn deep(disk: &[u8], ss: usize) -> io::Result<Vec<rescue::disk::Partition>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("disk");
+    fs::write(&path, disk)?;
+    let layout = rescue::disk::inspect(&path, ss as u32, true, &Cancel::default())?;
+    assert!(fs::read(path)? == disk);
+    Ok(layout.partitions)
+}
+
+#[test]
+fn deep_discovers_embedded_boot_copies_without_forward_duplicates() -> io::Result<()> {
+    for (fs, ss, copy, sectors, volume) in [
+        ("FAT32", SS, 6, 1, fat32(SS, 6)),
+        ("FAT32", 4096, 42, 1, fat32(4096, 42)),
+        ("NTFS", SS, BLOCKS - 1, 1, ntfs()),
+        ("exFAT", SS, 12, 12, exfat(SS)),
+        ("exFAT", 4096, 12, 12, exfat(4096)),
+    ] {
+        let at = if fs == "exFAT" && ss == 4096 {
+            (4 << 20) - ss // checksum crosses a scan window boundary
+        } else {
+            (BLOCKS + copy) * ss
+        };
+        let base = at - copy * ss;
+        let end = base + volume.len();
+        let mut disk = vec![0; end + volume.len()];
+        disk[base..end].copy_from_slice(&volume);
+        let healthy = deep(&disk, ss)?;
+        assert_eq!(healthy.len(), 1, "{healthy:?}");
+        assert_eq!(healthy[0].offset, base as u64);
+        assert_eq!(healthy[0].source, "volume scan");
+        disk[base..base + sectors * ss].fill(0);
+        for n in [end, disk.len()] {
+            let found = deep(&disk[..n], ss)?;
+            assert_eq!(found.len(), 1, "{fs} {ss} {found:?}");
+            assert_eq!(found[0].offset, base as u64);
+            assert_eq!(found[0].size, volume.len() as u64);
+            assert_eq!(found[0].filesystem.as_deref(), Some(fs));
+            assert_eq!(
+                found[0].source,
+                format!("{fs} backup boot sector at byte {at}")
+            );
+        }
+        assert!(deep(&disk[..end - 1], ss)?.is_empty());
+        let bad = match fs {
+            "FAT32" => base + 48 * ss + 8,  // root chain
+            "NTFS" => base + 64 * ss + 510, // mirror fixup
+            _ => at + 11 * ss,              // backup region checksum
+        };
+        disk[bad] ^= 1;
+        assert!(deep(&disk, ss)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn deep_respects_hidden_sectors_and_table_bounds() -> io::Result<()> {
+    let start = 8;
+    let mut disk = vec![0; (start + 2 * BLOCKS) * SS];
+    disk[start * SS..(start + BLOCKS) * SS].copy_from_slice(&fat32(SS, 6));
+    disk[start * SS..(start + 1) * SS].fill(0);
+    let copy = (start + 6) * SS;
+    put32(&mut disk, copy + 28, start + 1);
+    assert!(deep(&disk, SS)?.is_empty());
+    put32(&mut disk, copy + 28, start);
+    disk[start * SS + 3..start * SS + 11].copy_from_slice(b"-FVE-FS-");
+    assert!(deep(&disk, SS)?.is_empty());
+    disk[start * SS..(start + 1) * SS].fill(0);
+    put16(&mut disk, 510, 0xaa55);
+    disk[450] = 0x0c;
+    put32(&mut disk, 454, start);
+    put32(&mut disk, 458, BLOCKS + 1);
+    let found = deep(&disk, SS)?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].filesystem.as_deref(), Some("FAT32"));
+    assert_eq!(found[0].size, ((BLOCKS + 1) * SS) as u64);
+    assert_eq!(
+        found[0].source,
+        format!("MBR + FAT32 backup boot sector at byte {copy}")
+    );
+    put32(&mut disk, 458, BLOCKS - 1);
+    let small = deep(&disk, SS)?;
+    assert_eq!(small.len(), 1);
+    assert_eq!(small[0].filesystem, None);
+    Ok(())
+}
+
+#[test]
+fn deep_limits_independent_reads_for_dense_untrusted_boot_records() {
+    let sample = fat32(SS, 6);
+    let disk = sample[..SS].repeat(256);
+    let err = deep(&disk, SS).unwrap_err();
+    assert!(err.to_string().contains("too many boot-copy probes"));
+}

@@ -68,7 +68,7 @@ When a partition contains both an MD label and a mirrored filesystem at the same
 
 ## Limits and verification
 
-These probes identify metadata. They do not unlock encrypted data, assemble multiple devices, validate every filesystem structure or add new partition types to `rebuild`. A scan suppresses common secondary copies when a matching primary has already been found. A surviving copy without its primary can still produce a misleading offset. Check ranges, table types and warnings before exporting.
+These probes identify metadata. They do not unlock encrypted data, assemble multiple devices, validate every filesystem structure or add new partition types to `rebuild`. A scan suppresses common secondary copies when a matching primary has already been found. For FAT32, exFAT, NTFS and ext volumes, the scan can [infer starts from backup records](deep-backups.md). Other surviving copies without their primaries can still produce misleading offsets. Check ranges, table types and warnings before exporting.
 
 Inspection limits an Apple partition map and the combined deep results to 4096 entries. A deep scan uses a 4 MiB window with 68.5 KiB of lookahead so superblocks can straddle a boundary. It calculates member starts from VMFS and MD metadata as the scan reaches it, without seeking to untrusted offsets. APFS, LUKS2, Btrfs and MD checksums share a work limit with legacy swap bitmap scans. Exceeding four times the window's input bytes causes an explicit error.
 

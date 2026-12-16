@@ -383,3 +383,48 @@ fn resumed_group_and_inode_selection_preserves_exclusions() -> io::Result<()> {
     assert!(rescue::verify(&out)?.ok());
     Ok(())
 }
+
+#[test]
+fn deep_recovers_ext_starts_from_eligible_groups_only() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("disk");
+    for (bs, compat, ro, name, first) in [
+        (1024, 0, 1, "ext2", 1),
+        (2048, 4, 0, "ext3", 1),
+        (4096, 0x204, 0x401, "ext4", 2),
+    ] {
+        let mut b = fixture(bs, compat, ro);
+        if name == "ext4" {
+            b[at(bs, 0) + 120] ^= 1; // keep the magic but break the checksum
+        } else {
+            b[at(bs, 0)..at(bs, 0) + 1024].fill(0);
+        }
+        let base = 4096;
+        let mut disk = [vec![0; base], b[BASE..].to_vec()].concat();
+        let pos = base + at(bs, first) - BASE;
+        fs::write(&image, &disk)?;
+        let scan = || rescue::disk::inspect(&image, 4096, true, &Cancel::default());
+        let layout = scan()?;
+        assert_eq!(layout.partitions.len(), 1, "{layout:?}");
+        let p = &layout.partitions[0];
+        assert_eq!(p.offset, base as u64);
+        assert_eq!(p.size, (b.len() - BASE) as u64);
+        assert_eq!(p.name, "te�st�");
+        assert_eq!(p.filesystem.as_deref(), Some(name));
+        assert_eq!(
+            p.source,
+            format!("{name} backup superblock at byte {pos} (group {first})")
+        );
+        fs::write(&image, &disk[..disk.len() - 1])?;
+        assert!(scan()?.partitions.is_empty());
+        if name == "ext4" {
+            // sparse_super2 only permits groups 2 and 10.
+            for group in [2, 10] {
+                disk[base + at(bs, group) - BASE + 1020] ^= 1;
+            }
+            fs::write(&image, &disk)?;
+            assert!(scan()?.partitions.is_empty());
+        }
+    }
+    Ok(())
+}

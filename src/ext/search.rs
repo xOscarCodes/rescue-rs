@@ -116,7 +116,7 @@ impl Geometry {
             return None;
         }
         let checksum = le32(sb, 100) & METADATA_CSUM != 0;
-        if checksum && (sb[373] != 1 || u64::from(crc32c(!0, &sb[..1020])) != le32(sb, 1020)) {
+        if !checksum_valid(sb) {
             return None;
         }
         Some(Self {
@@ -201,6 +201,38 @@ impl Geometry {
             primary: group == 0,
         }
     }
+}
+
+// Do not let a corrupt but recognizable primary mask a good backup.
+pub(crate) fn checksum_valid(sb: &[u8]) -> bool {
+    sb.len() >= 1024
+        && (le32(sb, 100) & METADATA_CSUM == 0
+            || sb[373] == 1 && u64::from(crc32c(!0, &sb[..1020])) == le32(sb, 1020))
+}
+
+// Inspect the group-local record already in the disk scan window. Reconstruct
+// the base from the recorded group, then validate the actual position against
+// the full layout including the sparse-copy policy and any checksum. Group
+// 65535 is ambiguous on volumes with a saturated 16-bit group-number field.
+pub(crate) fn backup_superblock(
+    bytes: &[u8],
+    pos: u64,
+    disk_size: u64,
+) -> Option<(u64, Superblock)> {
+    let sb: &Raw = bytes.get(..1024)?.try_into().ok()?;
+    if le16(sb, 56) != 0xef53 {
+        return None;
+    }
+    let group = le16(sb, 90);
+    let log = le32(sb, 24);
+    if !(1..0xffff).contains(&group) || log > 6 {
+        return None;
+    }
+    let block = le32(sb, 20) + group * le32(sb, 32);
+    let delta = block.checked_mul(1024 << log)?;
+    let base = pos.checked_sub(delta)?;
+    let layout = Geometry::parse(sb, delta, disk_size.checked_sub(base)?)?;
+    Some((base, layout.describe(sb, base, delta, group)))
 }
 
 fn checked_view<'a>(
