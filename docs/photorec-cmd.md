@@ -91,7 +91,7 @@ bytes copied and cannot establish the original file boundary.
 PhotoRec [skips its final file check](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/photorec.c#L655)
 and still applies header rules, minimum sizes and
 [streaming checks](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/psearchn.c#L204).
-Rescue approximates this behavior for 14 families.
+Rescue approximates this behavior for 38 families. The table covers the original 14. See [additional block estimates](photorec-blocks.md) for the other 24, including MOV, TIFF, TAR and FLAC.
 
 | Family | How the estimate ends |
 | --- | --- |
@@ -270,7 +270,7 @@ e2fsprogs on PATH. A curses build may prompt during the expert test.
 
 ```sh
 cargo test --lib photorec_cmd
-REFERENCE_BIN=/path/to/testdisk/src cargo test --test photorec_cmd -- --include-ignored
+REFERENCE_BIN=/path/to/testdisk/src cargo test --test photorec_cmd --test photorec_blocks --test photorec_db -- --include-ignored
 ```
 
 Three scripts select a PNG, a BMP or both from a temporary raw image. Five
@@ -289,6 +289,9 @@ The tests compare recovered bytes from PhotoRec, the Rust library and the
 default Rust CLI’s `/d … /cmd` form and verify that inputs remain unchanged.
 Eight further scripts cover discovery, both direct fragment passes, adjacent file starts and final block estimates. Seven automatic discovery cases compare the inferred grid, offset and recovered files. Of 44 script cases, 43 match byte for byte. In the filename collision case,
 PhotoRec leaves six BMP files and both Rust interfaces preserve all eight.
+
+Separate comparisons cover five `DB` and `db` scripts and two saved sessions, plus the [56-case block estimate fixture](photorec-blocks.md) on three grids. The [FAT unformat comparison](fat-unformat.md#compare-with-photorec) checks actual exported bytes and the inferred cluster size across three filesystems.
+
 The ext comparisons use volumes at offset zero and avoid inode multiples
 at group boundaries. They exclude free-space maps and damaged payloads.
 Run `cargo test --test fragments indirect` for additional Rust checks across

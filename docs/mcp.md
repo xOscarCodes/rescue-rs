@@ -81,10 +81,11 @@ Use the same restricted paths, job controls and quotas as the native commands. O
 | `rescue_testdisk` | `{"image":"disk.dd","script":"partition_gpt,advanced,3,boot"}` |
 | `rescue_testdisk_copy` | `{"image":"disk.dd","script":"partition_gpt,advanced,3,copy","output":"slot3.dd","max_output_bytes":"8589934592","background":true}` |
 | `rescue_testdisk_copy` | `{"image":"disk.dd","script":"partition_gpt,analyse,backup","output":"partition.log"}` |
+| `rescue_testdisk_copy` | `{"image":"disk.dd","script":"partition_gpt,analyse,search,write","output":"gpt-copy.dd","max_files":1,"max_output_bytes":"8589934592","background":true}` |
 | `rescue_testdisk_copy` | `{"image":"disk.dd","script":"partition_gpt,advanced,3,undelete,allundelete","output":"deleted","max_files":200,"background":true}` |
 | `rescue_scan` | `{"image":"disk.dd","photorec_cmd":"partition_none,fileopt,everything,disable,png,enable,search"}` |
 
-Check the volume number with `rescue_inspect` first. [TestDisk scripts](testdisk-cmd.md) that save files require the separate write tool. A backup creates one new log file. A `copy` command creates a new partition image with a digest and can include unallocated bytes. A directory export produces a tree suitable for `rescue_verify`. To save a [PhotoRec selection](photorec-cmd.md), pass `photorec_cmd` and `output` to `rescue_recover`. Scripts accept neither host paths nor shell commands.
+Check the volume number with `rescue_inspect` first. [TestDisk scripts](testdisk-cmd.md) that save files require the separate write tool. Use `rescue_testdisk` with `partition_gpt,analyse,search` to review the layout first. Table changes require `rescue_testdisk_copy` and enough space for the whole disk image. The script cannot grant itself write access, even with `noconfirm`. A backup creates one new log file. A `copy` command creates a new partition image with a digest and can include unallocated bytes. A directory export produces a tree suitable for `rescue_verify`. To save a [PhotoRec selection](photorec-cmd.md), pass `photorec_cmd` and `output` to `rescue_recover`. Scripts accept neither host paths nor shell commands.
 
 ### Repair copies and use PhotoRec compatibility
 
@@ -133,7 +134,8 @@ python3 tools/mcp_recovery.py target/release/rescue --testdisk /path/to/testdisk
 ```
 
 - Cancel a running scan of a sparse 4 GiB file. Check that the client can continue, the input metadata is unchanged and the output directory is empty.
-- Damage each GPT header and entry array in turn. Compare every recovered image with its original and check both partition ranges with TestDisk, `sfdisk` and Rescue. Check that losing both headers or reusing an output name prevents the write.
+- Damage each GPT header and entry array in turn. Compare every recovered image with its original and check both partition ranges with TestDisk, `sfdisk` and Rescue. Repeat through `rescue_testdisk_copy`. Check that losing both headers, exceeding the quota or reusing an output name prevents publication.
+- Quick-format a FAT12 image. Preview both estimates, enforce the byte quota, then verify the saved manifest and compare every byte with the two original files.
 - Erase the main FAT32 boot record. Read through the backup, copy and verify the tree, recover a deleted file and compare the repaired image with its original. Check it with `fsck.fat`, then repeat the repair, listing and undelete through TestDisk scripts. Embed the damaged volume at 1 MiB, rebuild the GPT from its backup boot sector, list new record IDs and recover the deleted file again.
 - Replay two committed ext4 transactions from a separate journal image. Compare the output with `e2fsck -E journal_only` outside the separately checked primary superblock. Require identical input digests and refusal of out-of-scope or incorrect journals.
 - On each of three NTFS geometries, erase the beginning of the master file table, its mirror or both boot records. Compare the recovered file with the original using Rescue and `ntfscat`. The MFT repairs must reproduce the entire image. Boot reconstruction can recreate geometry but cannot replace lost startup code.

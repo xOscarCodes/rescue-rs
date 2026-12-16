@@ -140,8 +140,60 @@ async def gpt(executable, testdisk):
                     (512 * start, 512 * size) for start, size in expected]
                 await call("repair_gpt", image=image.name, output=dest.name, fail=True)
                 assert sha(dest) == healthy
+            # Require the same authority, evidence and byte budget through
+            # the TestDisk command adapter as through the dedicated tool.
+            script = "partition_gpt,analyse,search,noconfirm,write"
+            twin = out / ("script-" + image.name)
+            request = dict(image=image.name, output=twin.name, script=script, max_files=1)
+            await call("testdisk", image=image.name, script=script, fail=True)
+            await call("testdisk_copy", **request, max_output_bytes=len(raw) - 1, fail=True)
+            assert not twin.exists()
+            written = await call("testdisk_copy", **request, max_output_bytes=len(raw), fail=case == "both")
+            if case == "both":
+                assert not twin.exists()
+            else:
+                assert written["summary"]["change"] == "write"
+                assert written["summary"]["partitions"] == len(expected)
+                assert written["summary"]["bytes"] == len(raw)
+                assert sha(twin) == healthy
+                check_table(testdisk, twin, expected)
+                await call("testdisk_copy", **request, fail=True)
+                assert sha(twin) == healthy
             assert sha(image) == broken and sha(original) == healthy
-    print("Four GPT repairs matched exactly. TestDisk and sfdisk agreed. Both-header loss was refused.")
+    print("Four GPT repairs matched through both MCP paths. TestDisk and sfdisk agreed. Both-header loss was refused.")
+
+
+async def unformat(executable):
+    async with session(executable, True) as (call, src, out):
+        volume = src / "formatted.dd"
+        blank(volume, 1440 * 1024)
+        run("mkfs.fat", "-F", "12", volume)
+        files = [("ONE", b"123456"), ("TWO", hashlib.shake_256(b"unformat").digest(42000))]
+        for folder, _ in files:
+            run("mmd", "-i", volume, "::/" + folder)
+        for folder, data in files:
+            path = src.parent / (folder + ".dat")
+            path.write_bytes(data)
+            run("mcopy", "-i", volume, path, "::/" + folder + "/")
+        request = dict(image=volume.name, photorec_cmd="partition_none,wholespace,search,status=unformat")
+        await call("scan", **request, fail=True)  # Directories are still allocated.
+        run("mkfs.fat", "-F", "12", volume)
+        volume.chmod(0o400)
+        before = sha(volume)
+        preview = await call("scan", **request)
+        assert sorted(r["size"] for r in preview["records"]) == [6, 42000]
+        assert all(r["integrity"] == "estimated" for r in preview["records"])
+        assert not list(out.iterdir())
+        dest = out / "orphaned"
+        await call("recover", **request, output=dest.name, max_output_bytes=42005, fail=True)
+        assert not dest.exists()
+        saved = await call("recover", **request, output=dest.name, max_files=2, max_output_bytes=42006)
+        assert saved["total_records"] == 2
+        check = await call("verify", dir="@output/" + dest.name)
+        assert check["records"][0]["completed"]
+        assert sorted(p.read_bytes() for p in dest.glob("*.estimated.bin")) == sorted(b for _, b in files)
+        assert sha(volume) == before
+    print("FAT12 unformat restored 42,006 bytes and rejected live directories and an inadequate quota.")
 
 
 async def fat(executable):
@@ -333,6 +385,7 @@ async def main():
     exe = args.rescue.resolve(strict=True)
     await cancellation(exe)
     await gpt(exe, args.testdisk.resolve(strict=True))
+    await unformat(exe)
     await fat(exe)
     await external_log(exe)
     for sector, cluster in [(512, 4096), (4096, 4096), (512, 65536)]:
