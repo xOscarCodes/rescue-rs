@@ -584,7 +584,7 @@ pub fn run(
     let result = if opts.unallocated {
         let end = opts.offset + total;
         let mut sub = opts.clone();
-        let result = filesystem::free_ranges(image, opts.offset, cancel, |at, len| {
+        let result = filesystem::free_ranges_in(&snapshot, opts.offset, cancel, |at, len| {
             if cancel.cancelled() {
                 return Err(io::Error::other("cancelled"));
             }

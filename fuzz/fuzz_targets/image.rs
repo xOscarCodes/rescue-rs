@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rescue::{Cancel, Event, Options, disk, fat, run};
+use rescue::{Cancel, Event, Options, disk, fat, filesystem, run};
 use std::io::{self, Write};
 
 fuzz_target!(|data: &[u8]| {
@@ -16,6 +16,8 @@ fuzz_target!(|data: &[u8]| {
         threads: 1,
         chunk_size: 1024,
         partial: true,
+        extended: true,
+        fragments: true,
         embedded: true,
         ..Options::default()
     };
@@ -24,6 +26,14 @@ fuzz_target!(|data: &[u8]| {
         if let Event::Found(f) = event {
             assert!(last.is_none_or(|prev| prev < f.offset));
             assert!(f.size > 0 && f.offset.checked_add(f.size).unwrap() <= size);
+            if !f.fragments.is_empty() {
+                assert_eq!(f.fragments.len(), 2);
+                assert_eq!(f.fragments[0].offset, f.offset);
+                assert_eq!(f.fragments.iter().map(|r| r.size).sum::<u64>(), f.size);
+                for run in &f.fragments {
+                    assert!(run.size > 0 && run.offset.checked_add(run.size).unwrap() <= size);
+                }
+            }
             last = Some(f.offset);
             count += 1;
             bytes += f.size;
@@ -42,6 +52,16 @@ fuzz_target!(|data: &[u8]| {
         for part in layout.partitions {
             assert!(part.size > 0 && part.offset.checked_add(part.size).unwrap() <= size);
         }
+        let _ = filesystem::list(image.path(), 0, &cancel, |e| {
+            assert!(!e.directory || !e.recoverable);
+        });
+        let mut end = 0;
+        let _ = filesystem::free_ranges(image.path(), 0, &cancel, |at, len| {
+            assert!(at >= end && len > 0);
+            end = at.checked_add(len).unwrap();
+            assert!(end <= size);
+            Ok(())
+        });
         let deleted = fat::deleted(image.path(), 0, &cancel, |f| {
             assert!(f.entry.checked_add(32).unwrap() <= size);
             assert!(f.size > 0 && f.offset.checked_add(f.size).unwrap() <= size);
