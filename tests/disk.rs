@@ -1,0 +1,112 @@
+use rescue::{Cancel, disk::*};
+use std::{fs, io};
+
+fn put32(b: &mut [u8], pos: usize, x: u32) {
+    b[pos..pos + 4].copy_from_slice(&x.to_le_bytes())
+}
+fn put64(b: &mut [u8], pos: usize, x: u64) {
+    b[pos..pos + 8].copy_from_slice(&x.to_le_bytes())
+}
+fn fixture(ss: usize) -> Vec<u8> {
+    let mut v = vec![0u8; 128 * ss];
+    let mut table = vec![0u8; 128 * 128];
+    table[0..16].fill(0x42);
+    table[16..32].fill(0x77);
+    put64(&mut table, 32, 40);
+    put64(&mut table, 40, 59);
+    for (i, c) in "Recovery".encode_utf16().enumerate() {
+        table[56 + 2 * i..58 + 2 * i].copy_from_slice(&c.to_le_bytes())
+    }
+    let mut h = vec![0u8; ss];
+    h[..8].copy_from_slice(b"EFI PART");
+    put32(&mut h, 8, 0x10000);
+    put32(&mut h, 12, 92);
+    put64(&mut h, 24, 127);
+    put64(&mut h, 32, 1);
+    put64(&mut h, 40, 34);
+    put64(&mut h, 48, 94);
+    let at = 127 * ss - table.len();
+    put64(&mut h, 72, (at / ss) as u64);
+    put32(&mut h, 80, 128);
+    put32(&mut h, 84, 128);
+    put32(&mut h, 88, crc32fast::hash(&table));
+    let crc = crc32fast::hash(&h[..92]);
+    put32(&mut h, 16, crc);
+    v[at..127 * ss].copy_from_slice(&table);
+    v[127 * ss..].copy_from_slice(&h);
+    v[40 * ss..60 * ss].fill(0xab);
+    v
+}
+#[test]
+fn gpt_recovers_from_backup_without_touching_source() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let c = Cancel::default();
+    for ss in [512usize, 4096] {
+        let image = d.path().join(format!("{ss}.img"));
+        let dst = image.with_extension("fixed");
+        let bytes = fixture(ss);
+        fs::write(&image, &bytes)?;
+        let layout = inspect(&image, ss as u32, false, &c)?;
+        assert_eq!(layout.scheme, "GPT");
+        let p = &layout.partitions[0];
+        assert_eq!(p.source, "backup GPT");
+        assert_eq!(p.name, "Recovery");
+        assert_eq!(p.size, 20 * ss as u64);
+        assert!(repair_gpt(&image, &image, ss as u32, &c).is_err());
+        repair_gpt(&image, &dst, ss as u32, &c)?;
+        let updated = inspect(&dst, ss as u32, false, &c)?;
+        assert_eq!(updated.partitions[0].source, "primary GPT");
+        assert!(updated.warnings.is_empty());
+        assert!(repair_gpt(&dst, &image.with_extension("second"), ss as u32, &c).is_err());
+        let export_path = image.with_extension("partition");
+        let digest = export(&image, &export_path, p.offset, p.size, &c)?;
+        assert_eq!(digest.len(), 64);
+        assert_eq!(fs::read(&export_path)?, vec![0xab; 20 * ss]);
+        assert!(export(&image, &export_path, 0, p.size, &c).is_err());
+        assert_eq!(fs::read(&image)?, bytes);
+        for corrupt in [127 * ss + 16, 127 * ss - 1] {
+            let mut damaged = bytes.clone();
+            damaged[corrupt] ^= 1;
+            fs::write(&image, damaged)?;
+            assert_ne!(inspect(&image, ss as u32, false, &c)?.scheme, "GPT");
+            assert!(repair_gpt(&image, &image.with_extension("bad"), ss as u32, &c).is_err());
+        }
+    }
+    Ok(())
+}
+fn mbr_entry(b: &mut [u8], at: usize, kind: u8, start: u32, n: u32) {
+    b[at + 4] = kind;
+    put32(b, at + 8, start);
+    put32(b, at + 12, n)
+}
+#[test]
+fn extended_partitions_cycle_and_deep_search() -> io::Result<()> {
+    let mut v = vec![0; 512 * 128];
+    for i in [0, 2, 16, 40] {
+        v[512 * i + 510..512 * i + 512].copy_from_slice(&[85, 170])
+    }
+    mbr_entry(&mut v, 446, 15, 2, 60);
+    mbr_entry(&mut v, 512 * 2 + 446, 7, 1, 12);
+    mbr_entry(&mut v, 512 * 2 + 462, 15, 14, 46);
+    mbr_entry(&mut v, 512 * 16 + 446, 7, 1, 10);
+    mbr_entry(&mut v, 512 * 16 + 462, 15, 14, 46);
+    let boot = &mut v[512 * 40..];
+    boot[3..11].copy_from_slice(b"NTFS    ");
+    boot[12] = 2;
+    boot[13] = 1;
+    put64(boot, 40, 31);
+    put64(boot, 48, 4);
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("disk.img");
+    fs::write(&image, v)?;
+    let l = inspect(&image, 512, true, &Cancel::default())?;
+    assert_eq!(l.scheme, "MBR");
+    assert_eq!(
+        l.partitions.iter().map(|p| p.offset).collect::<Vec<_>>(),
+        [3 * 512, 17 * 512, 40 * 512]
+    );
+    assert_eq!(l.partitions[2].filesystem.as_deref(), Some("NTFS"));
+    assert!(l.warnings.iter().any(|w| w.contains("Cyclic")));
+    assert!(inspect(&image, 123, false, &Cancel::default()).is_err());
+    Ok(())
+}
