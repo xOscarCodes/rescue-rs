@@ -45,6 +45,7 @@ mod headers;
 pub mod hfs;
 mod identify;
 mod media;
+pub mod metadata;
 pub mod ntfs;
 mod output;
 pub mod reiser;
