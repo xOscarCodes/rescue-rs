@@ -15,6 +15,7 @@ const MAX_SCAN_MEMORY: usize = 256 << 20;
 const MAX_HITS: usize = 65_536;
 const ESTIMATE_LIMIT: u64 = 16 << 20;
 
+#[derive(Clone)]
 struct Scanner {
     signatures: Vec<Signature>,
     matcher: AhoCorasick,
@@ -48,7 +49,24 @@ fn block_only(s: &Signature) -> bool {
 }
 
 impl Scanner {
-    fn new(mut signatures: Vec<Signature>, opts: &Options) -> io::Result<Self> {
+    fn configured(opts: &Options) -> io::Result<Self> {
+        use std::sync::OnceLock;
+        // Reuse the automaton across disk images in long-running library and GUI sessions.
+        static SCANNERS: [OnceLock<Scanner>; 2] = [OnceLock::new(), OnceLock::new()];
+        let cache = &SCANNERS[opts.extended as usize];
+        let standard = opts.formats.is_empty() && opts.signature_file.is_none();
+        if standard && let Some(scanner) = cache.get() {
+            Self::validate_options(opts, scanner.overlap)?;
+            return Ok(scanner.clone());
+        }
+        let scanner = Self::new(catalog::signatures(opts)?, opts)?;
+        if standard {
+            let _ = cache.set(scanner.clone());
+        }
+        Ok(scanner)
+    }
+
+    fn validate_options(opts: &Options, overlap: usize) -> io::Result<()> {
         if !(1..=32).contains(&opts.threads) || opts.chunk_size == 0 || opts.max_file_size == 0 {
             return Err(invalid(
                 "use 1..=32 threads and positive chunk and file sizes",
@@ -59,6 +77,12 @@ impl Scanner {
                 "fragment block size must be a power of two from 512 to 65536",
             ));
         }
+        if opts.chunk_size.saturating_add(overlap) > MAX_SCAN_MEMORY / opts.threads {
+            return Err(invalid("scan buffers with overlap would exceed 256 MiB"));
+        }
+        Ok(())
+    }
+    fn new(mut signatures: Vec<Signature>, opts: &Options) -> io::Result<Self> {
         if signatures.is_empty() || signatures.iter().any(|s| s.magic.is_empty()) {
             return Err(invalid("no usable signatures selected"));
         }
@@ -71,9 +95,7 @@ impl Scanner {
             })
             .max()
             .unwrap_or(0);
-        if opts.chunk_size.saturating_add(overlap) > MAX_SCAN_MEMORY / opts.threads {
-            return Err(invalid("scan buffers with overlap would exceed 256 MiB"));
-        }
+        Self::validate_options(opts, overlap)?;
         // Long patterns disambiguate common prefixes. Preserve registration
         // order for ties and always try a parser before a signature estimate.
         signatures.sort_by_key(|s| (block_only(s), !s.structured, Reverse(s.magic.len())));
@@ -209,6 +231,7 @@ impl Scanner {
 }
 
 struct Candidate {
+    text: bool,
     offset: u64,
     minimum: u64,
     extent: Extent,
@@ -355,14 +378,8 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             .with_probe_budget(&self.probe_bytes_left);
         for (index, &(_, id)) in hits.iter().enumerate() {
             let sig = &scanner.signatures[id as usize];
-            if matches!(sig.key.as_str(), "txt" | "fasttxt" | "snz")
-                && self.pending.as_ref().is_some_and(|c| {
-                    matches!(
-                        c.extent.extension.as_str(),
-                        "txt" | "xml" | "snz" | "mbox" | "html" | "sh" | "php" | "rtf" | "eml"
-                    )
-                })
-            {
+            let text = matches!(sig.key.as_str(), "txt" | "fasttxt" | "snz") && sig.structured;
+            if text && self.pending.as_ref().is_some_and(|c| c.text) {
                 continue;
             }
             let minimum = (sig.offset + sig.magic.len()) as u64;
@@ -419,6 +436,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                             extent.size = extent.size.min(boundary - offset);
                         }
                         fallback.get_or_insert(Candidate {
+                            text,
                             offset,
                             minimum,
                             extent,
@@ -427,6 +445,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         continue;
                     }
                     return Ok(Some(Candidate {
+                        text,
                         offset,
                         minimum,
                         extent,
@@ -441,6 +460,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 Integrity::Estimated
             };
             fallback.get_or_insert_with(|| Candidate {
+                text,
                 offset,
                 minimum,
                 gap: None,
@@ -535,7 +555,7 @@ pub fn run(
         return Err(invalid("requested range exceeds image size"));
     }
     let selected = View::new(file, opts.offset, total, cancel)?;
-    let scanner = Scanner::new(catalog::signatures(opts)?, opts)?;
+    let scanner = Scanner::configured(opts)?;
     let mut recovery = Recovery {
         image: file,
         end: opts.offset + total,

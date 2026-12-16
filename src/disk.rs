@@ -256,14 +256,18 @@ pub(crate) fn filesystem(b: &[u8]) -> Option<(&'static str, u64)> {
                 return Some(("exFAT", n.checked_mul(1 << b[108])?));
             }
         }
-        if matches!(sector, 512 | 1024 | 2048 | 4096) && clusters.is_power_of_two() {
-            if &b[3..11] == b"NTFS    "
-                && le64(b, 40) > 0
-                && le64(b, 48) > 0
-                && le64(b, 48) < le64(b, 40) / clusters as u64
-            {
+        if matches!(sector, 512 | 1024 | 2048 | 4096) && &b[3..11] == b"NTFS    " {
+            let per_cluster = match clusters {
+                1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 => clusters as u64,
+                244..=255 => 1u64 << (256 - u32::from(clusters)),
+                _ => return None,
+            };
+            if le64(b, 40) > 0 && le64(b, 48) > 0 && le64(b, 48) < le64(b, 40) / per_cluster {
                 return Some(("NTFS", le64(b, 40).checked_add(1)?.checked_mul(sector)?));
             }
+            return None;
+        }
+        if matches!(sector, 512 | 1024 | 2048 | 4096) && clusters.is_power_of_two() {
             if le16(b, 14) > 0 && matches!(b[16], 1 | 2) && b[21] >= 0xf0 {
                 let mut total = le16(b, 19) as u64;
                 if total == 0 {

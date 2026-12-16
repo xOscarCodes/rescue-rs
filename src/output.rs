@@ -284,6 +284,7 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
             let s: Stats = serde_json::from_reader(file.take(16384))?;
             result.completed = !s.cancelled
                 && s.scanned == s.total
+                && s.skipped_allocated <= s.total
                 && s.files == result.checked
                 && s.fragmented == fragmented
                 && match s.fragment_block_size {

@@ -268,10 +268,42 @@ pub(crate) fn probe(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
     ) {
         return archive::probe(key, v);
     }
+    if matches!(
+        key,
+        "bvr"
+            | "che"
+            | "crw"
+            | "dad"
+            | "dovecot"
+            | "dv"
+            | "fh5"
+            | "fits"
+            | "fp7"
+            | "hdf"
+            | "idx"
+            | "indd"
+            | "mig"
+            | "mlv"
+            | "mdat"
+            | "mxf"
+            | "nk2"
+            | "orf"
+            | "pct"
+            | "pdb"
+            | "r3d"
+            | "rw2"
+            | "snag"
+            | "spf"
+            | "tib"
+            | "vault"
+            | "win"
+    ) {
+        return remain::probe(key, v);
+    }
     headers::probe(s, v)
 }
-pub(crate) fn prefilter(_key: &str, _prefix: &[u8]) -> bool {
-    true
+pub(crate) fn prefilter(key: &str, prefix: &[u8]) -> bool {
+    remain::prefilter(key, prefix)
 }
 #[cfg(test)]
 mod tests {

@@ -28,6 +28,7 @@ mod headers;
 mod media;
 pub mod ntfs;
 mod output;
+mod remain;
 mod technical;
 mod translated;
 pub use engine::run;
