@@ -244,6 +244,92 @@ fn common_cases() -> Vec<Case> {
     cases
 }
 
+fn media_cases() -> Vec<Case> {
+    let mut samples = Vec::new();
+    for (hint, data, expected) in [
+        ("aif", b"FORM\0\0\0\x04AIFC".as_slice(), "aif"),
+        ("aif", b"FORM\0\0\0\x03AIFF", "unknown"),
+        ("bz2", b"BZh91AY&SY", "bz2"),
+        ("bz2", b"BZh91AY&SX", "unknown"),
+        ("mp3", b"ID3\x04\0\0\0\0\0\x20", "mp3"),
+        ("mp3", b"ID3\x04\x01\0\0\0\0\x20", "unknown"),
+        ("tx?", b"{\\rtf1\\ansi no footer", "rtf"),
+        ("tx?", b"{\\rtf1\\ansi\0no footer", "unknown"),
+        ("riff", b"RIFF\x04\0\0\0WAVE", "wav"),
+        ("riff", b"RIFF\x03\0\0\0WAVE", "unknown"),
+        ("riff", b"RIFF\0\0\0\0AVI ", "avi"),
+        ("riff", b"RIFF\x04\0\0\0avI ", "unknown"),
+        ("riff", b"RIFX\0\0\0\x10Egg!", "aep"),
+        ("mov", b"\0\0\0\x14ftypisom", "mp4"),
+        ("mov", b"\0\0\0\x15ftypisom", "unknown"),
+        ("mov", b"\0\0\0\x10ftypM4A ", "unknown"),
+        ("mov", b"\0\0\0\x18ftypM4A ", "m4a"),
+        ("mov", b"\0\0\0\x08free\0\0\0\x18ftypqt  ", "mov"),
+        ("mov", b"\0\0\0\x0cjP  \r\n\x87\n\0\0\0\x14ftypjp2 ", "jp2"),
+        (
+            "mkv",
+            b"\x1aE\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\xff",
+            "webm",
+        ),
+        (
+            "mkv",
+            b"\x1aE\xdf\xa3\x87\x42\x82\x85webm\x18\x53\x80\x67\xff",
+            "unknown",
+        ),
+        ("tif", b"MM\0*\0\0\0\x07", "unknown"),
+        ("tif", b"MM\0*\0\0\0\x08", "tif"),
+        ("tif", b"II*\0\x10\0\0\0CR\x02", "cr2"),
+        (
+            "tif",
+            b"II*\0\x08\0\0\0\x01\0\x12\xc6\x01\0\x04\0\0\0\x01\x04\0\0",
+            "dng",
+        ),
+        ("dpx", b"XPDS\0\0\0\0V1.0\0\0\0\0\0\0\x03\0", "dpx"),
+        ("dpx", b"XPDS\0\0\0\0V1.0\0\0\0\0\0\0\x02\xff", "unknown"),
+    ] {
+        samples.push((hint, data.to_vec(), expected));
+    }
+    let mut au = b".snd".to_vec();
+    for n in [24u32, 87, 1, 8000, 2] {
+        au.extend_from_slice(&n.to_be_bytes());
+    }
+    samples.push(("au", au.clone(), "au"));
+    au[11] -= 1;
+    samples.push(("au", au, "unknown"));
+    let mut wv = b"wvpk\x18".to_vec();
+    wv.resize(20, 0);
+    samples.push(("wv", wv.clone(), "wv"));
+    wv[16] = 1;
+    samples.push(("wv", wv, "unknown"));
+    let mut pcx = vec![0; 126];
+    pcx[..4].copy_from_slice(&[10, 5, 1, 8]);
+    pcx[64] = 2;
+    samples.push(("pcx", pcx.clone(), "pcx"));
+    pcx[64] = 3;
+    samples.push(("pcx", pcx, "unknown"));
+    let mut ico = vec![0; 22];
+    ico[..8].copy_from_slice(&[0, 0, 1, 0, 1, 0, 32, 32]);
+    ico[14] = 100;
+    ico[18] = 22;
+    samples.push(("ico", ico.clone(), "ico"));
+    ico[18] = 21;
+    samples.push(("ico", ico, "unknown"));
+    let mut asf = b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\0\xaa\0\x62\xce\x6c".to_vec();
+    asf.extend_from_slice(&142u64.to_le_bytes());
+    asf.extend_from_slice(&[4, 0, 0, 0, 1, 2]);
+    asf.extend_from_slice(b"\x91\x07\xdc\xb7\xb7\xa9\xcf\x11\x8e\xe6\x00\xc0\x0c\x20\x53\x65");
+    asf.extend_from_slice(&40u64.to_le_bytes());
+    asf.extend_from_slice(b"\x40\x9e\x69\xf8\x4d\x5b\xcf\x11\xa8\xfd\x00\x80\x5f\x5c\x44\x2b");
+    for _ in 0..3 {
+        asf.extend_from_slice(&[0; 16]);
+        asf.extend_from_slice(&24u64.to_le_bytes());
+    }
+    samples.push(("asf", asf.clone(), "wma"));
+    asf[46] = 39;
+    samples.push(("asf", asf, "unknown"));
+    samples
+}
+
 fn label(path: &Path, request: &IdentifyRequest) -> io::Result<Option<FileLabel>> {
     let mut hit = None;
     request.run(&[path.to_path_buf()], &Cancel::default(), |_, _, result| {
@@ -267,7 +353,8 @@ fn exercise(reference: Option<PathBuf>) -> io::Result<()> {
         ("fits", fits(2879), "unknown"),
         ("fits", fits(2880), "fits"),
     ]);
-    assert_eq!(samples.len(), 131);
+    samples.extend(media_cases());
+    assert_eq!(samples.len(), 168);
     for (i, (hint, b, expected)) in samples.into_iter().enumerate() {
         fs::write(&path, &b)?;
         let request = IdentifyRequest {

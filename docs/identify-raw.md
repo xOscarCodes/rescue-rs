@@ -12,7 +12,10 @@ prefixes, nonzero offsets, CAF chunk sizes, flow cytometry fields, EWF
 segment numbers, PostScript versus EPS and XML subtypes. The [additional
 readers](../src/identify/batch/raw/common.rs) cover JPEG markers and
 Huffman tables, PNG-family chunks, GIF color tables, BMP, SQLite, PDF,
-7-Zip and ZIP package types. They examine at most the first 64 KiB
+7-Zip and ZIP package types. The [media callbacks](../src/identify/batch/raw/media.rs)
+inspect RIFF types, QuickTime boxes, EBML document types, ASF stream
+properties, TIFF directories, ICO records, PCX, DPX, audio headers,
+RTF and bzip2. These callbacks examine at most the first 64 KiB
 within the caller's view. The usual boundary readers can still read
 further. A header-only result has no size or integrity rating. Neither
 `--check` nor `--time` uses these new callbacks to accept incomplete files.
@@ -54,13 +57,29 @@ The earlier run used Rust revision `b547d6b`. All earlier disagreements
 were C-only labels. An all-zero 48-byte prefix can cause Dovecot to win
 before a later signature such as MOBI. The [checked comparison](comparison.md#checked-fidentify-labels)
 remained unchanged. The [regression suite](../tests/fidentify_raw.rs)
-also matched 131 selected C labels or unknowns on synthetic inputs including
+also matched 168 selected C labels or unknowns on synthetic inputs including
 one-byte mutations, nested XML tags, size limits and missing trailers.
 
-A separate unrestricted Linux run matched all 53 complete originals from
-`demo()` and `generated()` in [compare.py](../tools/compare.py), with
-46 labels and seven unknowns. Truncating each original to at most 1,024
-bytes left 18 C-only labels, including AVI, MOV, MP3 and TIFF. Incomplete
-files, competing headers and inputs shorter than the fields read by a
-callback can still yield different answers. These comparisons measure
-labels only. They establish no recovery, size or date guarantees.
+## Compare complete and truncated files
+
+The [originals comparison](../tools/compare_fidentify_originals.py) requires
+FFmpeg and the same binaries as the header comparison. It uses the 13
+sample originals and 40 generated files from [compare.py](../tools/compare.py).
+It runs unrestricted plain identification on complete files, then on
+prefixes of at most 1,024 bytes. Use `--limit` to change the prefix length.
+The tool returns a failing status on disagreements. The optional new CSV
+records both labels and the digest of each input.
+
+```sh
+python3 -B tools/compare_fidentify_originals.py --output originals.csv
+python3 -B tools/compare_fidentify_originals.py --limit 512
+```
+
+On Linux, 41 files exceeded 1,024 bytes. All 53 comparisons agreed in
+both the complete and 1,024-byte runs, with 46 labels and seven unknowns
+per run. The 512-byte run agreed on 45 labels and eight unknowns.
+At Rust revision `2455a74`, 18 of the 1,024-byte comparisons yielded
+C-only labels. Incomplete files, competing headers and inputs shorter
+than the fields read by a callback can still yield different answers.
+These comparisons measure labels only. They establish no recovery, size
+or date guarantees.

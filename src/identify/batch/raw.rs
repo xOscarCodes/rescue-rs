@@ -1,6 +1,7 @@
 //! Plain fidentify header callbacks. Ported from the corresponding TestDisk
 //! file_*.c readers and file_txt.c (GPL-2.0-or-later, see NOTICE).
 mod common;
+mod media;
 use crate::View;
 use std::io;
 
@@ -71,6 +72,9 @@ pub(super) fn identify(
     }
 
     if let Some((key, extension)) = common::identify(v, b, enabled)? {
+        return Ok(Some((key, extension.into())));
+    }
+    if fallback && let Some((key, extension)) = media::identify(v, b, enabled)? {
         return Ok(Some((key, extension.into())));
     }
     let pair = if fallback
