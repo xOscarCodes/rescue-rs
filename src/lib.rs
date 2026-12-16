@@ -49,6 +49,7 @@ mod media;
 pub mod metadata;
 pub mod ntfs;
 mod output;
+pub mod photorec_cmd;
 pub mod reiser;
 mod remain;
 mod remaining;
