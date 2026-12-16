@@ -26,6 +26,10 @@ The [MCP tools](mcp.md) are `rescue_testdisk` and `rescue_testdisk_copy`. Librar
 | `analyse` | Inspect the detected partition table |
 | `partition_gpt,analyse,search` | Include the deeper search |
 | `partition_i386,analyse,backup,search` | Save the MBR partition layout and include the deeper search |
+| `partition_i386,delete` | Clear the four MBR slots on a new disk image |
+| `partition_i386,mbr_code` | Restore the TestDisk BIOS bootstrap on a new disk image |
+| `partition_i386,analyse,search,write` | Reconstruct an empty MBR table on a new disk image |
+| `partition_gpt,analyse,search,noconfirm,write` | Rebuild a lost GPT or restore one missing copy on a new disk image |
 | `geometry,N,4096,analyse` | Use 4096-byte logical sectors |
 | `partition_i386,advanced,2,copy` | Export the raw bytes of MBR slot 2 to one file |
 | `partition_gpt,advanced,3,superblock` | Locate ext superblocks or compare HFS volume headers |
@@ -49,7 +53,7 @@ sectors per track (`S`) and bytes per sector (`N`, 512, 1024, 2048 or 4096).
 A cylinder count must agree with the image size rounded up to the next full cylinder. The [geometry display](architecture.md) never changes the capacity of the image.
 
 - `analyse` also accepts the spelling `analyze`. Optional `backup` precedes
-  optional `search`.
+  optional `search`. A [table change](#change-a-partition-table-or-bootstrap-on-a-copy) needs an explicit table selector and its own output.
 - `advanced` accepts one optional decimal table slot before the action. An
   omitted slot selects the first data volume. With automatic detection and
   no data partitions it tries the whole image. Missing or ambiguous explicit
@@ -72,6 +76,39 @@ Tokens are case-sensitive. The parser rejects empty tokens, spaces, non-ASCII
 characters, control characters, scripts over 65,536 bytes, extra actions,
 paths and commands that modify the source. Unsupported suffixes invalidate
 the entire plan.
+
+## Change a partition table or bootstrap on a copy
+
+Each of these scripts writes a **new, full-length raw image**. Use `testdisk-copy` or `/d FILE /cmd`, with an allowance of at least one file and the entire logical byte length. MCP clients need the `rescue_testdisk_copy` tool and a write grant. Read-only invocations fail before opening the image. Keep the original offline and choose an unused output path on separate storage.
+
+The [legacy MBR checks](mbr-ops.md) apply to both of the following independent operations. They require a signed, nonempty, unambiguous MBR and reject GPT, competing labels, overlapping volumes and invalid extended chains.
+
+```sh
+rescue testdisk-copy disk.img 'partition_i386,delete' -o /mnt/recovery/no-table.img
+rescue /d /mnt/recovery/code.img /cmd disk.img 'partition_i386,mbr_code'
+```
+
+- `delete` zeros bytes 446–509. Logical volumes lose their links. The contents, including extended boot records, remain on the disk image. Clearing a table cannot sanitize a disk.
+- `mbr_code` replaces bytes 0–439, including any custom loader, with the pinned TestDisk BIOS bootstrap. The program never runs that code. Both commands preserve the disk identifier, signature and all bytes outside the stated range.
+
+For a lost table, check the deep scan first. Verify the volume starts, lengths and contents independently. For example, to recover a missing MBR on a copy and inspect the result, use the following commands.
+
+```sh
+rescue testdisk disk.img 'partition_i386,analyse,search'
+rescue testdisk-copy disk.img 'partition_i386,analyse,search,write' -o /mnt/recovery/table.img
+rescue inspect /mnt/recovery/table.img
+```
+
+The final `write` and the separate destination request publication. An optional `noconfirm` immediately before `write` preserves all checks. A table write cannot be combined with `backup`. Run a separate backup first if a table survives.
+
+The writer checks for competing tables and uses the full deep scan. It accepts two cases.
+
+1. For a **lost table**, choose `partition_i386` or `partition_gpt`. The four old slots must be zero and the signature must be absent (zero) or valid. New GPT headers and entry arrays also require zeroed space at both ends. Every candidate must have a supported primary record and an aligned, in-bounds extent. Warnings, overlaps, unknown lengths, backup-only findings and unsupported candidates stop the operation. FAT12/16/32 needs two matching tables and a successful live directory and allocation check. FAT32, exFAT and NTFS require both boot copies to validate and agree under the header comparison rules. Ext2/3/4 requires matching primary superblock geometry and any applicable checksum. These checks cannot prove that every original volume was found.
+2. For a **single surviving GPT copy**, use `partition_gpt`. The validated GPT supplies the slots, identifiers, labels and boundaries. A standard protective MBR must cover the disk. Additional deep-scan candidates, other warnings, divergent valid copies and an already intact pair prevent publication.
+
+New MBR tables contain one to four primary volumes in disk order. The first is active, with translated geometry of 255 heads and 63 sectors per track. Reconstruction preserves existing bootstrap bytes. A new GPT supports up to 128 volumes and generates fresh identifiers. Inferred boundaries omit old padding. Review [explicit reconstruction](mbr.md) for logical partitions, selected backup records or custom types, and [manual layouts](manual-layout.md) for independently verified bounds. **Do not boot an untrusted image.**
+
+The JSON summary and Rust `Report::Table` include `change` (`delete`, `mbr_code` or `write`), `scheme`, the output size in `bytes`, the resulting data partition count in `partitions` and a `detail` message.
 
 ## Copy a partition
 
@@ -144,17 +181,19 @@ The script requires an MBR layout without warnings, including no overlapping dat
 
 The type alone cannot establish a filesystem. A surviving exFAT backup, for example, blocks NTFS reconstruction even in type `07`. A failed check ends the operation. For GPT slots and standalone volumes, use [rebuild-fat](fat-rebuild.md) or [rebuild-ntfs](ntfs-rebuild.md) with independently verified bounds.
 
-The final `write` token requests publication of the new raw image. The spelling `boot,rebuildbs,noconfirm,write` has the same behavior and safeguards. Bare `rebuildbs`, standalone `write` and table-writing scripts are unsupported. The report's `repair` field is `rebuildbs`. **Do not boot the result.** Reconstruction supplies filesystem access metadata and cannot recreate lost boot code.
+The final `write` token requests publication of the new raw image. The spelling `boot,rebuildbs,noconfirm,write` has the same behavior and safeguards. Bare `rebuildbs` and standalone `write` are unsupported. The report's `repair` field is `rebuildbs`. **Do not boot the result.** Reconstruction supplies filesystem access metadata and cannot recreate lost boot code.
 
 ## Compare with upstream
 
-Run `cargo test --test testdisk_advanced --test testdisk_repairs` for portable fixtures. To include native checks, set `REFERENCE_BIN` to the absolute directory containing a noninteractive TestDisk build at the [pinned revision](../NOTICE). Ensure `mkfs.ext2`, `mkfs.ext3`, `mkfs.ext4`, `mkfs.fat`, `mkfs.exfat`, `mkfs.ntfs`, `ntfscp`, `mmd` and `mcopy` are on PATH.
+Run `cargo test --test testdisk_advanced --test testdisk_repairs --test testdisk_write` for portable fixtures. To include native checks, set `REFERENCE_BIN` to the absolute directory containing a noninteractive TestDisk build at the [pinned revision](../NOTICE). Ensure `mkfs.ext2`, `mkfs.ext3`, `mkfs.ext4`, `mkfs.fat`, `mkfs.exfat`, `mkfs.ntfs`, `ntfscp`, `mmd` and `mcopy` are on PATH.
 
 ```sh
-cargo test --test testdisk_advanced --test testdisk_repairs -- --include-ignored
+cargo test --test testdisk_advanced --test testdisk_repairs --test testdisk_write -- --include-ignored
 ```
 
 The reference changes only generated temporary images. The tests check header status, compare a 32 MiB partition export and compare complete repaired images for both directions of NTFS, exFAT and HFS header restoration. The pinned `thfs.c` reads one character too few from both HFS keywords and reports a trailing `p` after copying. The comparison checks this diagnostic and the resulting bytes. Rescue accepts only the full spellings.
+
+The table tests compare complete images for `delete`, `mbr_code` and MBR reconstruction with a single aligned FAT12 partition and a surviving MBR signature. On GPT they compare slot, type, extent, filesystem and volume bytes and require both GPT copies to validate. Generated identifiers, labels and protective MBR CHS fields can differ.
 
 Reconstruction tests compare the inferred placement and geometry fields for FAT12/16/32 and NTFS, then export a known file from each rebuilt Rust image and compare its contents. The generated OEM, boot code, legacy geometry and serial fields can differ. Use the noninteractive reference build for these searches because keystrokes can interrupt cluster discovery.
 

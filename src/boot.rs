@@ -4,8 +4,8 @@
 mod companions;
 pub(crate) mod discovery;
 mod fat;
+pub(crate) use fat::{check_fat_in, init_fat_root_in, rebuild_fat_in, repair_fat_in};
 pub use fat::{compare_fat, compare_fat_report, init_fat_root, rebuild_fat, repair_fat};
-pub(crate) use fat::{init_fat_root_in, rebuild_fat_in, repair_fat_in};
 
 use crate::{Cancel, View, invalid, source::Snapshot};
 use std::{

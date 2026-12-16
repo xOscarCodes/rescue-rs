@@ -475,6 +475,41 @@ pub fn rebuild_with_backups(
     crate::filesystem::publish(out, destination, &snapshot, cancel)
 }
 
+// Re-measure every selected primary on the pinned image. The interactive
+// rebuild API accepts caller-selected subsets and overrides, whereas a
+// scripted write must account for the entire deep scan without changes.
+pub(crate) fn rebuild_from_scan_in(
+    source: &Snapshot,
+    destination: &Path,
+    table: Table,
+    scan: &Layout,
+    cancel: &Cancel,
+) -> io::Result<()> {
+    let ss = sector_size(scan.sector_size)?;
+    let view = View::new(&source.file, 0, source.size, cancel)?;
+    let selections: Vec<_> = scan
+        .partitions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| MbrPartition {
+            offset: p.offset,
+            // parti386.c:init_structure_i386 marks the first primary active.
+            active: table == Table::Mbr && i == 0,
+            ..Default::default()
+        })
+        .collect();
+    let list = volumes(&view, &selections, ss, table, &records::Records::new())?;
+    if list.iter().zip(&scan.partitions).any(|(v, p)| {
+        v.start * ss != p.offset
+            || v.count * ss != p.size
+            || v.filesystem != p.filesystem.as_deref()
+    }) {
+        return Err(invalid("volume metadata disagrees with the deep scan"));
+    }
+    let (out, _) = prepare(source, destination, scan.sector_size, table, &list, cancel)?;
+    crate::filesystem::publish(out, destination, source, cancel)
+}
+
 fn prepare(
     snapshot: &Snapshot,
     destination: &Path,

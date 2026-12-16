@@ -241,6 +241,24 @@ impl Comparison {
     }
 }
 
+/// A scripted partition write must not rely on a boot sector alone.
+pub(crate) fn check_fat_in(
+    source: &Snapshot,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<()> {
+    let v = Volume::open(source, base, length, sector, cancel)?;
+    let c = Comparison::read(&v)?;
+    if c.differences != 0 || c.checked[0].is_none() {
+        return Err(invalid(
+            "partition candidate needs consistent FAT mirrors and a valid live tree",
+        ));
+    }
+    Ok(())
+}
+
 /// Compare two mirrored FATs read-only. The selected range must exactly
 /// match the volume in the primary boot sector. Positions are absolute bytes.
 pub fn compare_fat(

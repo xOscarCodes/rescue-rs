@@ -4,6 +4,7 @@ mod headers;
 mod image;
 mod repair;
 mod superblock;
+mod table;
 use crate::invalid;
 pub use execute::{Event, Report};
 pub use headers::{Header, HeaderReport};
@@ -12,6 +13,7 @@ pub use repair::{Repair, RepairReport};
 use serde::Serialize;
 use std::io;
 pub use superblock::SuperblockHit;
+pub use table::{TableChange, TableReport};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Command {
@@ -37,6 +39,10 @@ pub enum Operation {
     Analyse {
         deep: bool,
         backup: bool,
+    },
+    /// Explicit whole-image copy with a table or bootstrap change.
+    Table {
+        change: TableChange,
     },
     List {
         recursive: bool,
@@ -197,12 +203,26 @@ pub fn parse(script: &str) -> io::Result<Command> {
     }
     let mut partition = None;
     let operation = match words {
+        ["delete"] => Operation::Table {
+            change: TableChange::Delete,
+        },
+        ["mbr_code"] => Operation::Table {
+            change: TableChange::MbrCode,
+        },
+        ["analyse" | "analyze", "search", "write"]
+        | ["analyse" | "analyze", "search", "noconfirm", "write"] => Operation::Table {
+            change: TableChange::Write,
+        },
         ["analyse" | "analyze", tail @ ..] => {
             let backup = tail.starts_with(&["backup"]);
             let deep = match &tail[usize::from(backup)..] {
                 [] => false,
                 ["search"] => true,
-                _ => return Err(invalid("expected optional backup then optional search")),
+                _ => {
+                    return Err(invalid(
+                        "expected optional backup then optional search, or search,[noconfirm,]write",
+                    ));
+                }
             };
             Operation::Analyse { deep, backup }
         }
@@ -216,8 +236,15 @@ pub fn parse(script: &str) -> io::Result<Command> {
                 advanced(tail)?
             }
         }
-        _ => return Err(invalid("expected TestDisk analyse or advanced operation")),
+        _ => {
+            return Err(invalid(
+                "expected TestDisk analyse, advanced, delete or mbr_code operation",
+            ));
+        }
     };
+    if let Operation::Table { change } = operation {
+        change.check(scheme.as_deref(), geometry)?;
+    }
     if expert
         != matches!(
             operation,
@@ -328,6 +355,19 @@ mod tests {
             "analyse,search,write",
             "delete",
             "mbr_code",
+            "partition_gpt,delete",
+            "partition_none,mbr_code",
+            "partition_i386,delete,mbr_code",
+            "partition_i386,delete,write",
+            "partition_i386,mbr_code,noconfirm",
+            "partition_gpt,analyse,write",
+            "partition_none,analyse,search,write",
+            "partition_i386,analyse,backup,search,write",
+            "partition_i386,analyse,search,noconfirm",
+            "partition_i386,analyse,search,write,noconfirm",
+            "partition_i386,analyse,search,noconfirm,noconfirm,write",
+            "partition_i386,analyse,search,write,delete",
+            "partition_i386,geometry,H,16,analyse,search,write",
             "advanced,1,boot,write",
             "advanced,1,boot,rebuildbs",
             "advanced,1,boot,rebuildbs,noconfirm",

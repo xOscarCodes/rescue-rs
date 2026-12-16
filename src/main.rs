@@ -1024,6 +1024,17 @@ fn run_testdisk(
     });
     bar.finish_and_clear();
     match result? {
+        Report::Table(report) => {
+            if json {
+                line(out, &json!({"event":"summary","data":report}))
+            } else {
+                writeln!(
+                    out,
+                    "{}\nSaved {}-byte image copy",
+                    report.detail, report.bytes
+                )
+            }
+        }
         Report::Repaired(repair) => {
             if json {
                 line(out, &json!({"event":"summary","data":repair}))
@@ -2255,8 +2266,12 @@ fn command_line(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
         let mut output = std::ffi::OsString::from("--output=");
         output.push(dest);
         if script.to_str().is_some_and(|s| {
-            s.split(',')
-                .any(|token| matches!(token, "advanced" | "analyse" | "analyze"))
+            s.split(',').any(|token| {
+                matches!(
+                    token,
+                    "advanced" | "analyse" | "analyze" | "delete" | "mbr_code"
+                )
+            })
         }) {
             let args = [
                 "testdisk-copy".into(),

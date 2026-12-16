@@ -1,6 +1,6 @@
 use super::{
-    Command, HeaderReport, ImageReport, Operation, RepairReport, SuperblockHit, headers, image,
-    superblock,
+    Command, HeaderReport, ImageReport, Operation, RepairReport, SuperblockHit, TableChange,
+    TableReport, headers, image, superblock,
 };
 use crate::{
     Cancel, View,
@@ -35,6 +35,7 @@ pub enum Report {
     Copied(CopySummary),
     Imaged(ImageReport),
     Repaired(RepairReport),
+    Table(TableReport),
     Superblocks {
         found: u64,
     },
@@ -48,7 +49,7 @@ impl Command {
             Operation::Analyse { backup, .. } => backup,
             Operation::List { filecopy, .. } | Operation::BootList { filecopy, .. } => filecopy,
             Operation::Undelete { allundelete } => allundelete,
-            Operation::Copy | Operation::Repair { .. } => true,
+            Operation::Copy | Operation::Repair { .. } | Operation::Table { .. } => true,
             Operation::Boot { .. } | Operation::Superblock { .. } => false,
         }
     }
@@ -68,7 +69,7 @@ impl Command {
     ) -> io::Result<Report> {
         if self.needs_output() != destination.is_some() {
             return Err(invalid(
-                "use a new output only for backup, copy, repair, filecopy or allundelete",
+                "use a new output only for backup, copy, repair, table changes, filecopy or allundelete",
             ));
         }
         if max_files == 0
@@ -76,6 +77,7 @@ impl Command {
                 self.operation,
                 Operation::Copy
                     | Operation::Repair { .. }
+                    | Operation::Table { .. }
                     | Operation::Analyse { backup: true, .. }
             )
         {
@@ -86,7 +88,21 @@ impl Command {
         let architecture = Architecture::from_name(self.scheme.as_deref())?;
         let geom = self.geometry;
         let sector = geom.sector_size.unwrap_or(512);
+        if let Operation::Table { change } = self.operation {
+            // Also validate directly constructed library commands.
+            change.check(self.scheme.as_deref(), geom)?;
+            if self.partition.is_some() {
+                return Err(invalid("a table operation cannot select a partition"));
+            }
+            if snapshot.size > max_bytes {
+                return Err(invalid("whole-image copy exceeds output byte limit"));
+            }
+        }
         let mut layout = match self.operation {
+            // Check competing tables even when a particular output was requested.
+            Operation::Table {
+                change: TableChange::Write,
+            } => disk::inspect_in(&snapshot, sector, true, Architecture::Auto, cancel)?,
             Operation::Analyse { deep, .. } => {
                 disk::inspect_in(&snapshot, sector, deep, architecture, cancel)?
             }
@@ -101,6 +117,12 @@ impl Command {
                     "cylinder count must match the rounded image capacity",
                 ));
             }
+        }
+        if let Operation::Table { change } = self.operation {
+            let path = destination.ok_or_else(|| invalid("missing output file"))?;
+            return change
+                .apply(&snapshot, path, architecture, &layout, cancel)
+                .map(Report::Table);
         }
         if let Operation::Analyse { .. } = self.operation {
             let backup_sha256 = destination

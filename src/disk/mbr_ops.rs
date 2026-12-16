@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-enum Change {
+pub(crate) enum Change {
     Clear,
     Bootstrap,
 }
@@ -18,13 +18,17 @@ enum Change {
 // editing sector zero. Also check other common sector sizes, in case the
 // caller chose a different logical block size from the original disk.
 pub(super) fn reject_gpt(view: &View<'_>) -> io::Result<()> {
+    reject_other_gpt(view, None)
+}
+
+fn reject_other_gpt(view: &View<'_>, allowed: Option<u64>) -> io::Result<()> {
     for unit in [512, 1024, 2048, 4096] {
-        if view.len() >= 2 * unit && view.len().is_multiple_of(unit) {
+        if Some(unit) != allowed && view.len() >= 2 * unit && view.len().is_multiple_of(unit) {
             for at in [unit, view.len() - unit] {
                 let mut magic = [0; 8];
                 view.read_at(at, &mut magic)?;
                 if &magic == b"EFI PART" {
-                    return Err(invalid("GPT header present, refusing legacy MBR operation"));
+                    return Err(invalid("conflicting GPT header present"));
                 }
             }
         }
@@ -32,8 +36,8 @@ pub(super) fn reject_gpt(view: &View<'_>) -> io::Result<()> {
     Ok(())
 }
 
-fn reject_other_formats(view: &View<'_>, ss: u64) -> io::Result<()> {
-    reject_gpt(view)?;
+pub(crate) fn reject_other_formats(view: &View<'_>, ss: u64, has_gpt: bool) -> io::Result<()> {
+    reject_other_gpt(view, has_gpt.then_some(ss))?;
     let mut head = vec![0; view.len().min(legacy::LOOKAHEAD as u64) as usize];
     view.read_at(0, &mut head)?;
     if &head[..2] == b"ER"
@@ -95,7 +99,7 @@ fn checked_table(
     if first[510..512] != [0x55, 0xaa] {
         return Err(invalid("legacy MBR signature missing"));
     }
-    reject_other_formats(view, ss)?;
+    reject_other_formats(view, ss, false)?;
     let mut ranges = Vec::new();
     let mut active = false;
     let mut container = false;
@@ -137,15 +141,14 @@ fn checked_table(
     Ok(expected)
 }
 
-fn change_copy(
-    image: &Path,
+pub(crate) fn change_copy(
+    source: &Snapshot,
     destination: &Path,
     sector: u32,
     cancel: &Cancel,
     action: Change,
 ) -> io::Result<String> {
     let ss = sector_size(sector)?;
-    let source = Snapshot::open(image)?;
     if source.size < 2 * ss || !source.size.is_multiple_of(ss) {
         return Err(invalid("expected a sector-aligned whole disk image"));
     }
@@ -204,7 +207,7 @@ fn change_copy(
             "staged MBR partition interpretation changed unexpectedly",
         ));
     }
-    filesystem::publish(out, destination, &source, cancel)?;
+    filesystem::publish(out, destination, source, cancel)?;
     Ok(message.into())
 }
 
@@ -216,7 +219,13 @@ pub fn clear_mbr(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    change_copy(image, destination, sector, cancel, Change::Clear)
+    change_copy(
+        &Snapshot::open(image)?,
+        destination,
+        sector,
+        cancel,
+        Change::Clear,
+    )
 }
 
 /// Replace only bytes 0 through 439 with the pinned TestDisk BIOS bootstrap
@@ -227,5 +236,11 @@ pub fn restore_mbr_code(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    change_copy(image, destination, sector, cancel, Change::Bootstrap)
+    change_copy(
+        &Snapshot::open(image)?,
+        destination,
+        sector,
+        cancel,
+        Change::Bootstrap,
+    )
 }

@@ -985,11 +985,19 @@ pub fn repair_gpt(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<()> {
+    repair_gpt_in(&Snapshot::open(image)?, destination, sector, cancel)
+}
+
+pub(crate) fn repair_gpt_in(
+    snapshot: &Snapshot,
+    destination: &Path,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<()> {
     let ss = sector_size(sector)?;
-    let snapshot = crate::source::Snapshot::open(image)?;
     let file = &snapshot.file;
     let size = snapshot.size;
-    if size % ss != 0 {
+    if !size.is_multiple_of(ss) {
         return Err(invalid("image has a partial final sector"));
     }
     let mut view = View::new(file, 0, size, cancel)?;
@@ -1017,7 +1025,7 @@ pub fn repair_gpt(
     header[72..80].copy_from_slice(&table.to_le_bytes());
     let crc = crc32fast::hash(&header[..le32(&header, 12) as usize]);
     header[16..20].copy_from_slice(&crc.to_le_bytes());
-    let mut out = stage(destination)?;
+    let mut out = crate::filesystem::stage(destination)?;
     if io::copy(&mut view, &mut out)? != size {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
@@ -1026,19 +1034,21 @@ pub fn repair_gpt(
     out.seek(SeekFrom::Start(ss * table))?;
     out.write_all(&source.entries)?;
     out.flush()?;
-    let check = View::new(out.as_file(), 0, size, cancel)?;
-    if gpt(&check, ss, primary)?.is_none() {
+    let check = View::new(out.as_file(), 0, out.as_file().metadata()?.len(), cancel)?;
+    let verified = tables(&check, sector, ss, None)?;
+    if verified.size != size || verified.scheme != "GPT" || !verified.warnings.is_empty() {
         return Err(io::Error::other("rebuilt GPT failed validation"));
     }
-    snapshot.check()?;
-    commit(out, destination, cancel)
+    crate::filesystem::publish(out, destination, snapshot, cancel)
 }
 
 mod rebuild;
+pub(crate) use rebuild::rebuild_from_scan_in;
 pub use rebuild::{
     MbrPartition, Table, layout_from_file, rebuild, rebuild_mbr, rebuild_with_backups,
 };
 
 mod mbr_ops;
 mod testdisk_boot;
+pub(crate) use mbr_ops::{Change as MbrChange, change_copy as change_mbr_in, reject_other_formats};
 pub use mbr_ops::{clear_mbr, restore_mbr_code};

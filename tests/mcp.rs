@@ -383,6 +383,8 @@ fn testdisk_script_scope_is_enforced_before_the_first_write() {
     assert_eq!(result["records"][0]["chs"]["start_lba"], 32);
     let backup = json!({"image":"master.dd","script":"partition_i386,analyse,backup"});
     ro.call("testdisk", backup.clone(), true);
+    let mut clear = json!({"image":"master.dd","script":"partition_i386,delete"});
+    ro.call("testdisk", clear.clone(), true);
     let copy = json!({"image":"master.dd","script":"partition_i386,advanced,1,copy"});
     ro.call("testdisk", copy.clone(), true);
     let search = json!({"image":"master.dd","script":"partition_i386,advanced,1,superblock"});
@@ -432,6 +434,19 @@ fn testdisk_script_scope_is_enforced_before_the_first_write() {
     );
     assert!(tmp.path().join("out/layout.log").is_file());
     rw.call("testdisk_copy", args, true);
+    rw.call("testdisk", clear.clone(), true);
+    clear["output"] = "clear.dd".into();
+    clear["max_output_bytes"] = (table.len() - 1).into();
+    rw.call("testdisk_copy", clear.clone(), true);
+    let output = tmp.path().join("out/clear.dd");
+    assert!(!output.exists());
+    clear["max_output_bytes"] = table.len().into();
+    let result = rw.call("testdisk_copy", clear, false);
+    assert_eq!(result["summary"]["change"], "delete");
+    assert_eq!(result["summary"]["bytes"], table.len());
+    let mut expected = table.clone();
+    expected[446..510].fill(0);
+    assert!(fs::read(output).unwrap() == expected);
     assert_eq!(fs::read(image).unwrap(), table);
 }
 
