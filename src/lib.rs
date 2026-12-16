@@ -37,13 +37,14 @@ pub mod ntfs;
 mod output;
 pub mod reiser;
 mod remain;
+mod resume;
 mod technical;
 mod textvol;
 mod tga;
 mod translated;
 mod variants;
 pub use dfxml::dfxml;
-pub use engine::{run, run_targeted};
+pub use engine::{resume_targeted, run, run_targeted};
 pub use identify::{Identification, identify};
 pub use output::{Verification, verify, verify_with_cancel};
 

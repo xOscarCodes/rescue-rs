@@ -825,3 +825,55 @@ fn explicit_image_maps_check_compressed_content() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn resuming_a_fragmented_file_preserves_gap_hits_and_nested_coverage() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let small = png(&[], 8);
+    let mut extra = noise(2300);
+    extra[1600..1600 + small.len()].copy_from_slice(&small);
+    let outer = png(&extra, 12);
+    let mut foreign = vec![0; 512];
+    foreign[16..16 + small.len()].copy_from_slice(&small);
+    fs::write(&path, gap(&outer, 1024, &foreign))?;
+    for embedded in [true, false] {
+        let opts = Options {
+            embedded,
+            ..options("png")
+        };
+        let old = tmp.path().join(format!("old{embedded}"));
+        let out = tmp.path().join(format!("out{embedded}"));
+        let cancel = Cancel::default();
+        let interrupted = run(&path, Some(&old), &opts, &cancel, |e| {
+            if matches!(e, Event::Found(_)) {
+                cancel.cancel();
+            }
+        })?;
+        assert!(interrupted.cancelled && interrupted.fragmented == 1);
+        let mut offsets = vec![];
+        let stats = rescue::resume_targeted(
+            &path,
+            &old,
+            &out,
+            &opts,
+            &[],
+            &[],
+            &Cancel::default(),
+            |e| {
+                if let Event::Found(f) = e {
+                    offsets.push(f.offset);
+                }
+            },
+        )?;
+        assert_eq!(stats.fragmented, 1);
+        assert_eq!(offsets.len(), if embedded { 3 } else { 2 });
+        assert_eq!(offsets[..2], [0, 1040]);
+        assert_eq!(
+            fs::read(out.join("f0000000000000000.fragmented.png"))?,
+            outer
+        );
+        assert!(verify(&out)?.ok());
+    }
+    Ok(())
+}

@@ -679,6 +679,45 @@ pub fn run_targeted(
     cancel: &Cancel,
     event: impl FnMut(Event),
 ) -> io::Result<Stats> {
+    recover(image, output, None, opts, (groups, inodes), cancel, event)
+}
+
+/// Continue an incomplete recovery into a **new** directory. The previous
+/// directory must be private and stable. Replay discovery and probes to
+/// reconstruct coverage, deferred endings and budgets. Compare all previously
+/// committed rows and file bytes during publication. Events and quotas include
+/// the replayed files. See docs/resume.md for compatible options.
+#[allow(clippy::too_many_arguments)]
+pub fn resume_targeted(
+    image: &Path,
+    previous: &Path,
+    output: &Path,
+    opts: &Options,
+    groups: &[u64],
+    inodes: &[u64],
+    cancel: &Cancel,
+    event: impl FnMut(Event),
+) -> io::Result<Stats> {
+    recover(
+        image,
+        Some(output),
+        Some(previous),
+        opts,
+        (groups, inodes),
+        cancel,
+        event,
+    )
+}
+
+fn recover(
+    image: &Path,
+    output: Option<&Path>,
+    previous: Option<&Path>,
+    opts: &Options,
+    (groups, inodes): (&[u64], &[u64]),
+    cancel: &Cancel,
+    event: impl FnMut(Event),
+) -> io::Result<Stats> {
     let start = Instant::now();
     let snapshot = source::Snapshot::open(image)?;
     let file = &snapshot.file;
@@ -703,7 +742,17 @@ pub fn run_targeted(
         end: opts.offset + total,
         opts,
         cancel,
-        output: Output::new(output, opts)?,
+        output: Output::for_run(output, previous, opts, cancel, |model| {
+            resume::Header::new(
+                &snapshot,
+                total,
+                opts,
+                groups,
+                inodes,
+                &scanner.signatures,
+                model,
+            )
+        })?,
         event,
         stats: Stats {
             range_offset: opts.offset,

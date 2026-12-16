@@ -335,6 +335,34 @@ impl Snapshot {
         result.check()?;
         Ok(result)
     }
+    /// Identify the handles used by this run without saving paths in the output.
+    /// This catches accidental source substitutions. It is not a content hash.
+    pub(crate) fn identity(&self) -> io::Result<String> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update([u8::from(matches!(self.file, Storage::Evidence(_)))]);
+        hash.update(self.size.to_le_bytes());
+        for segment in &self.parts {
+            let meta = segment.file.metadata()?;
+            hash.update(meta.len().to_le_bytes());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                hash.update(meta.dev().to_le_bytes());
+                hash.update(meta.ino().to_le_bytes());
+                hash.update(meta.mtime().to_le_bytes());
+                hash.update(meta.mtime_nsec().to_le_bytes());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                hash.update(meta.creation_time().to_le_bytes());
+                hash.update(meta.last_write_time().to_le_bytes());
+            }
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
+
     pub fn check(&self) -> io::Result<()> {
         for s in &self.parts {
             let meta = s.file.metadata()?;

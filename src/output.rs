@@ -49,36 +49,60 @@ fn copy_reporting(
 pub(crate) struct Output {
     dest: Option<(PathBuf, File)>,
     model: Option<ai::Model>,
+    _guard: Option<File>,
+    previous: Option<resume::Previous>,
 }
 impl Output {
+    pub fn for_run(
+        dst: Option<&Path>,
+        previous: Option<&Path>,
+        opts: &Options,
+        cancel: &Cancel,
+        describe: impl FnOnce(Option<&ai::Model>) -> io::Result<resume::Header>,
+    ) -> io::Result<Self> {
+        let mut output = Self::new(None, opts)?;
+        if let Some(path) = dst {
+            let header = describe(output.model.as_ref())?;
+            output.previous = previous
+                .map(|dir| resume::Previous::open(dir, path, &header, cancel))
+                .transpose()?;
+            output.dest = Some(Self::create(path)?);
+            output._guard = Some(header.write(path)?);
+        }
+        Ok(output)
+    }
+
     pub fn new(dst: Option<&Path>, opts: &Options) -> io::Result<Self> {
-        let model = opts.ai_model.as_deref().map(ai::Model::open).transpose()?;
-        let dest = if let Some(path) = dst {
-            let dir = fs::DirBuilder::new();
-            #[cfg(unix)]
-            let mut dir = dir;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                dir.mode(0o700);
-            }
-            dir.create(path).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!(
-                        "cannot create new output directory {} ({e})",
-                        path.display()
-                    ),
-                )
-            })?;
-            Some((
-                path.to_owned(),
-                File::create_new(path.join("manifest.jsonl"))?,
-            ))
-        } else {
-            None
-        };
-        Ok(Self { dest, model })
+        Ok(Self {
+            dest: dst.map(Self::create).transpose()?,
+            model: opts.ai_model.as_deref().map(ai::Model::open).transpose()?,
+            _guard: None,
+            previous: None,
+        })
+    }
+
+    fn create(path: &Path) -> io::Result<(PathBuf, File)> {
+        let dir = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let mut dir = dir;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dir.mode(0o700);
+        }
+        dir.create(path).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "cannot create new output directory {} ({e})",
+                    path.display()
+                ),
+            )
+        })?;
+        Ok((
+            path.to_owned(),
+            File::create_new(path.join("manifest.jsonl"))?,
+        ))
     }
     pub fn publish(
         &mut self,
@@ -121,27 +145,48 @@ impl Output {
                 extent.integrity,
                 !v.runs().is_empty(),
             )?;
+            let saved = match &self.previous {
+                Some(previous) => previous.file(&filename, extent.size)?,
+                None => None,
+            };
             let mut tmp = tempfile::NamedTempFile::new_in(&*dir)?;
-            let (hash, size) =
-                copy_reporting(v.clone().take(extent.size), &mut tmp, progress, None)?;
+            let image = v.clone().take(extent.size);
+            let (hash, size) = if let Some(saved) = saved {
+                let checked = resume::Compared {
+                    saved,
+                    image,
+                    buffer: Vec::new(),
+                };
+                copy_reporting(checked, &mut tmp, progress, None)?
+            } else {
+                copy_reporting(image, &mut tmp, progress, None)?
+            };
             if size != extent.size {
                 return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            finding.sha256 = Some(hash);
+            let path = dir.join(&filename);
+            finding.filename = Some(filename);
+            let mut line = serde_json::to_vec(&finding)?;
+            line.push(b'\n');
+            if let Some(previous) = &mut self.previous {
+                previous.check_row(&line, &finding)?;
             }
             tmp.as_file().sync_all()?;
             if v.cancelled() {
                 return Err(io::Error::other("cancelled"));
             }
-            tmp.persist_noclobber(dir.join(&filename))
-                .map_err(|e| e.error)?;
-            finding.sha256 = Some(hash);
-            finding.filename = Some(filename);
-            let mut line = serde_json::to_vec(&finding)?;
-            line.push(b'\n');
+            tmp.persist_noclobber(path).map_err(|e| e.error)?;
             manifest.write_all(&line)?;
         }
         Ok(finding)
     }
     pub fn finish(&mut self, stats: &Stats) -> io::Result<()> {
+        if !stats.cancelled
+            && let Some(previous) = &mut self.previous
+        {
+            previous.check_end()?;
+        }
         if let Some((dir, manifest)) = &self.dest {
             manifest.sync_all()?;
             let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -307,7 +352,9 @@ pub(crate) fn verify_entries(
     for entry in fs::read_dir(dir)? {
         cancel.check()?;
         let filename = entry?.file_name();
-        if filename != "manifest.jsonl" && filename != "summary.json" {
+        if filename == resume::NAME {
+            resume::Header::verify(&dir.join(resume::NAME))?;
+        } else if filename != "manifest.jsonl" && filename != "summary.json" {
             actual += 1
         }
     }

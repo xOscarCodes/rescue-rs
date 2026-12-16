@@ -334,3 +334,52 @@ fn carve_group_union_stops_at_each_boundary_and_respects_the_window() -> io::Res
     assert!(!other.exists());
     Ok(())
 }
+
+#[test]
+fn resumed_group_and_inode_selection_preserves_exclusions() -> io::Result<()> {
+    use rescue::{Event, Options, resume_targeted, run_targeted};
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("image");
+    let sig = d.path().join("extra.sig");
+    let old = d.path().join("old");
+    let out = d.path().join("out");
+    fs::write(&sig, "target 0 \"UniqueMarker42\"\n")?;
+    let mut bytes = fixture(1024, 0, 1);
+    for g in 1..=5 {
+        let pos = at(1024, g) + 4096;
+        bytes[pos..pos + 14].copy_from_slice(b"UniqueMarker42");
+    }
+    fs::write(&image, bytes)?;
+    let opts = Options {
+        offset: OFFSET,
+        formats: vec!["target".into()],
+        signature_file: Some(sig),
+        ..Options::default()
+    };
+    let cancel = Cancel::default();
+    let stats = run_targeted(&image, Some(&old), &opts, &[2], &[65], &cancel, |ev| {
+        if matches!(ev, Event::Found(_)) {
+            cancel.cancel();
+        }
+    })?;
+    assert!(stats.cancelled && stats.files == 1);
+    let resume = |inode| {
+        resume_targeted(
+            &image,
+            &old,
+            &out,
+            &opts,
+            &[2],
+            &[inode],
+            &Cancel::default(),
+            |_| {},
+        )
+    };
+    assert!(resume(49).is_err());
+    assert!(!out.exists());
+    let complete = resume(65)?;
+    assert_eq!(complete.files, 2);
+    assert_eq!(complete.skipped_unselected, complete.total - 2 * 65536);
+    assert!(rescue::verify(&out)?.ok());
+    Ok(())
+}
