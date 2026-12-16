@@ -76,7 +76,23 @@ pub(crate) fn list(extended: bool) -> Vec<Format> {
     registry(extended).0.into_values().collect()
 }
 pub(crate) fn signatures(opts: &Options) -> io::Result<Vec<Signature>> {
-    let (list, mut sigs) = registry(opts.extended);
+    let (mut list, mut sigs) = registry(opts.extended);
+    if let Some(path) = &opts.signature_file {
+        for rule in custom::load(path)? {
+            if list.get(&rule.key).is_some_and(|f| f.structured) {
+                return Err(invalid(format!(
+                    "custom signature name {} conflicts with a structured parser",
+                    rule.key
+                )));
+            }
+            list.entry(rule.key.clone()).or_insert_with(|| Format {
+                extension: rule.key.clone(),
+                description: "Custom signature".into(),
+                structured: false,
+            });
+            sigs.push(rule);
+        }
+    }
     for key in &opts.formats {
         if !list.contains_key(key) {
             return Err(invalid(format!(

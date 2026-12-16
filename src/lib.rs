@@ -13,6 +13,7 @@ mod source;
 pub use source::View;
 pub mod ai;
 mod catalog;
+mod custom;
 pub mod disk;
 pub mod fat;
 mod engine;
@@ -36,6 +37,8 @@ pub struct Options {
     pub partial: bool,
     pub extended: bool,
     pub ai_model: Option<PathBuf>,
+    /// Optional PhotoRec-style text file. All custom hits are estimates.
+    pub signature_file: Option<PathBuf>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -54,6 +57,7 @@ impl Default for Options {
             partial: false,
             extended: false,
             ai_model: None,
+            signature_file: None,
         }
     }
 }
