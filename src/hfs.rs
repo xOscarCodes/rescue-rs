@@ -1,4 +1,5 @@
 //! HFS+ and HFSX catalog, forks, allocation map and copy-only journal replay.
+//! Copy-only header repair also supports classic HFS.
 //! Layouts and special file IDs follow Apple's Technical Note TN1150.
 use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use serde::Serialize;
@@ -13,6 +14,7 @@ use std::{
 mod allocation;
 mod catalog;
 mod journal;
+mod repair;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -20,6 +22,7 @@ mod tree;
 use allocation::Bitmap;
 pub(crate) use journal::replay_in;
 pub use journal::{JournalReport, replay_journal};
+pub use repair::repair_header;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
@@ -155,17 +158,22 @@ struct Storage {
 fn volume_header(v: &View<'_>) -> io::Result<([u8; 512], u64)> {
     let mut h = [0; 512];
     v.read_at(1024, &mut h)?;
+    let len = header_length(&h, v.len())?;
+    Ok((h, len))
+}
+
+fn header_length(h: &[u8], available: u64) -> io::Result<u64> {
     if !matches!(&h[..4], b"H+\x00\x04" | b"HX\x00\x05") {
         return Err(bad("invalid HFS+ or HFSX signature/version"));
     }
-    let bs = be32(&h, 40) as u64;
-    let blocks = be32(&h, 44);
-    let free_blocks = be32(&h, 48);
+    let bs = be32(h, 40) as u64;
+    let blocks = be32(h, 44);
+    let free_blocks = be32(h, 48);
     let len = bs * blocks as u64;
-    if bs < 512 || !bs.is_power_of_two() || len < 3072 || len > v.len() || free_blocks > blocks {
+    if bs < 512 || !bs.is_power_of_two() || len < 3072 || len > available || free_blocks > blocks {
         return Err(bad("invalid HFS+ volume geometry"));
     }
-    Ok((h, len))
+    Ok(len)
 }
 
 impl<'a> Volume<'a> {
@@ -175,10 +183,15 @@ impl<'a> Volume<'a> {
             .checked_sub(base)
             .ok_or_else(|| invalid("HFS+ volume outside image"))?;
         let (h, len) = volume_header(&View::new(&s.file, base, available, cancel)?)?;
-        let bs = be32(&h, 40) as u64;
-        let blocks = be32(&h, 44);
-        let free_blocks = be32(&h, 48);
-        let image = View::new(&s.file, base, len, cancel)?;
+        Self::from_header(View::new(&s.file, base, len, cancel)?, &h)
+    }
+
+    // The caller checks header_length before using either header copy.
+    fn from_header(image: View<'a>, h: &[u8; 512]) -> io::Result<Self> {
+        let len = image.len();
+        let bs = be32(h, 40) as u64;
+        let blocks = be32(h, 44);
+        let free_blocks = be32(h, 48);
         // The extents overflow file must bootstrap using its own inline extents.
         let extents = Fork::parse(&h[192..272], 3, DATA, bs, len, &Overflow::new())?;
         let overflow = tree::overflow(&image, &extents)?;
