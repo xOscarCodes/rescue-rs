@@ -1,6 +1,6 @@
 //! Plain header checks from TestDisk file_{aif,asf,au,bz2,dpx,ico,mkv,mov,
 //! mp3,pcx,riff,tiff_be,tiff_le,txt,wv}.c (GPL-2.0-or-later, see NOTICE).
-use super::{View, io, window};
+use super::{View, io, prefix, window};
 
 pub(super) fn identify(
     v: &View<'_>,
@@ -50,11 +50,12 @@ pub(super) fn identify(
         _ if b.starts_with(b"RIFX") && enabled("riff") && b.get(8..12) == Some(b"Egg!") => {
             Some(("riff", "aep"))
         }
-        [0, 0, 1, 0, 1..=9, 0, ..] if enabled("ico") => ico(&window(v)?).then_some(("ico", "ico")),
-        [10, 0 | 2..=5, 0..=1, 1 | 4 | 8 | 24, ..] if enabled("pcx") && v.len() >= 126 => {
+        [0, 0, 1, 0, 1..=9, 0, ..] if enabled("ico") => {
+            ico(&prefix::<150>(v)?).then_some(("ico", "ico"))
+        }
+        [10, 0 | 2..=5, 0..=1, 1 | 4 | 8 | 24, ..] if enabled("pcx") => {
             // file_pcx.c's packed layout has just one DPI word before the palette.
-            let mut h = [0; 126];
-            v.read_at(0, &mut h)?;
+            let h = prefix::<126>(v)?;
             (le16(&h, 4) <= le16(&h, 8)
                 && le16(&h, 6) <= le16(&h, 10)
                 && h[62] == 0
@@ -65,18 +66,18 @@ pub(super) fn identify(
                 .then_some(("pcx", "pcx"))
         }
         _ if b.starts_with(b"\x1aE\xdf\xa3") && enabled("mkv") => {
-            mkv(&window(v)?).map(|ext| ("mkv", ext))
+            mkv(&padded(v)?).map(|ext| ("mkv", ext))
         }
         _ if b.starts_with(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\0\xaa\0\x62\xce\x6c")
             && enabled("asf") =>
         {
-            asf(&window(v)?).map(|ext| ("asf", ext))
+            asf(&padded(v)?).map(|ext| ("asf", ext))
         }
         _ if (b.starts_with(b"II*\0") || b.starts_with(b"MM\0*"))
             && enabled("tif")
             && b.len() >= 8 =>
         {
-            tiff(&window(v)?).map(|ext| ("tif", ext))
+            tiff(&padded(v)?).map(|ext| ("tif", ext))
         }
         _ if matches!(
             b.get(4..8),
@@ -101,6 +102,11 @@ pub(super) fn identify(
         ) && enabled("mov") =>
         {
             mov(&window(v)?).map(|ext| ("mp4", ext))
+        }
+        // The separate mov/mdat selector enables only this atom. It
+        // shares the ordinary MOV callback and extension in fidentify.
+        _ if b.get(4..8) == Some(b"mdat") && enabled("mov/mdat") => {
+            mov(&window(v)?).map(|ext| ("mdat", ext))
         }
         _ => None,
     };
@@ -227,10 +233,25 @@ fn vint(b: &[u8]) -> Option<(usize, u64)> {
     ))
 }
 
-fn mkv(b: &[u8]) -> Option<&'static str> {
+fn padded(v: &View<'_>) -> io::Result<Vec<u8>> {
+    let mut data = window(v)?;
+    data.resize(65536, 0);
+    Ok(data)
+}
+
+fn ebml_header(b: &[u8]) -> Option<(&[u8], bool)> {
     let (w, n) = vint(&b[4..])?;
-    let (mut header, segment) = b[4 + w..].split_at_checked(usize::try_from(n).ok()?)?;
-    vint(segment.strip_prefix(b"\x18\x53\x80\x67")?)?;
+    let (header, segment) = b[4 + w..].split_at_checked(usize::try_from(n).ok()?)?;
+    let (width, size) = vint(segment.strip_prefix(b"\x18\x53\x80\x67")?)?;
+    Some((header, size == 0 || size == (1 << (7 * width)) - 1))
+}
+
+pub(super) fn unsized_segment(v: &View<'_>) -> io::Result<bool> {
+    Ok(ebml_header(&padded(v)?).is_some_and(|(_, unsized_segment)| unsized_segment))
+}
+
+fn mkv(b: &[u8]) -> Option<&'static str> {
+    let (mut header, _) = ebml_header(b)?;
     while !header.is_empty() {
         let (id, _) = vint(header)?;
         let (w, n) = vint(&header[id..])?;

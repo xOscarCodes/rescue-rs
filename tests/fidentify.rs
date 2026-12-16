@@ -254,3 +254,41 @@ fn early_header_priority_and_db_selectors_are_scoped_to_fidentify() -> io::Resul
     assert_eq!(check(&[], true)?.as_deref(), Some("sh"));
     Ok(())
 }
+
+#[test]
+fn gzip_prefixes_do_not_inherit_the_intact_checksum() -> io::Result<()> {
+    let (_tmp, files) = originals()?;
+    let gz = &files[2..3];
+    // A partial match can leave buffered DEFLATE output when the
+    // reference reaches its end marker. The size check then drops out.
+    for (limit, accepted) in [
+        (285, false),
+        (286, true),
+        (287, false),
+        (288, false),
+        (289, true),
+        (297, true),
+        (298, true),
+    ] {
+        let request = IdentifyRequest {
+            hints: vec!["gz".into()],
+            max_file_size: limit,
+            check: true,
+            ..Default::default()
+        };
+        request.run(gz, &Cancel::default(), |_, _, hit| {
+            assert_eq!(hit.is_some(), accepted, "limit {limit}");
+            if let Some(hit) = hit {
+                assert_eq!(hit.extension, "gz");
+                assert_eq!(hit.file_size, 298);
+                assert_eq!(hit.size, (limit == 298).then_some(298));
+                assert_eq!(
+                    hit.integrity,
+                    (limit == 298).then_some(rescue::Integrity::Checksum)
+                );
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}

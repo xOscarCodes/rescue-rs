@@ -51,7 +51,11 @@ pub(super) fn identify(
     } else if b.starts_with(b"%PDF-1") && enabled("pdf") && matches!(b.get(6), Some(32..=126)) {
         pdf(&window(v)?).map(|ext| ("pdf", ext))
     } else if b.starts_with(b"PK\x03\x04") && enabled("zip") {
-        zip(&window(v)?).map(|ext| ("zip", ext))
+        let mut data = window(v)?;
+        if data.len() < 30 {
+            data.resize(30, 0);
+        }
+        zip(&data).map(|ext| ("zip", ext))
     } else {
         None
     };
@@ -152,7 +156,9 @@ fn zip(b: &[u8]) -> Option<&'static str> {
     if !(1..=4096).contains(&len) || u16::from_le_bytes([header[4], header[5]]) < 10 {
         return None;
     }
-    let name = b.get(30..30 + len)?;
+    let Some(name) = b.get(30..30 + len) else {
+        return Some("zip");
+    };
     Some(match name {
         b"mimetype" if b[28..30] == [0; 2] => {
             let len = u32::from_le_bytes(header[18..22].try_into().unwrap()) as usize;

@@ -2,6 +2,7 @@
 //! file_*.c readers and file_txt.c (GPL-2.0-or-later, see NOTICE).
 mod common;
 mod media;
+mod partial;
 use super::FileLabel;
 use crate::View;
 use std::io;
@@ -44,16 +45,21 @@ const TEXT: &[(&str, &[u8])] = &[
     ("svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\""),
 ];
 
+// fidentify.c passes a zero-filled block to its header callbacks. Keep
+// padding local to label decisions, never the boundary readers or View.
+pub(super) fn prefix<const N: usize>(v: &View<'_>) -> io::Result<[u8; N]> {
+    let mut header = [0; N];
+    v.read_at(0, &mut header[..v.len().min(N as u64) as usize])?;
+    Ok(header)
+}
+
 pub(super) fn identify(
     v: &View<'_>,
     hints: &[String],
     fallback: bool,
 ) -> io::Result<Option<(&'static str, String)>> {
     let enabled = |hint: &str| hints.is_empty() || hints.iter().any(|h| h == hint);
-    let mut header = [0; 68];
-    let n = v.len().min(header.len() as u64) as usize;
-    let b = &mut header[..n];
-    v.read_at(0, b)?;
+    let b = &prefix::<68>(v)?;
 
     if let Some(&(key, _)) = PREFIXES
         .iter()
@@ -64,6 +70,9 @@ pub(super) fn identify(
     if enabled("tx?") {
         if let Some(&(ext, _)) = TEXT.iter().find(|(_, sig)| b.starts_with(sig)) {
             return Ok(Some(("fasttxt", ext.into())));
+        }
+        if b.starts_with(b"BEGIN:VCALENDAR") && b[15] != 0 {
+            return Ok(Some(("fasttxt", "ics".into())));
         }
         let bom = b.starts_with(b"\xef\xbb\xbf<?xml version=");
         if bom || b.starts_with(b"<?xml version=") {
@@ -79,11 +88,53 @@ pub(super) fn identify(
         return Ok(Some((key, extension.into())));
     }
     let pair = if fallback
+        && enabled("torrent")
+        && b.starts_with(b"d8:announce")
+        && b[11].is_ascii_digit()
+    {
+        ("torrent", "torrent".into())
+    } else if fallback
+        && enabled("mid")
+        && b.starts_with(b"MThd\0\0\0\x06")
+        && u16::from_be_bytes([b[8], b[9]]) <= 2
+        && b[10..12] != [0; 2]
+    {
+        ("mid", "mid".into())
+    } else if fallback
+        && enabled("flac")
+        && b.starts_with(b"fLaC")
+        && matches!(b[4], 0 | 128)
+        && v.len() < 8
+    {
+        ("flac", "flac".into())
+    } else if fallback && enabled("ogg") && b.starts_with(b"OggS") && v.len() == 4 {
+        ("ogg", "ogg".into())
+    } else if fallback
+        && enabled("gz")
+        && b.starts_with(b"\x1f\x8b\x08")
+        && let Some((ext, _)) = partial::gzip(v)?
+    {
+        ("gz", ext.into())
+    } else if fallback
+        && enabled("tar")
+        // legacy::identify handles complete TAR registrations. EOF
+        // can supply the terminating NUL for either magic at byte 257.
+        && (262..265).contains(&v.len())
+        && let h = prefix::<265>(v)?
+        && (&h[257..263] == b"ustar\0" || &h[257..] == b"ustar  \0")
+        && (h[154] == 0 || h[155] == b' ')
+    {
+        ("tar", "tar".into())
+    } else if fallback
         && enabled("pnm")
         && let Some(ext) = pnm(b)
     {
         ("pnm", ext.into())
-    } else if fallback && enabled("fits") && b.starts_with(b"SIMPLE  =") && fits(&window(v)?) {
+    } else if fallback
+        && enabled("fits")
+        && b.starts_with(b"SIMPLE  =")
+        && fits(&window(v)?).is_some()
+    {
         ("fits", "fits".into())
     } else if enabled("caf")
         && b.starts_with(b"caff\0\x01\0\0desc")
@@ -131,6 +182,11 @@ pub(super) fn checked(
     label: Option<FileLabel>,
 ) -> io::Result<Option<FileLabel>> {
     if let Some(hit) = &label
+        && partial::incomplete_frame(v, hit)?
+    {
+        return Ok(None);
+    }
+    if let Some(hit) = &label
         && !matches!(hit.family.as_str(), "txt" | "dpx" | "zip")
     {
         return Ok(label);
@@ -139,9 +195,41 @@ pub(super) fn checked(
         return Ok(label);
     };
     match (family, extension.as_str()) {
-        // No file or data check in file_bz2.c, file_pcx.c, or the JP2
-        // branch of file_mov.c. The header is sufficient even with --check.
-        ("bz2" | "pcx", _) | ("mp4", "jp2") => (),
+        // No file or data check. A header suffices even with --check.
+        ("bz2" | "pcx" | "torrent" | "tar", _) | ("mp4", "jp2") => (),
+        // data_check_txt requires ten accepted bytes, already supplied
+        // by the iCalendar registration itself.
+        ("fasttxt", "ics") => (),
+        // file_check_xz looks for the two footer bytes. This bounded
+        // fallback does not validate the XZ index or any checksum.
+        ("xz", _) if v.len() >= 9 && memchr::memmem::find(&window(v)?[7..], b"YZ").is_some() => (),
+        // file_sql.c installs a size check only for a nonzero, current
+        // page count. A stale count gives no evidence of an end.
+        ("sqlite", _) => {
+            let b = prefix::<96>(v)?;
+            if b[28..32] != [0; 4] && b[24..28] == b[92..96] {
+                return Ok(None);
+            }
+        }
+        // A zero primary array or unknown EBML segment length disables
+        // upstream's file_check_size even on very short inputs.
+        ("fits", _) if fits(&window(v)?) == Some(0) => (),
+        ("mkv", _) if media::unsized_segment(v)? => (),
+        ("flac", _) => {
+            let b = prefix::<8>(v)?;
+            if b[5..8] != [0; 3] {
+                return Ok(None);
+            }
+        }
+        ("mp4", _) if partial::atoms(v)? => (),
+        ("caf", _) if partial::caf(v)? => (),
+        ("gz", _) if partial::gzip(v)?.is_some_and(|(_, checked)| checked) => (),
+        ("riff", "avi") if partial::avi(v)? => (),
+        ("fasttxt", "svg") => {
+            if memchr::memmem::find(&window(v)?, b"</svg>").is_none() {
+                return Ok(None);
+            }
+        }
         // UTFsize in utfsize.c stops at these bytes. data_check_txt
         // needs ten accepted bytes, and imposes no closing brace check.
         ("fasttxt", "rtf") => {
@@ -163,9 +251,8 @@ pub(super) fn checked(
         // file_dpx.c reads the size big endian even for XPDS. An
         // unsatisfied size cannot fall through to a different reader.
         ("dpx", _) => {
-            let mut size = [0; 4];
-            v.read_at(16, &mut size)?;
-            let declared = u64::from(u32::from_be_bytes(size));
+            let b = prefix::<20>(v)?;
+            let declared = u64::from(u32::from_be_bytes(b[16..].try_into().unwrap()));
             if declared > v.len() {
                 return Ok(None);
             }
@@ -300,7 +387,7 @@ pub(super) fn registered(v: &View<'_>, family: &str) -> io::Result<bool> {
             v.read_at(0, &mut b)?;
             Ok(pnm(&b).is_some())
         }
-        "fits" => Ok(fits(&window(v)?)),
+        "fits" => Ok(fits(&window(v)?).is_some()),
         "dpx" => {
             let mut b = [0; 20];
             v.read_at(0, &mut b)?;
@@ -325,15 +412,12 @@ fn pnm(b: &[u8]) -> Option<&'static str> {
 
 // file_fits.c checks the unpadded primary array size. It accepts zero
 // and rejects a nonempty array smaller than one 2880-byte FITS block.
-fn fits(data: &[u8]) -> bool {
+fn fits(data: &[u8]) -> Option<u64> {
     const MAX: u64 = (1 << 41) - 1;
     let mut size = 1u64;
-    for card in data
-        .as_chunks::<80>()
-        .0
-        .iter()
-        .take_while(|c| !c.starts_with(b"END "))
-    {
+    // Include a partial card. Missing digits read as zero, just as in
+    // the padded C buffer. A partial "NAXIS" can disable the size check.
+    for card in data.chunks(80).take_while(|c| !c.starts_with(b"END ")) {
         if size > MAX {
             size = 0;
         }
@@ -369,5 +453,5 @@ fn fits(data: &[u8]) -> bool {
             size = size.wrapping_mul(n);
         }
     }
-    size == 0 || (2880..=MAX).contains(&size)
+    (size == 0 || (2880..=MAX).contains(&size)).then_some(size)
 }

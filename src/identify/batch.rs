@@ -171,12 +171,15 @@ impl IdentifyRequest {
         // A later validation failure does not restart its search. In
         // particular a 48-byte zero prefix wins over later-offset headers.
         // Keep this rule out of ordinary identify and carving.
-        if view.len() >= 48 && (self.hints.is_empty() || self.hints.iter().any(|h| h == "dovecot"))
+        if !view.is_empty() && (self.hints.is_empty() || self.hints.iter().any(|h| h == "dovecot"))
         {
-            let mut first = [0; 48];
-            view.read_at(0, &mut first)?;
+            // The reference fills the missing tail of its first block with
+            // zeroes, even for inputs shorter than this registration.
+            let first = raw::prefix::<48>(view)?;
             if first == [0; 48] {
-                if (self.check || self.time) && crate::remain::probe("dovecot", view)?.is_none() {
+                if (self.check || self.time)
+                    && (view.len() < 48 || crate::remain::probe("dovecot", view)?.is_none())
+                {
                     return Ok(None);
                 }
                 return Ok(Some(FileLabel::header("dovecot", "dovecot", file_size)));
