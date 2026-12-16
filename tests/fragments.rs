@@ -1156,3 +1156,111 @@ fn earlier_and_later_runs_survive_replay_verification_and_export() -> io::Result
     assert!(rescue::remaining(&path, &out, &tmp.path().join("invalid"), &cancel).is_err());
     Ok(())
 }
+
+#[test]
+fn densely_shuffled_checksum_records_recover_ten_successive_jumps() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let random = noise(10 * 512 + 90);
+    let starts: Vec<_> = [7, 4, 0, 6, 3, 9, 5, 1, 10, 8, 2]
+        .into_iter()
+        .enumerate()
+        .collect();
+    for (i, (key, raw)) in [
+        ("png", png(&random, 8)),
+        ("ogg", ogg_pages(&[random.len(), 32])),
+        ("gz", gzip(&random)),
+        ("zip", zip(&random, false)),
+        ("zip", zip(&random, true)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (image, mut expected) = scatter(&raw, &starts, 512);
+        for run in &mut expected {
+            run.offset += 173;
+        }
+        fs::write(&path, [&[0x22; 173][..], &image].concat())?;
+        let opts = Options {
+            offset: 54,
+            max_file_size: raw.len() as u64,
+            ..options(key)
+        };
+        let out = tmp.path().join(i.to_string());
+        let (stats, files) = scan(&path, Some(&out), &opts)?;
+        assert_eq!(
+            (stats.fragmented, stats.fragment_limited),
+            (1, 0),
+            "{key} {i} {stats:?} {files:?}"
+        );
+        assert_eq!(files[0].fragments, expected);
+        assert_eq!(
+            fs::read(out.join(files[0].filename.as_ref().unwrap()))?,
+            raw
+        );
+        assert!(verify(&out)?.ok());
+    }
+    Ok(())
+}
+
+#[test]
+fn dense_checksum_orders_must_be_disjoint_unique_and_fully_valid() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let starts: Vec<_> = [5, 7, 0, 4, 1, 6, 2, 8, 3]
+        .into_iter()
+        .enumerate()
+        .collect();
+    let mut data = noise(8 * 512 + 16);
+    let raw = png(&data, 8);
+    let (mut image, _) = scatter(&raw, &starts, 512);
+    image.extend(&raw[512..1024]);
+    fs::write(&path, image)?;
+    let (stats, files) = scan(&path, None, &options("png"))?;
+    assert!(files.is_empty());
+    assert_eq!(stats.fragment_ambiguous, 1, "{stats:?}");
+
+    // Supplying just one physical copy of a repeated logical block must
+    // never allow the two checksum halves to consume that same block twice.
+    data.copy_within(512 - 41..1024 - 41, 6 * 512 - 41);
+    let raw = png(&data, 8);
+    let (mut image, _) = scatter(&raw, &starts, 512);
+    image[2 * 512..3 * 512].fill(0x33);
+    fs::write(&path, image)?;
+    assert!(scan(&path, None, &options("png"))?.1.is_empty());
+
+    let (mut image, _) = scatter(&raw, &starts, 512);
+    // The damaged ancillary record has a valid reconstruction, while
+    // the IDAT CRC after it is corrupt.
+    image[3 * 512 + raw.len() % 512 - 14] ^= 1;
+    fs::write(&path, image)?;
+    assert!(scan(&path, None, &options("png"))?.1.is_empty());
+    Ok(())
+}
+
+#[test]
+fn dense_orders_handle_full_last_blocks_and_a_crc_on_its_own_block() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let starts: Vec<_> = [4, 7, 0, 5, 1, 6, 3, 2, 8]
+        .into_iter()
+        .enumerate()
+        .collect();
+    for (key, block, raw) in [
+        // The final partial unit starts exactly at the CRC field.
+        ("png", 4096, png(&noise(8 * 4096 - 41), 8)),
+        // The payload fills a whole final unit. The ZIP directory follows it.
+        ("zip", 512, zip(&noise(9 * 512 - 31), false)),
+    ] {
+        let (disk, expected) = scatter(&raw, &starts, block);
+        fs::write(&path, &disk)?;
+        let opts = Options {
+            fragment_block_size: block as u64,
+            ..options(key)
+        };
+        let (stats, files) = scan(&path, None, &opts)?;
+        assert_eq!(stats.fragmented, 1, "{key} {stats:?}");
+        assert_eq!(files[0].fragments, expected);
+    }
+    Ok(())
+}

@@ -25,14 +25,19 @@ fuzz_target!(|data: &[u8]| {
     let result = run(image.path(), None, &opts, &cancel, |event| {
         if let Event::Found(f) = event {
             assert!(last.is_none_or(|prev| prev < f.offset));
-            assert!(f.size > 0 && f.offset.checked_add(f.size).unwrap() <= size);
-            if !f.fragments.is_empty() {
+            assert!(f.size > 0 && f.size <= size);
+            if f.fragments.is_empty() {
+                assert!(f.offset.checked_add(f.size).unwrap() <= size);
+            } else {
                 assert!((2..=128).contains(&f.fragments.len()));
                 assert_eq!(f.fragments[0].offset, f.offset);
                 assert_eq!(f.fragments.iter().map(|r| r.size).sum::<u64>(), f.size);
                 for (i, run) in f.fragments.iter().enumerate() {
-                    assert!(run.offset >= f.offset);
-                    assert!((run.offset - f.offset).is_multiple_of(opts.fragment_block_size));
+                    assert!(
+                        run.offset
+                            .abs_diff(f.offset)
+                            .is_multiple_of(opts.fragment_block_size)
+                    );
                     if i + 1 < f.fragments.len() {
                         assert!(run.size.is_multiple_of(opts.fragment_block_size));
                         let next = f.fragments[i + 1].offset;

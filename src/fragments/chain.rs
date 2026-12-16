@@ -3,12 +3,38 @@
 //! can advance the search to the next record. Never fill missing bytes.
 use super::*;
 
+mod dense;
+
 #[derive(Clone, Copy)]
 pub(super) enum Trailer {
     Png,
     Ogg(u32),
     Gzip(u64),
     Known(u32),
+}
+
+impl Trailer {
+    fn size(self) -> u64 {
+        match self {
+            Self::Png => 4,
+            Self::Gzip(_) => 8,
+            _ => 0,
+        }
+    }
+
+    fn expected(self, s: &Search<'_>, physical_end: u64) -> io::Result<Option<u32>> {
+        Ok(Some(match self {
+            Self::Png => u32::from_be_bytes(read(&s.source, physical_end)?),
+            Self::Ogg(crc) | Self::Known(crc) => crc,
+            Self::Gzip(n) => {
+                let t = read::<8>(&s.source, physical_end)?;
+                if u32::from_le_bytes(t[4..].try_into().unwrap()) as u64 != n {
+                    return Ok(None);
+                }
+                u32::from_le_bytes(t[..4].try_into().unwrap())
+            }
+        }))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -196,25 +222,12 @@ impl CrcTable {
         if first_split < self.first || path.split > c.end {
             return Ok(true);
         }
-        let extra = match c.crc {
-            Trailer::Png => 4,
-            Trailer::Gzip(_) => 8,
-            _ => 0,
-        };
-        if c.end + extra > path.len() {
+        if c.end + c.crc.size() > path.len() {
             return Ok(false);
         }
         let physical_end = path.tail().offset + (c.end - path.split);
-        let expected = match c.crc {
-            Trailer::Png => u32::from_be_bytes(read(&s.source, physical_end)?),
-            Trailer::Ogg(crc) | Trailer::Known(crc) => crc,
-            Trailer::Gzip(n) => {
-                let t = read::<8>(&s.source, physical_end)?;
-                if u32::from_le_bytes(t[4..].try_into().unwrap()) as u64 != n {
-                    return Ok(false);
-                }
-                u32::from_le_bytes(t[..4].try_into().unwrap())
-            }
+        let Some(expected) = c.crc.expected(s, physical_end)? else {
+            return Ok(false);
         };
         let mut state = self.initial;
         let mut pos = first_split - path.runs[root - 1].size;
@@ -481,6 +494,12 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             }
             if stage.advanced {
                 break;
+            }
+        }
+        if !stage.advanced && stage.table.is_some() {
+            dense::search(s, &mut stage, &path, &mut pending)?;
+            if s.ambiguous {
+                return Ok(());
             }
         }
     }
