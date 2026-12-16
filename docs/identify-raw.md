@@ -67,8 +67,7 @@ FFmpeg and the same binaries as the header comparison. It uses the 13
 sample originals and 40 generated files from [compare.py](../tools/compare.py).
 It runs unrestricted plain identification on complete files, then on
 prefixes of at most 1,024 bytes. Use `--limit` to change the prefix length.
-The tool returns a failing status on disagreements. The optional new CSV
-records both labels and the digest of each input.
+The tool returns a failing status on disagreements. The [1,024-byte](comparison/fidentify-originals-1024.csv) and [512-byte](comparison/fidentify-originals-512.csv) tables record both labels and the digest of each input.
 
 ```sh
 python3 -B tools/compare_fidentify_originals.py --output originals.csv

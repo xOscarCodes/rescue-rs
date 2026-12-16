@@ -105,6 +105,15 @@ cargo build --release --locked --manifest-path desktop/Cargo.toml
 
 Choose an image and use **Inspect partitions** to select a volume. Open **Browse files** for individual records. For carving, select an existing destination parent and start recovery. Verify the new child folder when finished. See the [desktop guide](desktop/README.md) for filters and settings.
 
+<details>
+<summary>Choose between standard, extended and PhotoRec matching</summary>
+
+Open **Scan settings → File types**. Standard searches 178 file types. Extended and PhotoRec compatibility offer 347. PhotoRec compatibility accepts some additional incomplete headers. Check estimated outputs for unrelated data.
+
+![Rescue file type settings with PhotoRec compatibility selected and 347 file types available](docs/compatibility.png)
+
+</details>
+
 ![Volume tools showing the primary and four backup superblocks in an ext4 partition](docs/volumes.png)
 
 *Volume tools can inspect surviving metadata and save supported repairs to a new raw image.*

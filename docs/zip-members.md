@@ -51,5 +51,5 @@ diff -u docs/comparison/zip-members.csv zip-members.csv
 
 ```text
 2fc4a77cf464b3038135bcaf08fe8d61edc49ee5ea75eee8733eda193a1b31bb  photorec
-393b537cace0fb638401a9d8f74e728043c6b51fb7c43913523b1aaff9757374  rescue
+8e2c0f8b397264b7c22d5aa010d7d5856d3d30f0bddf039379e2967ee8ccf492  rescue
 ```

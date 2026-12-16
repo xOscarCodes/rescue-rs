@@ -1,0 +1,107 @@
+mode,sample,size,sha256,upstream,rescue,result
+whole,00.bmp,41526,362beaff7c8ee0afd40d5bdd4d33bdbc830c1162673f8b29d1221a34aa37bc23,bmp,bmp,same label
+whole,01.gif,686,a0729561e4adba6b9c1aa8f26d14e85b021846a71b94e0ef0a71763047b0d6d0,gif,gif,same label
+whole,02.gz,298,50bccaffdd31e926d64fcd8ab5f4fadb3e61a635263574fb5473a2c3b26b1e14,gz,gz,same label
+whole,03.jpg,1911,ef39637e3a9bdced31684de726fea77c8102ad78b592c0ee0ebb37d5f984cd75,jpg,jpg,same label
+whole,04.mp4,3153,0add3ebe1df5c4f1d2870a37d3a5b8d059b6a6574588c0768151500ce4d871ed,mp4,mp4,same label
+whole,05.pdf,2792,3a534300b43b8f14cd56af7dbcc6e0ad66a3f4beed62cfa789992c8562255e11,pdf,pdf,same label
+whole,06.png,1039,bdee69a0a96bb174e2211d0661b18a2cd78460e99b9285455e5b4c9b9a8c37b3,png,png,same label
+whole,07.sqlite,8192,a0de1eef37bd4d8b21d3ad5718e3ae80081a8d6ec1bea3961d6b3d1395e7c2ca,sqlite,sqlite,same label
+whole,08.tar,10240,0fe4c18d42a711698db5eb224eb8bdc805ab50f74bfae83f644e4f3cd5be1ef4,tar,tar,same label
+whole,09.tiff,41612,d2e0332c6904b16e93dc7363454cfa3398bdcc5cdd14827d9600dab88921f3bb,tif,tif,same label
+whole,10.wav,12844,3920eb0d53280ff3124f92d4f79ac1bc94903297e9b728f3571893e8ac960b68,wav,wav,same label
+whole,11.webp,988,1cc943e0f9abfc18682665f2537988e67b4159fe893105f95a5d2cbeb52257c0,webp,webp,same label
+whole,12.zip,166,fac4d9cb5ecc6ed81e5546d092804ddfc059103f4634761464ce178bc207ccda,zip,zip,same label
+whole,13.aac,4342,ca2664ea99903e32b8873c97248ad21eb52d8fd7864f4a39aea9aed62abe6595,,,neither
+whole,14.aiff,12854,50d40a70a53a01c0455b4a0906f41a818e4bee6c53c2c441422d53c04bbedbee,aif,aif,same label
+whole,15.au,12832,09d399fef32feefeb04cfe2f02813fadb449756f8b716879683d2e0570f6763d,au,au,same label
+whole,16.avi,17584,d402dcc76b13278d9782af865e74558a563e753b444d86c10c3e4c59ef8ccc04,avi,avi,same label
+whole,17.bz2,514,af7a845d89bb52e91b5b9cd8c8e57437ffa99d9301b9350e9990010cf663acb7,bz2,bz2,same label
+whole,18.caf,12892,9f829d435b1f204f09b8221b49980730cc0c876e75557e10053f8d8c690a0e0c,caf,caf,same label
+whole,19.dpx,43136,6c047a40a926262047c77e99b0d1d315916fe49b571bcdaf9caf7867c0d855fb,dpx,dpx,same label
+whole,20.eml,1609,95852a143d5340d925bab9a6669807715dfd5ef6acc0f86a74064e2a07aa32ff,txt,txt,same label
+whole,21.exr,167785,1086f23cda5d505517bb1d4213ffa8daa71c762c21403497afaa741e75a00f6e,exr,exr,same label
+whole,22.fits,5760,19660c20d302c6686cd6b57526588d5bfbb9ea9e5c46771df4e0ccaa289e2ed1,,,neither
+whole,23.flac,17396,ed71cd418ff4ff88bc095a11df63f0947b5416ec31368d2ac98782cac54e9ffe,flac,flac,same label
+whole,24.html,1475,c69c91b77b801221d11d6b595cbd2cac81c0b0eb42ea141fb4e9f369462af5f7,html,html,same label
+whole,25.ico,12918,a0167e2d41904b266645ab6ea4036124b6f50406488cff9cf8d5f308a5ee5c1e,ico,ico,same label
+whole,26.ics,193,2711f7a461c59295e9dac87f66424c2b89bb887fa83f3f52a4a5688a0463e4b2,ics,ics,same label
+whole,27.jar,1157,2634f8506649f941ddd01e9a2068b0f14df7ba8db45d78ddd17d582c03bc82ca,zip,zip,same label
+whole,28.jp2,8052,a25f2d2cf692c9673e536a110a19d7aa1946bd70b82ddd4efd3bd24cae3a0570,jp2,jp2,same label
+whole,29.m4a,5088,bcc4168a8b3330f78030e737172d41009dc715c4b8de069ce5fc090d8ae0467a,m4a,m4a,same label
+whole,30.mid,34,f55b7da32f72b6e0e32bc23191804bf2f01ffc05f2e04abcf9f9c1ee95f77151,mid,mid,same label
+whole,31.mkv,2832,9b4b803dd1c3e594ed5ac99aa3d49dbed03b8f41a80ceae3451ce193b08f5b0c,mkv,mkv,same label
+whole,32.mov,3069,f9044685856f775ff7c1b3c97d090b7d5aaba3c33d9f3c5332cd6ed51ad96305,mov,mov,same label
+whole,33.mp3,1244,35bef1f9092efe131a70d6b5c59507ce68e9628eccfb3c98f708021a51fab27a,mp3,mp3,same label
+whole,34.ogg,4874,2195e1d931d51e9284ab1374c421d1d65bb3ce89023a3ae1b2dac4adb1a7ea17,ogg,ogg,same label
+whole,35.opus,13106,caa04ab8a8242656e908bf1249af45921b6fcd4bd6fd317efbedbc28ae86e1db,ogg,ogg,same label
+whole,36.pbm,1738,4cce3eebcd510278a67ecca73e4011d7606a66ffedcc06ff076ac68898a7d749,,,neither
+whole,37.pcx,2912,dfdbf659fab7f63a26f71ff21aacf7713a53ab484092baa12854fab085206554,pcx,pcx,same label
+whole,38.pgm,13838,ffadb2ea14241c1c22fbeadb80bede99e194fe4a9ee612cffd54f7054b51f67c,,,neither
+whole,39.plist,3389,91f8dfc296879ed11b7e5470a6e38631a6d79d135904a2a2ae49ced1a748ca5a,plist,plist,same label
+whole,40.ppm,41486,7b5ef8912d7629fe5cd6ffbda7a2d5297c1e8413703ebaf66125624b6db34e8d,,,neither
+whole,41.ps,100,40716bcdcce3b42f33140cdcc8f62575ceeaaf316bb4167d4fe439d72a26d72a,ps,ps,same label
+whole,42.pyc,216,7835a63d6a809c17a8aa1e228cc10d6c473131366093b0aaa47efec0c92ec0b3,,,neither
+whole,43.rtf,1737,265cf493776b32d083427f4934aa23d67ac8ed59b92e09f1a42eb3c57f3bbb20,rtf,rtf,same label
+whole,44.svg,116,e5a2a10b803e4e2a40b99b568b14c2b2a9dce5ed842e758f770395ccc17153d8,svg,svg,same label
+whole,45.tga,1674,5d67303166a850d2f375c08d4937adc729e7546e7e2cfd8f4520b68fe6f42644,,,neither
+whole,46.torrent,119,c8e2ba575230c15ee13165a741aa5f1aa32c3c17a2de3f676c97c2b57e1c2391,torrent,torrent,same label
+whole,47.txt,2500,55d12d695240ca8ebfd9689dd0a1b65b062dea3a3bbed6e52e783ae5e585250e,txt,txt,same label
+whole,48.webm,2037,99915ee62972dcd3eb3a7b71d2aaf3f95ac1770ceaf7a1b9c8acac7537b8c5e6,webm,webm,same label
+whole,49.wma,16444,8b1b804e0774698184df8802be8f2b0fec2b71c6a2b725ac8660ec0c356b1724,wma,wma,same label
+whole,50.wv,6454,492fdc1dede908c7b7ead2a67c11e934cd3ad330580caa22d88e916cacad830a,wv,wv,same label
+whole,51.xml,2056,f6af36b599f9cef02acfbe06dacbb033544094b88714bc3610a5f26b8f8e776f,xml,xml,same label
+whole,52.xz,564,3adce4fd57a79cf621d12739d33de64032d2da13dbdeeab62cbd44f920a223e0,xz,xz,same label
+prefix-512,00.bmp,512,11a60b9eb260b08566328f1222e45caa7378690d4da85769fb1f97f8987f6df6,bmp,bmp,same label
+prefix-512,01.gif,512,4a623c7390cf295e696bbbe4063ed8d9a0d263b4f77420f8906ff24754acafd0,gif,gif,same label
+prefix-512,02.gz,298,50bccaffdd31e926d64fcd8ab5f4fadb3e61a635263574fb5473a2c3b26b1e14,gz,gz,same label
+prefix-512,03.jpg,512,5aa0f73a3859e26298bf81cb71727be5ea88d6abccb5a6c299125586d5231c0b,,,neither
+prefix-512,04.mp4,512,567bdb342b31b48fec1ad79301af304e20b6151418e8b405fd8b4a18bdecafc0,mp4,mp4,same label
+prefix-512,05.pdf,512,29ce42fc949ed8ae382dbe4cb0eb08afc966d49a2f21893ad3bcda5de2e4da8e,pdf,pdf,same label
+prefix-512,06.png,512,72ebd264f6d3653b46330c3f2706f61ee53d98b95cc6f90997ea7b55f340e2d8,png,png,same label
+prefix-512,07.sqlite,512,87542e8b83e31de3abb336a289156f063d13e113a6ed41740edaa0755f21cbe3,sqlite,sqlite,same label
+prefix-512,08.tar,512,40576998eacd7af44c1201c2a371c80e73fa737e9b325c33ca843d6787e7053a,tar,tar,same label
+prefix-512,09.tiff,512,1645b6df68e4739dec36448ef4d49452ab2475c69085b599b87e795287cb9159,tif,tif,same label
+prefix-512,10.wav,512,4e91487abf132beef37b409e700b6a338a9d1c39f5f112a56a5207fac2822048,wav,wav,same label
+prefix-512,11.webp,512,e23f034cd59caec14cd8b065531718c60d78cb9d7b4606734dda31ddc2dde2c2,webp,webp,same label
+prefix-512,12.zip,166,fac4d9cb5ecc6ed81e5546d092804ddfc059103f4634761464ce178bc207ccda,zip,zip,same label
+prefix-512,13.aac,512,caddd47cbc333b12db5f16534d0c6cdecb9fb3ca744b74a27a0fc0dba1803545,,,neither
+prefix-512,14.aiff,512,e9a9fe7c43d57b436f2461dcd196ea8e5807e9d03c855c5db83c5a6b01ae53aa,aif,aif,same label
+prefix-512,15.au,512,aef847e05381881c54cbc89ad7e75f3bbcea448d12c415d8ffdb1fa373f9751b,au,au,same label
+prefix-512,16.avi,512,37da57fe296346c0b20dd9871449ef9245df5ac7a814e96e839a79c4dedaebcc,avi,avi,same label
+prefix-512,17.bz2,512,8ffd0aa52ae723a3ba9a2534bada03c252616462349657048d8e4694ad9b7e4a,bz2,bz2,same label
+prefix-512,18.caf,512,8b149ca9d0f5271558e2fa35b51c07de3c8abf9a0cdce1b3f4a576ee47059053,caf,caf,same label
+prefix-512,19.dpx,512,9afb06b684002bbeb227a0bece33dad5d28d2ecd8208729be79110e26b2b5eec,dpx,dpx,same label
+prefix-512,20.eml,512,4e34b7630c7cb3ec8776e6512766d630c8933f87897224db9e015db715f04046,txt,txt,same label
+prefix-512,21.exr,512,2f79af67d60d4f429b6820850746ce8a15e29d33fd258b6ac60a074ffcdc3b3a,exr,exr,same label
+prefix-512,22.fits,512,b47d8a615e0d73d64f72e4b561ba91da989192f465acc4ca5b38e9f3a9d4dd42,,,neither
+prefix-512,23.flac,512,d03388a6835f9a4a1a4a7cd1ff83c1d4d58dcb401c90054b36f377026e0a7b65,flac,flac,same label
+prefix-512,24.html,512,2c9bae74c9510902c20bd7ada9ddbe07e8fe0608acdcb13111ecc9d1795007df,html,html,same label
+prefix-512,25.ico,512,67a4a30dc60fa0376db4d1cf28458fcb5820c0cf9d3a421429ce4499800abe94,ico,ico,same label
+prefix-512,26.ics,193,2711f7a461c59295e9dac87f66424c2b89bb887fa83f3f52a4a5688a0463e4b2,ics,ics,same label
+prefix-512,27.jar,512,b4aa0ed6f047ef070f163da92e695821d6240590b72dd87532029aa475abe956,zip,zip,same label
+prefix-512,28.jp2,512,5d8e5f5d04de59f1236b49556a2f3a98d8aebc258bbb894e5a007209ace41100,jp2,jp2,same label
+prefix-512,29.m4a,512,2fb6d2ebcbb8ff41b0dcbd047402297e2dcfb6b2379ffda500f64b87f1679b43,m4a,m4a,same label
+prefix-512,30.mid,34,f55b7da32f72b6e0e32bc23191804bf2f01ffc05f2e04abcf9f9c1ee95f77151,mid,mid,same label
+prefix-512,31.mkv,512,22bcded22b08924ee2607e9fa9815875799335814119ebd6e8346fa81fcb8fe6,mkv,mkv,same label
+prefix-512,32.mov,512,d8e9cdeac544e13a37c12aa43d7e29c8627766e3cbc2b4bfe03f31b952ba8678,mov,mov,same label
+prefix-512,33.mp3,512,113c11657ab80ca69f9aa2d4b93604563d6506b7158ae640fd344dbaa3f55a1d,mp3,mp3,same label
+prefix-512,34.ogg,512,18a1aab338ce3ac168723851955327c537a1902d4a2cfd7449c32e9001355f9a,ogg,ogg,same label
+prefix-512,35.opus,512,a8696444f5a270497e3ad15b424d2bf6b1b926415d13965fbf4b3e32c957c94c,ogg,ogg,same label
+prefix-512,36.pbm,512,5a62ac4870a9aa3e5f49f46532ca052b39db5b7170e2cd6591450a1d7829fbbb,,,neither
+prefix-512,37.pcx,512,877da68c0e24ab8307365f4b49833d28ab1d2879ed4193e13093027cc11237fd,pcx,pcx,same label
+prefix-512,38.pgm,512,d22dcc71405c6f1052cf76c3cf0d09f93fd58cfa36243f1daa427ff542994379,,,neither
+prefix-512,39.plist,512,0be002ddd6964361bf4906c2a8de90549b4c0e35333b6b36d243592acb3048cc,plist,plist,same label
+prefix-512,40.ppm,512,c2251e765573f90361e1970b01c0f5426e53b812c92b7b6c8c56ce225f87286a,,,neither
+prefix-512,41.ps,100,40716bcdcce3b42f33140cdcc8f62575ceeaaf316bb4167d4fe439d72a26d72a,ps,ps,same label
+prefix-512,42.pyc,216,7835a63d6a809c17a8aa1e228cc10d6c473131366093b0aaa47efec0c92ec0b3,,,neither
+prefix-512,43.rtf,512,bf64b7e90391154d439e867f1c20cdfbd37d41b4b49283b1995e95ea14a9f2f1,rtf,rtf,same label
+prefix-512,44.svg,116,e5a2a10b803e4e2a40b99b568b14c2b2a9dce5ed842e758f770395ccc17153d8,svg,svg,same label
+prefix-512,45.tga,512,270a9fd65cc2e1f8a6ab2e272b25c1375f4529af63fa5017b4b928fab7449708,,,neither
+prefix-512,46.torrent,119,c8e2ba575230c15ee13165a741aa5f1aa32c3c17a2de3f676c97c2b57e1c2391,torrent,torrent,same label
+prefix-512,47.txt,512,0c3cf3e2b28a3f52ad21977402a67ca42b68ac5f45b3011f5f473ea8183581f4,txt,txt,same label
+prefix-512,48.webm,512,f595113e9ffbf822b82b2f7ba84a4799c9123a72bcc77c6f0699ff3a56b019c6,webm,webm,same label
+prefix-512,49.wma,512,f4ecf4e3f92a5acaa1b5b3e7782d1396bd3328cec11192475f4b6b80aa4e1d72,wma,wma,same label
+prefix-512,50.wv,512,9b72579596c013e5965791f9c87b2f662d750ba925f5735a37a927bf129db387,wv,wv,same label
+prefix-512,51.xml,512,b950d6938beb70241e5947771a72ef7e09bf5015841ce1430ca51a9e64a98940,xml,xml,same label
+prefix-512,52.xz,512,c730ed6465cd8ff3c30fbb59b4ee00412d8a48a59d1bd7499f67c1ba0d3edb1b,xz,xz,same label

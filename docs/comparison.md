@@ -1,7 +1,8 @@
 # Differential tests against PhotoRec and TestDisk
 
-Rescue 0.5.0 at `39c63e6` recovered **52 of 53 original byte sequences exactly** with
-`--extended` and 43 with default settings. PhotoRec recovered 32 exactly in its
+Rescue 0.6.0 recovered **52 of 53 original byte sequences exactly** with
+`--extended`, 43 with default settings and **all 53** when supplied the
+known TAR record size in extended mode. PhotoRec recovered 32 exactly in its
 default whole-image search. These counts describe two deliberately simple,
 zero-filled images. They cannot predict recovery from used or damaged media.
 
@@ -9,7 +10,7 @@ The primary comparison used the [upstream revision in NOTICE](../NOTICE),
 `1656893508ab347212b9694e3fef40e6c26c3be4` (7.3-WIP). A second run used Debian
 7.2. Both reference builds gave identical PhotoRec carve and TestDisk partition results. See the [pinned build
 metadata](comparison/versions.json) and [Debian metadata](comparison/versions-7.2.json)
-for optional libraries, Python, FFmpeg and executable hashes. The pinned run used the Linux 0.5.0 CLI. The Debian run predates the TGA, JAR and ABR changes.
+for optional libraries, Python, FFmpeg and executable hashes. The pinned run used the Linux 0.6.0 CLI. The [0.5.0 results](comparison/carves-v0.5.0.csv) and [build metadata](comparison/versions-v0.5.0.json) are retained. The Debian run predates the TGA, JAR and ABR changes.
 
 Other comparisons address different questions.
 
@@ -32,10 +33,12 @@ when a tool chose a different suffix. It runs Rescue verification independently.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Rescue default | 43 | 1 | 0 | 9 | 0 |
 | Rescue extended | 52 | 1 | 0 | 0 | 0 |
+| Rescue `--photorec-compat` | 52 | 1 | 0 | 0 | 0 |
+| Rescue `--extended --tar-blocking-factor 20` | 53 | 0 | 0 | 0 | 0 |
 | PhotoRec `partition_none,search` | 32 | 1 | 10 | 10 | 0 |
 
-- Both Rescue modes stopped TAR at 2,560 bytes, after the two zero end blocks. The original included 7,680 more bytes of optional record padding. Extended mode recovered the 1,674-byte TGA from its validated footer. The other two runs missed it.
-- Extended mode added EML, HTML, ICS, binary plist, PYC, SVG, TGA, TXT and XML. The EML output was labeled TXT. Both Rescue modes labeled JAR correctly.
+- Without a blocking factor, Rescue stopped TAR at 2,560 bytes, after the two zero end blocks. The original included 7,680 more bytes of optional record padding. The supplied factor preserves the remaining zeros in the record. Use it only if the writer’s blocking factor is known. All three extended searches recovered the 1,674-byte TGA from its validated footer. Default mode and PhotoRec missed it.
+- Extended mode added EML, HTML, ICS, binary plist, PYC, SVG, TGA, TXT and XML. The EML output was labeled TXT. All Rescue modes labeled JAR correctly.
 - PhotoRec cut CAF one byte short. It included trailing data for gzip, TAR, TIFF, bzip2, EXR, FLAC, JP2, PCX, plist and torrent. It missed AAC, DPX, EML, FITS, PBM, PGM, PPM, PYC, TGA and TXT.
 - On the individual originals, `fidentify` returned 46 labels and `fidentify --check` retained 45. DPX lost its label with checks enabled. A label does not establish successful carving.
 
@@ -72,7 +75,7 @@ Both runs matched every **label or unknown** decision.
 | Unrestricted | 180 | 610 | 0 |
 | Original selector | 183 | 607 | 0 |
 
-These are synthetic header comparisons. They do not compare recovered
+The [plain label comparison](identify-raw.md) also checks 790 unrestricted and 790 selected registrations without `--check`. These are synthetic header comparisons. They do not compare recovered
 lengths, timestamps or the full set of possible inputs. In particular,
 a [header-only label](identify-legacy.md) can carry no size or integrity
 rating. The dedicated [fidentify interface](identify.md#use-fidentify-syntax)
@@ -99,7 +102,7 @@ fields, payloads, checksums or terminators required for a valid file.
 | All 790 registrations, unrestricted | 158 | 9 | 71 | 0 | 552 |
 | 782 recoverable registrations, selected family with checks | 158 | 4 | 19 | 0 | 601 |
 
-The unrestricted result compares `fidentify` with Rescue's extended scan
+The table compares scan validators. See [plain fidentify results](identify-raw.md) for the separate identification interface. The unrestricted result compares `fidentify` with Rescue's extended scan
 at byte zero. The CSV separately records `fidentify --check`. Rescue always
 runs its scan validators. Unrestricted recognition can match a different
 family, especially Dovecot on a zero prefix.
@@ -126,8 +129,7 @@ primary header CRC and a missing primary GPT header. The backup GPT remains
 valid in the last two cases. The harness compares `rescue inspect` with
 `testdisk -lu` using start sector plus sector count. It excludes the extended
 container and uses 512-byte sectors. The partitions contain no filesystems.
-This checks current partition listings only. It does not exercise partition
-search, filesystem consistency or writes.
+These six fixtures check current partition listings only. The [damaged partition comparison](partition-recovery.md) measures deep discovery, table reconstruction and file export on 24 additional cases.
 
 ## Reproduce on Linux
 
