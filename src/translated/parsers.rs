@@ -59,9 +59,12 @@ pub(super) fn ab(v: &View<'_>) -> Size {
 }
 
 pub(super) fn abr(v: &View<'_>) -> Size {
-    records(v, 4, 1, |h: &[u8; 12]| {
+    // file_abr.c header_check_abr requires another 8BIM record whenever
+    // its header would start before byte 512 - 12 of the first sector.
+    let end = records(v, 4, 1, |h: &[u8; 12]| {
         (&h[..4] == b"8BIM").then(|| 12 + be32(&h[8..]))
-    })
+    })?;
+    Ok(end.filter(|&n| n >= 512 - 12))
 }
 
 pub(super) fn bld(v: &View<'_>) -> Size {

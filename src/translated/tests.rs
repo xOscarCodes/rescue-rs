@@ -126,3 +126,44 @@ fn generated_fixed_sizes_and_nonzero_offset_anchors() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn abr_requires_contiguous_records_to_byte_500() -> io::Result<()> {
+    fn brush(lengths: &[u32]) -> Vec<u8> {
+        let mut b = vec![0, 6, 0, 2];
+        for &n in lengths {
+            b.extend(b"8BIMsamp");
+            b.extend(n.to_be_bytes());
+            b.resize(b.len() + n as usize, 0);
+        }
+        b
+    }
+    // Registration #6 previously recognized a 16-byte file in this probe.
+    let mut magic = brush(&[0]);
+    magic[..2].fill(0);
+    magic.resize(65536, 0);
+    assert!(check("abr", &magic)?.is_none());
+
+    for (lengths, end) in [
+        (&[483][..], None),
+        (&[484], Some(500)),
+        (&[24, 447], None),
+        (&[24, 448], Some(500)),
+        (&[484, 7], Some(519)),
+    ] {
+        let mut b = brush(lengths);
+        assert_eq!(check("abr", &b)?.map(|e| e.size), end);
+        b.extend([0; 512]);
+        assert_eq!(check("abr", &b)?.map(|e| e.size), end);
+    }
+    let mut gap = brush(&[24, 448]);
+    gap[40] = b'X';
+    assert!(check("abr", &gap)?.is_none());
+    let mut cut = brush(&[484]);
+    cut.pop();
+    assert_eq!(
+        check("abr", &cut).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    Ok(())
+}
