@@ -27,10 +27,24 @@ fuzz_target!(|data: &[u8]| {
             assert!(last.is_none_or(|prev| prev < f.offset));
             assert!(f.size > 0 && f.offset.checked_add(f.size).unwrap() <= size);
             if !f.fragments.is_empty() {
-                assert_eq!(f.fragments.len(), 2);
+                assert!((2..=128).contains(&f.fragments.len()));
                 assert_eq!(f.fragments[0].offset, f.offset);
                 assert_eq!(f.fragments.iter().map(|r| r.size).sum::<u64>(), f.size);
-                for run in &f.fragments {
+                for (i, run) in f.fragments.iter().enumerate() {
+                    assert!(run.offset >= f.offset);
+                    assert!((run.offset - f.offset).is_multiple_of(opts.fragment_block_size));
+                    if i + 1 < f.fragments.len() {
+                        assert!(run.size.is_multiple_of(opts.fragment_block_size));
+                        let next = f.fragments[i + 1].offset;
+                        let jump = (run.offset + run.size).abs_diff(next);
+                        assert!((1..=64 * opts.fragment_block_size).contains(&jump));
+                    }
+                    for prev in &f.fragments[..i] {
+                        assert!(
+                            prev.offset + prev.size <= run.offset
+                                || run.offset + run.size <= prev.offset
+                        );
+                    }
                     assert!(run.size > 0 && run.offset.checked_add(run.size).unwrap() <= size);
                 }
             }

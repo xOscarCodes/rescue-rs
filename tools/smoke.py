@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import random
+import runpy
 import py_compile
 import subprocess
 import sys
@@ -96,3 +97,14 @@ with tempfile.TemporaryDirectory() as directory:
         assert (root / "demo-files" / hit["filename"]).read_bytes() == packed[offset:offset + size]
     assert run("verify", "demo-files")[0]["completed"]
     print("All 13 release sample files recovered and verified.")
+
+    # Exercise the same multi-run layouts used to seed the image fuzz target.
+    generator = source_sample.parents[1] / "fuzz" / "seed_fragments.py"
+    png = runpy.run_path(str(generator))["seed"](root / "seeds")
+    for case, offsets in [("gaps", [0, 1024, 2048]), ("reordered", [0, 2048, 512])]:
+        hit = run("recover", f"seeds/png-{case}", "--fragments", "--formats",
+                  "png", "--chunk-size", "1024", "-o", case)[0]["data"]
+        assert [part["offset"] for part in hit["fragments"]] == offsets
+        assert (root / case / hit["filename"]).read_bytes() == png
+        assert run("verify", case)[0]["completed"]
+    print("Three-run PNG recovery passed in both physical orders.")
