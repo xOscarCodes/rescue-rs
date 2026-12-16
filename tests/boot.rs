@@ -404,3 +404,103 @@ fn late_publication_failure_preserves_dangling_link_and_removes_staging_file() {
     assert_eq!(fs::read_link(dst).unwrap(), missing);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+
+fn three_sectors(ss: usize) -> Vec<u8> {
+    let mut d = fat32(ss, 6);
+    for n in [2, 8] {
+        d[n * ss..n * ss + 8].copy_from_slice(b"BOOTCONT");
+        put16(&mut d, n * ss + 510, 0xaa55);
+    }
+    d
+}
+
+#[test]
+fn fat32_three_sector_regions_restore_in_both_directions() {
+    for ss in [512, 1024, 2048, 4096] {
+        for n in [0, 6] {
+            let mut original = three_sectors(ss);
+            let mut damaged = original.clone();
+            damaged[n * ss..(n + 3) * ss].fill(if n == 0 { 0 } else { 0xff });
+            original[(n + 1) * ss + 488..(n + 1) * ss + 496].fill(0xff);
+            success(&damaged, &original, ss, "third boot sector");
+        }
+    }
+}
+
+#[test]
+fn fat32_companion_only_preserves_independent_hints_and_restores_signatures() {
+    let original = three_sectors(SS);
+    for n in [0, 6] {
+        for index in [0, 484, 508] {
+            let mut damaged = original.clone();
+            damaged[(n + 1) * SS + index] ^= 0x41;
+            success(&damaged, &original, SS, "FSInfo");
+        }
+        let mut damaged = original.clone();
+        damaged[(n + 2) * SS + 511] = 0;
+        success(&damaged, &original, SS, "third boot sector");
+    }
+    refuse(&original);
+}
+
+#[test]
+fn fat32_companions_require_reserved_space_matching_data_and_known_layout() {
+    let mut damaged = three_sectors(SS);
+    damaged[2 * SS..3 * SS].fill(0x13);
+    refuse(&damaged);
+    damaged[..SS].fill(0);
+    let mut primary = damaged.clone();
+    primary.copy_within(6 * SS..7 * SS, 0);
+    success(&damaged, &primary, SS, "FAT32 primary");
+    let mut damaged = three_sectors(SS);
+    damaged[SS..2 * SS].fill(0);
+    damaged[7 * SS + 3] ^= 0x44;
+    refuse(&damaged);
+    let mut damaged = three_sectors(SS);
+    damaged[SS + 10] = 1;
+    damaged[SS + 508] ^= 0x10;
+    refuse(&damaged);
+    let mut damaged = three_sectors(SS);
+    damaged[SS..2 * SS].fill(0);
+    damaged[6 * SS + 67] ^= 0x35;
+    refuse(&damaged);
+    let mut damaged = fat32(SS, 47);
+    // A backup at the last reserved sector has no room for companions.
+    // Move both FAT headers back over the fixture's out-of-region FSInfo.
+    for n in [48, 49] {
+        damaged[n * SS..(n + 1) * SS].fill(0);
+        put32(&mut damaged, n * SS, 0x0fff_fff8);
+        put32(&mut damaged, n * SS + 4, 0x0fff_ffff);
+        put32(&mut damaged, n * SS + 8, 0x0fff_ffff);
+    }
+    let expected = damaged.clone();
+    damaged[47 * SS..48 * SS].fill(0);
+    success(&damaged, &expected, SS, "FAT32 backup");
+}
+
+#[test]
+#[ignore = "requires mkfs.fat and fsck.fat"]
+fn native_fat32_fsinfo() -> io::Result<()> {
+    use std::{io::Write, process::Command};
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("volume");
+    let dst = temp.path().join("copy");
+    let length = 64 << 20;
+    fs::File::create_new(&src)?.set_len(length)?;
+    assert!(
+        Command::new("mkfs.fat")
+            .args(["-F", "32"])
+            .arg(&src)
+            .status()?
+            .success()
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&src)?
+        .write_all(&[0; 3 * SS])?;
+    let report = repair(&src, &dst, 0, length, 512, &Cancel::default())?;
+    assert!(report.contains("FSInfo"));
+    let checked = Command::new("fsck.fat").arg("-n").arg(&dst).output()?;
+    assert!(checked.status.success(), "{checked:?}");
+    Ok(())
+}

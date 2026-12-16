@@ -1,5 +1,6 @@
 //! Restore boot records or mirrored FATs on a new whole-image copy.
 //! See docs/boot.md and docs/fat-rebuild.md for limits and required evidence.
+mod companions;
 mod fat;
 pub use fat::{compare_fat, rebuild_fat, repair_fat};
 
@@ -565,7 +566,8 @@ impl<'a> Volume<'a> {
 
 /// Restore the primary or backup FAT32, NTFS or exFAT boot record in a new
 /// whole-image copy. `base` and `length` delimit one exact volume in bytes.
-/// `sector` is its logical sector size. Exactly one copy must validate.
+/// `sector` is its logical sector size. One valid copy is required, or
+/// identical FAT32 boot sectors with unambiguous companion sector damage.
 /// Returns a description with the absolute byte addresses of both copies.
 pub fn repair(
     image: &Path,
@@ -579,13 +581,32 @@ pub fn repair(
     let volume = Volume::open(&source, base, length, sector, cancel)?;
     let sector = volume.sector;
     let copies = volume.copies()?;
-    let donor = match copies.as_slice() {
+    let (donor, boot, changes) = match copies.as_slice() {
         [] => {
             return Err(invalid(
                 "no supported boot record validates against the selected volume and its metadata",
             ));
         }
-        [only] => only,
+        [only] => (only, only.replacement(&volume)?, only.companions(&volume)?),
+        [a, b]
+            if a.kind == Kind::Fat32
+                && a.kind == b.kind
+                && a.at == b.other
+                && a.other == b.at
+                && a.bytes == b.bytes =>
+        {
+            let ab = a.companions(&volume)?;
+            let ba = b.companions(&volume)?;
+            match (ab.is_empty(), ba.is_empty()) {
+                (false, true) => (a, Vec::new(), ab),
+                (true, false) => (b, Vec::new(), ba),
+                _ => {
+                    return Err(invalid(
+                        "both FAT32 boot records validate, no unique companion repair",
+                    ));
+                }
+            }
+        }
         [a, b] if a.kind == b.kind && a.at == b.other && a.other == b.at => {
             return Err(invalid(
                 "both boot records validate, refusing to choose between them",
@@ -593,45 +614,67 @@ pub fn repair(
         }
         _ => return Err(invalid("conflicting volume boot records")),
     };
-    let patch = donor.replacement(&volume)?;
     let from = base + donor.at * sector;
     let to = base + donor.other * sector;
-    volume.publish(
-        &source,
-        destination,
-        &[(to - base, &patch)],
-        cancel,
-        |staged| {
-            let verified = staged.copies()?;
-            if verified.len() != 2
-                || !verified.iter().any(|c| {
-                    c.kind == donor.kind
-                        && c.at == donor.at
-                        && c.other == donor.other
-                        && c.bytes == donor.bytes
-                })
-                || !verified.iter().any(|c| {
-                    c.kind == donor.kind
-                        && c.at == donor.other
-                        && c.other == donor.at
-                        && c.bytes == patch
-                })
-            {
-                return Err(io::Error::other(
-                    "repaired boot records failed read-back validation",
-                ));
+    let expected = if boot.is_empty() { &donor.bytes } else { &boot };
+    let mut patches = Vec::new();
+    if !boot.is_empty() {
+        patches.push((to - base, boot.as_slice()));
+    }
+    patches.extend(changes.iter().map(|(offset, b)| (*offset, b.as_slice())));
+    volume.publish(&source, destination, &patches, cancel, |staged| {
+        let verified = staged.copies()?;
+        if verified.len() != 2
+            || !verified.iter().any(|c| {
+                c.kind == donor.kind
+                    && c.at == donor.at
+                    && c.other == donor.other
+                    && c.bytes == donor.bytes
+            })
+            || !verified.iter().any(|c| {
+                c.kind == donor.kind
+                    && c.at == donor.other
+                    && c.other == donor.at
+                    && c.bytes == *expected
+            })
+        {
+            return Err(io::Error::other(
+                "repaired boot records failed read-back validation",
+            ));
+        }
+        for (at, bytes) in &changes {
+            let mut readback = vec![0; bytes.len()];
+            staged.disk.read_at(*at, &mut readback)?;
+            if readback != *bytes {
+                return Err(io::Error::other("FAT32 companion read-back mismatch"));
             }
-            Ok(())
-        },
-    )?;
+        }
+        Ok(())
+    })?;
     let side = if donor.other == 0 {
         "primary"
     } else {
         "backup"
     };
-    Ok(format!(
-        "Restored {} {side} boot record at byte {to} from byte {from} ({} bytes)",
-        donor.name(),
-        patch.len()
-    ))
+    let mut report = format!("Restored {} {side}", donor.name());
+    if !boot.is_empty() {
+        report.push_str(&format!(
+            " boot record at byte {to} from byte {from} ({} bytes)",
+            boot.len()
+        ));
+    }
+    for (at, _) in changes {
+        let rel = at - donor.other * sector;
+        let name = if rel == sector {
+            "FSInfo"
+        } else {
+            "third boot sector"
+        };
+        report.push_str(&format!(
+            " {name} at byte {} from byte {}",
+            base + at,
+            from + rel
+        ));
+    }
+    Ok(report)
 }
