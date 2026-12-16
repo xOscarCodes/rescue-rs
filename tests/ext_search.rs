@@ -516,6 +516,12 @@ fn rebuild_from_alternate_superblock_rechecks_group_and_checksum() -> io::Result
     assert_eq!((p.offset, p.size), (part.offset, (src.len() - BASE) as u64));
     assert_eq!(p.filesystem.as_deref(), Some("ext4"));
     assert_eq!(fs::read(&image)?, disk);
+    for position in [512, 4096] {
+        let mut conflict = disk.clone();
+        conflict[start + position..start + position + 8].copy_from_slice(b"EFI PART");
+        fs::write(&image, conflict)?;
+        assert!(rebuild("nested-gpt", &[at(1)]).is_err());
+    }
     let mut conflict = disk.clone();
     conflict[start + 1024..start + 2048].copy_from_slice(&src[BASE + 1024..BASE + 2048]);
     conflict[start + 1128] ^= 1;

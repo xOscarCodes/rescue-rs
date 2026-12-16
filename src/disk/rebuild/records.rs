@@ -56,13 +56,17 @@ pub(super) fn validate(
                 (base, label, bytes, replacement.len() as u64)
             } else if let Some((base, sb)) = crate::ext::backup_superblock(b, at, source.size) {
                 let mut head = [0; 2048];
-                view.read_at(base, &mut head)?;
+                let volume = View::new(&source.file, base, sb.volume_size, cancel)?;
+                volume.read_at(0, &mut head)?;
+                let mut next = [0; 8];
+                volume.read_at(ss, &mut next)?;
                 let uuid = &head[1128..1144];
                 if (le16(&head, 1080) == 0xef53
                     && uuid.iter().any(|&v| v != 0)
                     && uuid != &b[104..120])
                     || matches!(&head[3..11], b"-FVE-FS-" | b"ReFS    ")
                     || &head[512..520] == b"EFI PART"
+                    || &next == b"EFI PART"
                 {
                     return Err(invalid(
                         "backup conflicts with the primary identity or partition table",
