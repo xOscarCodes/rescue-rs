@@ -650,3 +650,7 @@ pub fn repair_gpt(
 
 mod rebuild;
 pub use rebuild::{MbrPartition, Table, rebuild, rebuild_mbr};
+
+mod mbr_ops;
+mod testdisk_boot;
+pub use mbr_ops::{clear_mbr, restore_mbr_code};

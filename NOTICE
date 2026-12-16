@@ -21,3 +21,12 @@ checkout of the revision above. The generators compile and run upstream code.
 
 The Rust build uses the checked-in tables. Recovery runs without invoking
 TestDisk, PhotoRec or either generator.
+
+src/disk/testdisk_boot.rs contains the 440-byte legacy i386 bootstrap
+written by Neil Turton, reproduced verbatim from mbr_code_testdisk in
+TestDisk src/parti386.c, Copyright (C) 1998-2008 Christophe GRENIER.
+The array and the adapted MBR operations are distributed under the GNU
+GPL version 2 or any later version, without warranty. See LICENSE and
+docs/mbr-ops.md. Verify the bytes against the revision above with
+
+    python3 tools/check_mbr_boot.py /path/to/testdisk
