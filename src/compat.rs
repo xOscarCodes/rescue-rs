@@ -1,7 +1,9 @@
 //! Permissive carving checks for a limited set of built-in registrations.
 //! Ported from TestDisk file_{che,exr,fbx,fds,flac,lz,lzo,nes,ogg,pcap,plist,
 //! tar,txt,vault}.c, filegen.c and utfsize.c (GPL-2.0-or-later, see NOTICE).
-//! The engine tries these only after the structured reader declines the hit.
+//! The regular compatibility reader runs after the structured reader declines
+//! a hit. PhotoRec's explicit paranoid_no mode has separate block readers.
+pub(crate) mod paranoid_no;
 use crate::{Extent, Integrity, Signature, View};
 use std::io;
 
@@ -20,7 +22,16 @@ struct Reader<'a> {
     buf: Vec<u8>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(view: &'a View<'a>) -> Self {
+        Self {
+            view,
+            len: view.len().min(LIMIT) as usize,
+            start: 0,
+            buf: Vec::new(),
+        }
+    }
+
     fn bytes(&mut self, at: usize, count: usize) -> io::Result<&[u8]> {
         debug_assert!(count <= CHUNK && at + count <= self.len);
         if at < self.start || at + count > self.start + self.buf.len() {
@@ -209,13 +220,8 @@ pub(crate) fn probe(sig: &Signature, v: &View<'_>) -> io::Result<Option<Extent>>
     {
         return Ok(None);
     }
-    let len = v.len().min(LIMIT) as usize;
-    let mut r = Reader {
-        view: v,
-        len,
-        start: 0,
-        buf: Vec::new(),
-    };
+    let mut r = Reader::new(v);
+    let len = r.len;
     let h = r.bytes(0, len.min(BLOCK))?;
     if !h
         .get(sig.offset..)

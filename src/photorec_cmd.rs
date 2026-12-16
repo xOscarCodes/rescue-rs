@@ -147,7 +147,10 @@ impl Command {
                 self.grid(ranges[0].block_size);
             }
         } else if self.block_size.is_none()
-            && (self.expert || self.direct_pass || self.geometry != Geometry::default())
+            && (self.expert
+                || self.direct_pass
+                || self.options.paranoid_no
+                || self.geometry != Geometry::default())
         {
             self.grid(sector);
         }
@@ -247,9 +250,10 @@ fn options(words: &mut &[&str], cmd: &mut Command) -> io::Result<()> {
             "keep_corrupted_file" => cmd.options.partial = true,
             "keep_corrupted_file_no" => cmd.options.partial = false,
             "mode_ext2" => cmd.options.mode_ext2 = true,
-            "paranoid_bf" => cmd.options.fragments = true,
-            "paranoid" => cmd.options.fragments = false,
-            "paranoid_no" => return Err(invalid("disabling PhotoRec validation is unsupported")),
+            "paranoid_bf" | "paranoid" | "paranoid_no" => {
+                cmd.options.fragments = option == "paranoid_bf";
+                cmd.options.paranoid_no = option == "paranoid_no";
+            }
             "lowmem" => cmd.lowmem = true,
             "expert" => cmd.expert = true,
             _ => break,
@@ -523,6 +527,25 @@ mod tests {
     }
 
     #[test]
+    fn paranoid_modes_are_mutually_exclusive_and_last_wins() {
+        for (script, blocks, fragments) in [
+            ("search", false, false),
+            ("options,paranoid_no,search", true, false),
+            ("options,paranoid_bf,paranoid_no,search", true, false),
+            (
+                "options,paranoid_no,options,paranoid_bf,search",
+                false,
+                true,
+            ),
+            ("options,expert,paranoid_no,paranoid,search", false, false),
+        ] {
+            let opts = parse(script).unwrap().options;
+            assert_eq!((opts.paranoid_no, opts.fragments), (blocks, fragments));
+            assert!(!opts.photorec_compat && !opts.partial);
+        }
+    }
+
+    #[test]
     fn lowmem_caps_only_the_scanner_and_preserves_smaller_buffers() {
         let cmd =
             parse("options,paranoid_bf,expert,lowmem,options,keep_corrupted_file,search").unwrap();
@@ -585,8 +608,8 @@ mod tests {
             "fileopt,png,search",
             "fileopt,search",
             "fileopt,png,enable,foo,search",
-            "options,paranoid_no,search",
-            "options,expert,paranoid_no,paranoid,search",
+            "paranoid_no,search",
+            "options,paranoid_none,search",
             "options,lowmem_no,search",
             "options,expert_no,search",
             "geometry,search",

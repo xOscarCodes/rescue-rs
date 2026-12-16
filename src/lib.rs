@@ -99,6 +99,9 @@ pub struct Options {
     /// Try skipping ext2/3 indirect blocks in format-validated candidates.
     /// Uses `fragment_block_size` independently of general fragment search.
     pub mode_ext2: bool,
+    /// Use PhotoRec block estimates for selected families, skipping their
+    /// final file checks. Does not apply to identification or fragment search.
+    pub paranoid_no: bool,
     /// Allocation unit for fragment boundaries and jumps.
     pub fragment_block_size: u64,
     pub ai_model: Option<PathBuf>,
@@ -128,6 +131,7 @@ impl Default for Options {
             unallocated: false,
             fragments: false,
             mode_ext2: false,
+            paranoid_no: false,
             fragment_block_size: 512,
             ai_model: None,
             signature_file: None,

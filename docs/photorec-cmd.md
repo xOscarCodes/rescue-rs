@@ -10,6 +10,7 @@ separate from the script. Quote scripts that contain shell wildcard characters.
 | `partition_none,fileopt,everything,disable,jpg,enable,png,enable,wholespace,search` | Only JPEG and PNG families |
 | `partition_gpt,3,fileopt,everything,disable,mov,enable,freespace,search` | MOV family in unallocated space of GPT slot 3 |
 | `partition_i386,1,blocksize,4096,options,keep_corrupted_file,search` | First MBR slot, 4 KiB alignment, allow partial results |
+| `partition_none,fileopt,everything,disable,png,enable,blocksize,512,options,paranoid_no,search` | Estimate PNG-family files in 512-byte blocks |
 | `partition_none,options,expert,lowmem,search` | Search on a sector grid with one worker and smaller chunks |
 | `partition_i386,1,geometry,N,4096,blocksize,512,search,16` | Start at absolute byte 65536 in MBR slot 1, then check every 512 bytes |
 | `partition_none,blocksize,1024,search,status=ext2_on` | Start a recovery pass with ext pointer detection on a 1 KiB grid |
@@ -45,10 +46,10 @@ explicitly scan a whole image. A missing explicit slot is an error.
   Use a decimal power of two from 512 through 65536. For ext group or inode
   selections the default is the filesystem block size. With `mode_ext2`
   alone, Rescue also uses the primary superblock on a recognized ext
-  volume. Otherwise a script with `geometry`, `options,expert` or a direct
-  recovery pass uses the search sector size. Ordinary scans search byte by
-  byte and use 512-byte units for fragment checks. Specify the block size
-  when the volume is damaged.
+  volume. Otherwise a script with `geometry`, `options,expert`,
+  `options,paranoid_no` or a direct recovery pass uses the search sector size.
+  Ordinary scans search byte by byte and use 512-byte units for fragment
+  checks. Specify the block size when the volume is damaged.
 - `ext2_group,N` and `ext2_inode,N` select [whole block groups](ext-search.md)
   on ext2, ext3 and ext4. Repeat the directive before each decimal number.
   Use either group numbers or inode numbers in one script. Repeated numbers
@@ -59,8 +60,9 @@ explicitly scan a whole image. A missing explicit slot is an error.
 - `options` accepts `keep_corrupted_file` or `keep_corrupted_file_no` to
   toggle partial results. `paranoid_bf` enables Rescue’s bounded
   [fragment search](fragments.md) and `paranoid` disables it. Both retain
-  Rescue’s format checks. `mode_ext2` enables indirect block detection
-  independently of `paranoid_bf`. These approximate the upstream options.
+  Rescue’s format checks. `paranoid_no` requests [block estimates](#block-estimates).
+  The last of these three settings wins. `mode_ext2` enables indirect block
+  detection independently of `paranoid_bf`.
 - `options,lowmem` limits the scanner to one worker and chunks of at most
   256 KiB, plus the overlap needed for signatures. A smaller requested
   `--chunk-size` still applies. Rust callers can use
@@ -75,8 +77,47 @@ explicitly scan a whole image. A missing explicit slot is an error.
 - Include exactly one `search`. Only printable ASCII without spaces is
   allowed, up to 65,536 bytes. Empty tokens, repeated partition numbers,
   repeated space, geometry or block size directives, an empty final format
-  set and unsupported commands fail validation. Interactive mode, session
-  import and `paranoid_no` remain unsupported.
+  set and unsupported commands fail validation. Scripts cannot enter
+  interactive mode or open a session file.
+
+## Block estimates
+
+Use `options,paranoid_no` when you need to inspect possible files even if
+the final format check fails. With a 512-byte block size, a 69-byte PNG can
+yield a 512-byte copy. **The trailing bytes may belong to other files.**
+Treat every `.estimated.` copy as untrusted. Its SHA-256 identifies the
+bytes copied and cannot establish the original file boundary.
+
+PhotoRec [skips its final file check](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/photorec.c#L655)
+and still applies header rules, minimum sizes and
+[streaming checks](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/psearchn.c#L204).
+Rescue approximates this behavior for 14 families.
+
+| Family | How the estimate ends |
+| --- | --- |
+| BMP, 7z, FDS, NES | Block containing the declared end |
+| SQLite | Block covering the page count if the change counters agree, otherwise the next header |
+| RIFF | Size field or AVI continuation check. RIFX runs to the next header |
+| PNG, JNG, MNG | Block containing the end chunk type. Invalid chunk names discard the candidate |
+| JPEG, GIF, Ogg | Marker, sub-block or page checks with format-specific lookahead |
+| PDF | Length in a linearization dictionary, otherwise the next header |
+| ZIP, FBX, CHE | Next header |
+
+An accepted header ends a pending estimate even when its streaming check
+later fails. Estimates cannot exceed the selected range, free run, per-file
+limit or 16 MiB. Rescue never pads the
+copy. File count and total output quotas still apply. Ordinary ZIP member
+headers can split a package. JPEG metadata, AVI streams, nested headers
+and package suffixes can differ from PhotoRec. Other families retain
+their ordinary readers. An active fragment or indirect-block search keeps
+its normal validation for eligible signatures.
+
+Rust callers may set `Options::paranoid_no` directly. Set `alignment` to
+match the desired block grid. Without alignment, direct library calls
+search byte by byte and estimate in 512-byte units. This setting is
+independent of `photorec_compat` and `keep_corrupted_file`. It does not
+affect identification or `fidentify`. A resumed recovery must use the
+original setting.
 
 ## Geometry and starting sector
 
@@ -207,11 +248,14 @@ selection and a 512-byte override. Five PNG cases exercise single and
 double-indirect patterns and direct pass selection. A sixth uses `mke2fs`
 to allocate a PNG large enough to require both tables. Eleven more scripts
 exercise low-memory and expert settings, geometry, original MBR slot
-boundaries and absolute search sectors.
+boundaries and absolute search sectors. Three `paranoid_no` scripts compare
+26 candidate starts across 14 families on 512-, 1024- and 4096-byte grids.
+They include a damaged PNG checksum, invalid headers, streaming errors
+and missing ends. One more script restores `paranoid` before searching.
 
 The tests compare recovered bytes from PhotoRec, the Rust library and the
 default Rust CLI’s `/d … /cmd` form and verify that inputs remain unchanged.
-Of 25 scripts, 24 match byte for byte. In the filename collision case,
+Of 29 scripts, 28 match byte for byte. In the filename collision case,
 PhotoRec leaves six BMP files and both Rust interfaces preserve all eight.
 The ext comparisons use volumes at offset zero and avoid inode multiples
 at group boundaries. They exclude free-space maps and damaged payloads.

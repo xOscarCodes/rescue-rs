@@ -375,10 +375,15 @@ impl Scanner {
     }
 }
 
+enum EstimateReader {
+    Native,
+    Compatibility,
+    PhotoRecBlocks,
+}
 struct Recheck {
     signature: Signature,
     original: u64,
-    compatibility_reader: bool,
+    reader: EstimateReader,
 }
 struct Candidate {
     text: bool,
@@ -507,15 +512,22 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             // checks on the shorter view, under the original read budget.
             if tail.extent.size >= tail.minimum
                 && let Some(check) = &tail.recheck
-                && tail.extent.size < check.original
+                && (tail.extent.size < check.original
+                    || matches!(check.reader, EstimateReader::PhotoRecBlocks))
             {
                 let view = View::new(self.image, tail.offset, tail.extent.size, self.cancel)?
                     .with_probe_budget(&self.probe_bytes_left);
                 let sig = &check.signature;
-                let result = if check.compatibility_reader {
-                    compat::probe(sig, &view)
-                } else {
-                    catalog::probe(sig, &view)
+                let result = match check.reader {
+                    EstimateReader::Native => catalog::probe(sig, &view),
+                    EstimateReader::Compatibility => compat::probe(sig, &view),
+                    // Only now is the next accepted header known. Streaming
+                    // checks must not reject a file based on later blocks.
+                    EstimateReader::PhotoRecBlocks => compat::paranoid_no::probe(
+                        sig,
+                        &view,
+                        Some(self.opts.alignment.unwrap_or(512)),
+                    ),
                 };
                 tail.extent.size = match result {
                     Ok(Some(mut e)) if e.size <= view.len() => {
@@ -573,7 +585,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         let pending = self.pending.as_ref().and_then(|p| {
             p.recheck
                 .as_ref()
-                .filter(|c| c.compatibility_reader)
+                .filter(|c| !matches!(c.reader, EstimateReader::Native))
                 .map(|c| (p.offset, c.signature.key.as_str()))
         });
         if !self.opts.embedded
@@ -629,15 +641,25 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 continue;
             }
             let integrity = if sig.structured {
-                let (mut extent, truncated) = match catalog::probe(sig, &view) {
+                // Keep validated fragment searches independent of PhotoRec's
+                // contiguous block estimates, including indirect block mode.
+                let may_join = (self.opts.fragments || self.opts.mode_ext2)
+                    && !variants::handles(sig)
+                    && fragments::eligible(&sig.key, false);
+                let blocks =
+                    self.opts.paranoid_no && !may_join && compat::paranoid_no::handles(sig);
+                let result = if blocks {
+                    compat::paranoid_no::probe(sig, &view, None)
+                } else {
+                    catalog::probe(sig, &view)
+                };
+                let (mut extent, truncated) = match result {
                     Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => (None, true),
                     Err(e) => return Err(e),
                     Ok(v) => (v.filter(|e| (minimum..=limit).contains(&e.size)), false),
                 };
                 let mut runs = Vec::new();
-                let fragment_search = (self.opts.fragments || self.opts.mode_ext2)
-                    && !variants::handles(sig)
-                    && fragments::eligible(&sig.key, extent.is_some());
+                let fragment_search = may_join && fragments::eligible(&sig.key, extent.is_some());
                 if fragment_search {
                     let physical = View::new(
                         source,
@@ -671,7 +693,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                     }
                 }
                 let compatibility_reader =
-                    self.opts.photorec_compat && extent.is_none() && !fragment_search;
+                    self.opts.photorec_compat && extent.is_none() && !fragment_search && !blocks;
                 if compatibility_reader {
                     extent = match compat::probe(sig, &view) {
                         Ok(e) => e.filter(|e| (minimum..=limit).contains(&e.size)),
@@ -684,7 +706,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         catalog::upstream_suffix(sig, &mut extent.extension);
                     }
                     if extent.integrity == Integrity::Estimated {
-                        if !(self.opts.extended || self.opts.photorec_compat) {
+                        if !(self.opts.extended || self.opts.photorec_compat || blocks) {
                             continue;
                         }
                         // Some registered signatures contain a shorter signature
@@ -713,7 +735,13 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                             recheck: Some(Recheck {
                                 signature: sig.clone(),
                                 original,
-                                compatibility_reader,
+                                reader: if blocks {
+                                    EstimateReader::PhotoRecBlocks
+                                } else if compatibility_reader {
+                                    EstimateReader::Compatibility
+                                } else {
+                                    EstimateReader::Native
+                                },
                             }),
                             extent,
                             runs: Vec::new(),
@@ -736,7 +764,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         runs,
                     }));
                 }
-                if !truncated || !self.opts.partial {
+                if blocks || !truncated || !self.opts.partial {
                     continue;
                 }
                 Integrity::Partial

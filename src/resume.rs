@@ -59,6 +59,9 @@ impl Header {
         if opts.mode_ext2 {
             serde_json::to_writer(&mut strategy, &("mode_ext2", opts.fragment_block_size))?;
         }
+        if opts.paranoid_no {
+            serde_json::to_writer(&mut strategy, &"paranoid_no")?;
+        }
         for sig in signatures {
             serde_json::to_writer(
                 &mut strategy,

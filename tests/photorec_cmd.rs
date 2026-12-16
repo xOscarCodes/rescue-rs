@@ -63,8 +63,14 @@ fn compare_recovery(
     let out = base.join("rust");
     let mut files = vec![];
     let mut fragments = vec![];
+    let mut suffixes = vec![];
     run(&src, Some(&out), &opts, &cancel, |e| {
         if let Event::Found(f) = e {
+            if opts.paranoid_no {
+                assert_eq!(f.integrity, rescue::Integrity::Estimated);
+                assert!(f.filename.as_ref().unwrap().contains(".estimated."));
+                suffixes.push((f.extension, f.size));
+            }
             fragments.extend(f.fragments);
             files.push(fs::read(out.join(f.filename.unwrap())).unwrap());
         }
@@ -84,13 +90,26 @@ fn compare_recovery(
             .status()
             .unwrap();
         assert!(status.success());
+        let mut pinned_suffixes = vec![];
         let mut other: Vec<_> = fs::read_dir(base.join("recovered.1"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|p| !p.ends_with("report.xml"))
-            .map(|p| fs::read(p).unwrap())
+            .map(|p| {
+                let data = fs::read(&p).unwrap();
+                if opts.paranoid_no {
+                    pinned_suffixes.push((
+                        p.extension().unwrap().to_str().unwrap().to_owned(),
+                        data.len() as u64,
+                    ));
+                }
+                data
+            })
             .collect();
         other.sort();
+        suffixes.sort();
+        pinned_suffixes.sort();
+        assert_eq!(suffixes, pinned_suffixes, "{script}");
         assert_eq!(other, pinned_expected, "{script}");
         #[cfg(feature = "cli")]
         {
@@ -380,7 +399,7 @@ fn cli_supports_classic_syntax_and_never_writes_for_an_invalid_script() {
         "partition_none,search,write",
         "partition_none,geometry,H,256,search",
         "partition_none,blocksize,512,search,272",
-        "partition_none,options,lowmem,paranoid_no,search",
+        "partition_none,options,lowmem,paranoid_none,search",
     ] {
         assert!(
             !run(&["/d", "bad", "/cmd", "source.img", bad])
@@ -717,4 +736,153 @@ fn indirect_scan_infers_grid_but_never_crosses_a_selected_group_boundary() {
         let stats = run(&src, None, &opts, &cancel, |_| {}).unwrap();
         assert_eq!((stats.files, stats.fragmented), (files, files), "{scope}");
     }
+}
+
+// Each entry occupies an 8 KiB slot. The expected count includes the byte
+// triggering DC_STOP. Zero means DC_ERROR or an invalid header. A whole slot
+// means the next recognized header terminated this candidate.
+fn compare_paranoid_no(reference: bool) {
+    const SLOT: usize = 8192;
+    let png = &fixture()[4096..4165];
+    let mut cases: Vec<(Vec<u8>, usize)> = vec![(ext_cmd::bmp().into(), 198), (png.into(), 65)];
+    let mut bad = png.to_vec();
+    bad[68] ^= 1;
+    cases.push((bad, 65));
+    let mut bad = png.to_vec();
+    bad[16..20].fill(0);
+    cases.push((bad, 0));
+    let mut long = png[..33].to_vec();
+    long.extend(70000u32.to_be_bytes());
+    long.extend(b"IDAT");
+    cases.push((long, SLOT));
+    let mut bad = png.to_vec();
+    bad[39] = b'!';
+    cases.push((bad, 0));
+    for (magic, end) in [(b"\x8bJNG", b"IEND"), (b"\x8aMNG", b"MEND")] {
+        let mut alt = png.to_vec();
+        alt[..4].copy_from_slice(magic);
+        alt[61..65].copy_from_slice(end);
+        cases.push((alt, 65));
+    }
+    let mut gif = b"GIF89a\0\0\0\0\0\0\0!\xf9\x04\x01\0\0\0\0;".to_vec();
+    cases.push((gif.clone(), gif.len() + 1));
+    *gif.last_mut().unwrap() = 127;
+    cases.push((gif, 0));
+    let jpg = b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0\xff\xc0\0\x0b\x08\0\x01\0\x01\x01\x01\x11\0\xff\xda\0\x08\x01\x01\0\0?\0?\xff\xd9";
+    cases.push((jpg.to_vec(), jpg.len()));
+    cases.push((b"\xff\xd8\xff\xd9".to_vec(), 0));
+    cases.push((jpg[..jpg.len() - 2].to_vec(), SLOT));
+    cases.push((b"%PDF-1.7\n%%EOF\n".to_vec(), SLOT));
+    cases.push((
+        b"%PDF-1.7\n1 0 obj <</Linearized 1 /L 1500 >>\n%%EOF\n".to_vec(),
+        1500,
+    ));
+    let mut archive = b"7z\xbc\xaf\x27\x1c".to_vec();
+    archive.resize(12, 0);
+    archive.extend(300u64.to_le_bytes().repeat(2));
+    cases.push((archive, 632));
+    let mut sql = b"SQLite format 3\0\x02".to_vec();
+    sql.resize(28, 0);
+    sql.extend(3u32.to_be_bytes());
+    cases.push((sql, 1536));
+    cases.push((b"RIFF\xfd\x01\0\0WAVE".to_vec(), 517));
+    let mut ogg = b"OggS\0\x02".to_vec();
+    ogg.resize(26, 0);
+    ogg.extend([1, 202]);
+    cases.push((ogg, 230 + 283));
+    let mut zip = b"PK\x03\x04\x14".to_vec();
+    zip.resize(26, 0);
+    zip.extend(b"\x01\0\0\0x");
+    cases.push((zip, SLOT));
+    cases.push((b"PK00PK\x03\x04".to_vec(), SLOT));
+    cases.push((b"FDS\x1a\x01".to_vec(), SLOT));
+    cases.push((b"NES\x1a".to_vec(), 16));
+    cases.push((b"Kaydara FBX Binary  ".to_vec(), SLOT));
+    cases.push((b"Compucon EOS Design File".to_vec(), SLOT));
+    cases.push((png.into(), 65));
+    let mut image = vec![0; SLOT * (cases.len() + 1) + 65536];
+    for (slot, (bytes, _)) in image[SLOT..].chunks_mut(SLOT).zip(&cases) {
+        slot[..bytes.len()].copy_from_slice(bytes);
+    }
+    for block in [512, 1024, 4096] {
+        let mut expected = image[SLOT..]
+            .chunks(SLOT)
+            .zip(&cases)
+            .filter(|(_, (_, n))| *n != 0)
+            .map(|(slot, (_, n))| &slot[..n.next_multiple_of(block)])
+            .collect::<Vec<_>>();
+        expected.sort();
+        let script = format!(
+            "partition_none,fileopt,everything,disable,bmp,enable,png,enable,jpg,enable,gif,enable,zip,enable,pdf,enable,7z,enable,riff,enable,sqlite,enable,ogg,enable,fds,enable,nes,enable,fbx,enable,che,enable,options,paranoid_bf,paranoid_no,blocksize,{block},wholespace,search"
+        );
+        compare_files(&image, &script, expected, reference);
+    }
+    let simple = fixture();
+    let script = "partition_none,fileopt,everything,disable,png,enable,bmp,enable,options,paranoid_no,paranoid,blocksize,512,search";
+    compare_files(
+        &simple,
+        script,
+        vec![&simple[8192..8390], &simple[4096..4165]],
+        reference,
+    );
+}
+
+#[test]
+fn paranoid_no_retains_block_data_and_rejects_stream_errors() {
+    compare_paranoid_no(false);
+}
+
+#[test]
+#[ignore = "requires a trusted pinned PhotoRec build in REFERENCE_BIN"]
+fn compare_photorec_paranoid_no() {
+    compare_paranoid_no(true);
+}
+
+#[test]
+fn paranoid_no_preserves_caps_identification_and_replay_settings() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("source");
+    let prior = dir.path().join("prior");
+    let saved = dir.path().join("saved");
+    let mut bytes = fixture();
+    bytes[4164] ^= 1;
+    fs::write(&src, &bytes[4096..])?;
+    let cancel = Cancel::default();
+    let mut opts = photorec_cmd::parse("partition_none,fileopt,everything,disable,png,enable,bmp,enable,options,paranoid_no,search")?
+        .resolve(&src,1024,&cancel)?;
+    assert_eq!(opts.alignment, Some(1024));
+    opts.chunk_size = 537;
+    opts.threads = 3;
+    assert_eq!(rescue::identify(&src, &opts, &cancel)?, None);
+    opts.paranoid_no = false;
+    assert_eq!(run(&src, None, &opts, &cancel, |_| {})?.files, 1);
+    opts.paranoid_no = true;
+    opts.max_file_size = 80;
+    assert_eq!(run(&src, None, &opts, &cancel, |_| {})?.bytes, 160);
+    opts.max_file_size = 4096;
+    opts.max_output_bytes = 2047;
+    let err = run(&src, Some(&prior), &opts, &cancel, |_| {}).unwrap_err();
+    assert!(err.to_string().contains("max_output_bytes"));
+    assert_eq!(rescue::verify(&prior)?.checked, 1);
+    opts.max_output_bytes = 2048;
+    opts.max_files = 1;
+    let err = run(&src, None, &opts, &cancel, |_| {}).unwrap_err();
+    assert!(err.to_string().contains("max_files"));
+    opts.max_files = 2;
+    let resume = |opts: &rescue::Options| {
+        rescue::resume_targeted(&src, &prior, &saved, opts, &[], &[], &cancel, |_| {})
+    };
+    opts.paranoid_no = false;
+    assert!(
+        resume(&opts)
+            .unwrap_err()
+            .to_string()
+            .contains("settings differ")
+    );
+    assert!(!saved.exists());
+    opts.paranoid_no = true;
+    assert_eq!(resume(&opts)?.bytes, 2048);
+    assert!(rescue::verify(&saved)?.ok());
+    assert_eq!(fs::read(src)?, &bytes[4096..]);
+    Ok(())
 }
