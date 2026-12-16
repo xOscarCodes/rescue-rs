@@ -198,7 +198,10 @@
     <select id="sector" class="lock"><option>512</option><option>1024</option><option>2048</option><option>4096</option></select>
     bytes
   </label>
-  <p id="layout"></p>
+  <p id="layout" role="status"></p>
+  <p class="hint">A deep search checks the entire image for surviving volume headers. Some results can overlap.</p>
+  <button id="deep" class="outline lock">Deep search</button>
+  <button id="stopDeep" class="outline" hidden>Cancel search</button>
   <div class="notice" role="alert"></div>
   <button class="primary lock dismiss">Done</button>
 </dialog>

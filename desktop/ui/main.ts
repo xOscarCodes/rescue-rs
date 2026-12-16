@@ -117,28 +117,32 @@ document.querySelectorAll("dialog").forEach(el => {
 });
 
 const sector = get<HTMLSelectElement>("#sector");
-function inspect() {
+function inspect(deep = false) {
   return action(async () => {
     clearRange();
-    text("#layout", "Reading the partition table…");
-    const layout = await invoke<Layout>("inspect", { sector: Number(sector.value) })
-      .finally(() => text("#layout", ""));
+    button("stopDeep").hidden = !deep;
+    button("deep").hidden = deep;
+    text("#layout", deep ? "Searching for surviving volume headers…" : "Reading the partition table…");
+    const layout = await invoke<Layout>("inspect", { sector: Number(sector.value), deep })
+      .finally(() => { text("#layout", ""); button("stopDeep").hidden = true; button("deep").hidden = false; });
     const list = layout.partitions;
     range.replaceChildren(new Option("Whole image · " + size(layout.size), ""));
     list.forEach((p, i) => {
-      const description = [i + 1, size(p.size), p.filesystem || p.kind, display(p.name), "Offset " + p.offset].filter(Boolean).join(" · ");
+      const description = [i + 1, size(p.size), p.filesystem || p.kind, p.kind === "header" ? "Header only" : "", display(p.name), "Offset " + p.offset].filter(Boolean).join(" · ");
       range.add(new Option(description, String(i)));
     });
     range.hidden = false;
     text("#layout", [
-      size(layout.size) + " · " + layout.scheme + " · " + list.length + " partition(s)",
+      size(layout.size) + " · " + layout.scheme + " · " + list.length + " result(s)",
       list.length ? "Select a scan range below the source image." : "You can still scan the whole image.",
       ...layout.warnings
     ].join("\n"));
   });
 }
 button("inspect").onclick = () => { dialog("partitions").showModal(); void inspect(); };
-sector.onchange = inspect;
+sector.onchange = () => void inspect();
+button("deep").onclick = () => void inspect(true);
+button("stopDeep").onclick = () => invoke("cancel").catch(error);
 
 let latest = "";
 function results(recent: Finding[], output: string | null) {

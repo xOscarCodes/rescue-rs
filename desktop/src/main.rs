@@ -112,14 +112,14 @@ impl Workspace {
             .map_err(|e| e.to_string())?
     }
 
-    fn inspect(&self, sector: u32, cancel: Cancel) -> Reply<disk::Layout> {
+    fn inspect(&self, sector: u32, deep: bool, cancel: Cancel) -> Reply<disk::Layout> {
         let image = {
             let mut s = self.lock();
             s.layout = None;
             s.browser = None;
             s.image.clone().ok_or("Choose an image first.")?
         };
-        let layout = disk::inspect(&image, sector, false, &cancel).map_err(|e| e.to_string())?;
+        let layout = disk::inspect(&image, sector, deep, &cancel).map_err(|e| e.to_string())?;
         self.lock().layout = Some(layout.clone());
         Ok(layout)
     }
@@ -246,9 +246,9 @@ fn clear_model(state: State<'_, Workspace>) -> Reply<()> {
 }
 
 #[tauri::command]
-async fn inspect(state: State<'_, Workspace>, sector: u32) -> Reply<disk::Layout> {
+async fn inspect(state: State<'_, Workspace>, sector: u32, deep: bool) -> Reply<disk::Layout> {
     state
-        .worker(move |ws, cancel| ws.inspect(sector, cancel))
+        .worker(move |ws, cancel| ws.inspect(sector, deep, cancel))
         .await
 }
 
@@ -395,11 +395,11 @@ mod tests {
         let image = dir.path().join("first.img");
         std::fs::write(&image, [0u8; 4096]).unwrap();
         ws.lock().select_image(image);
-        ws.inspect(512, Cancel::default()).unwrap();
+        ws.inspect(512, false, Cancel::default()).unwrap();
         assert!(ws.lock().layout.is_some());
-        assert!(ws.inspect(3, Cancel::default()).is_err());
+        assert!(ws.inspect(3, false, Cancel::default()).is_err());
         assert!(ws.lock().layout.is_none());
-        ws.inspect(512, Cancel::default()).unwrap();
+        ws.inspect(512, false, Cancel::default()).unwrap();
         let mut s = ws.lock();
         s.report.stats.files = 4;
         s.report.output = Some(dir.path().join("previous"));
