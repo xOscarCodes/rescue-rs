@@ -3,6 +3,7 @@
 use super::{
     Checksums, File, Journal, JournalReport, MAGIC, Volume, bad, be32, io, unsupported, write_at,
 };
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const DESCRIPTOR: u32 = 1;
@@ -13,8 +14,12 @@ const SAME_UUID: u32 = 2;
 const LAST_TAG: u32 = 8;
 
 struct Payload {
-    physical: u64,
+    logical: u32,
     escape: bool,
+    // An external log is not part of the private staged image. Match the
+    // exact bytes seen in the scan before copying any payload, even on JBD
+    // without checksums or with only a transaction-wide CRC.
+    digest: Option<Box<[u8; 32]>>,
 }
 
 struct Transaction {
@@ -25,7 +30,7 @@ struct Transaction {
 }
 
 struct Log<'a, 'b> {
-    journal: &'a Journal,
+    journal: &'a Journal<'b>,
     volume: &'a Volume<'b>,
     sequence: u32,
     cursor: u32,
@@ -34,7 +39,7 @@ struct Log<'a, 'b> {
 }
 
 impl Log<'_, '_> {
-    fn next(&mut self) -> io::Result<(u64, Vec<u8>)> {
+    fn next(&mut self) -> io::Result<(u32, Vec<u8>)> {
         if self.left == 0 {
             return Err(bad("JBD transaction exceeds journal ring"));
         }
@@ -43,12 +48,12 @@ impl Log<'_, '_> {
             .budget
             .checked_sub(1)
             .ok_or_else(|| unsupported("JBD log exceeds record limit"))?;
-        let physical = self.journal.physical(self.cursor);
+        let logical = self.cursor;
         self.cursor += 1;
         if self.cursor == be32(&self.journal.header, 16) {
             self.cursor = be32(&self.journal.header, 20);
         }
-        Ok((physical, self.volume.read_block(physical)?))
+        Ok((logical, self.journal.read(self.volume, logical)?))
     }
 
     fn descriptor(&mut self, block: &[u8], tx: &mut Transaction) -> io::Result<()> {
@@ -62,6 +67,7 @@ impl Log<'_, '_> {
             Checksums::V3(_) => 16,
             _ => 8 + 4 * usize::from(journal.wide) + 2 * usize::from(sums.modern()),
         };
+        let mut first = true;
         loop {
             let (tag, rest) = tags
                 .split_at_checked(tag_size)
@@ -78,7 +84,8 @@ impl Log<'_, '_> {
                 let (uuid, rest) = tags
                     .split_at_checked(16)
                     .ok_or_else(|| bad("truncated JBD tag UUID"))?;
-                // debugfs can emit zero UUIDs in an internal, single-user log.
+                // debugfs emits zero tag UUIDs in single-user logs. External
+                // logs also require a verified owner in the JBD2 header.
                 if uuid != [0; 16]
                     && uuid != &journal.header[48..64]
                     && uuid != &journal.fs[104..120]
@@ -86,13 +93,16 @@ impl Log<'_, '_> {
                     return Err(bad("foreign JBD tag UUID"));
                 }
                 tags = rest;
+            } else if first && journal.external() {
+                return Err(bad("missing initial external JBD tag UUID"));
             }
+            first = false;
             let mut target = u64::from(be32(tag, 0));
             if journal.wide {
                 target |= u64::from(be32(tag, 8)) << 32;
             }
             journal.check_target(target, self.volume)?;
-            let (physical, bytes) = self.next()?;
+            let (logical, bytes) = self.next()?;
             let escape = flags & ESCAPE != 0;
             sums.accumulate(&mut tx.crc, &bytes);
             // Defer payload damage until the commit. A torn final transaction
@@ -103,7 +113,17 @@ impl Log<'_, '_> {
                 } else {
                     be32(&bytes, 0) == MAGIC
                 };
-            tx.writes.push((target, Payload { physical, escape }));
+            let digest = journal
+                .external()
+                .then(|| Box::new(Sha256::digest(&bytes).into()));
+            tx.writes.push((
+                target,
+                Payload {
+                    logical,
+                    escape,
+                    digest,
+                },
+            ));
             if flags & LAST_TAG != 0 {
                 return Ok(());
             }
@@ -205,7 +225,7 @@ impl Log<'_, '_> {
     }
 }
 
-impl Journal {
+impl Journal<'_> {
     pub(super) fn replay(
         &self,
         file: &File,
@@ -221,6 +241,7 @@ impl Journal {
             incomplete_tail: false,
             block_size: volume.bs,
             first_sequence: sequence,
+            external_journal: self.external(),
         };
         if cursor != 0 {
             let mut log = Log {
@@ -234,7 +255,12 @@ impl Journal {
             let writes = log.scan(&mut report)?;
             report.blocks = writes.len() as u64;
             for (target, payload) in writes {
-                let mut bytes = volume.read_block(payload.physical)?;
+                let mut bytes = self.read(volume, payload.logical)?;
+                if let Some(expected) = payload.digest
+                    && Sha256::digest(&bytes)[..] != expected[..]
+                {
+                    return Err(bad("external journal payload changed during replay"));
+                }
                 if payload.escape {
                     bytes[..4].copy_from_slice(&MAGIC.to_be_bytes());
                 }

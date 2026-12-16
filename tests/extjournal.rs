@@ -6,6 +6,9 @@ use rescue::{
 };
 use std::{fs, io, process::Command};
 
+#[path = "extjournal/external.rs"]
+mod external;
+
 const BASE: usize = 4096;
 const BS: usize = 1024;
 const MAGIC: u32 = 0xc03b3998;
@@ -403,11 +406,21 @@ fn existing_destination_cancel_and_reserved_inode_are_safe() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires mkfs.ext3, mkfs.ext4, debugfs and e2fsck"]
+#[ignore = "requires mke2fs, debugfs and e2fsck"]
 fn native_journals_match_e2fsck() -> io::Result<()> {
+    compare_native_journals(false)?;
+    compare_native_journals(true)
+}
+
+fn compare_native_journals(external: bool) -> io::Result<()> {
     for (kind, bs, options, open) in [
         ("ext3", 1024, "", "journal_open"),
-        ("ext3", 1024, "", "journal_open -c"),
+        (
+            "ext3",
+            if external { 2048 } else { 1024 },
+            "",
+            "journal_open -c",
+        ),
         ("ext4", 1024, "^64bit", "journal_open -c -v 2"),
         ("ext4", 4096, "64bit", "journal_open -c -v 2"),
         ("ext4", 1024, "^64bit", "journal_open -c -v 3"),
@@ -415,10 +428,18 @@ fn native_journals_match_e2fsck() -> io::Result<()> {
     ] {
         let dir = tempfile::tempdir()?;
         let p = dir.path();
-        let mut mk = Command::new(format!("mkfs.{kind}"));
-        mk.current_dir(p).args(["-q", "-F", "-b", &bs.to_string()]);
-        if !options.is_empty() {
-            mk.args(["-O", options]);
+        let mut mk = Command::new("mke2fs");
+        mk.current_dir(p)
+            .args(["-t", kind, "-q", "-F", "-b", &bs.to_string()]);
+        // mkfs.ext3 can force an internal journal even with ^has_journal.
+        // Use mke2fs -t explicitly to honor the feature selection.
+        let features = match (external, options) {
+            (true, "") => "^has_journal".to_string(),
+            (true, other) => format!("^has_journal,{other}"),
+            (false, other) => other.to_string(),
+        };
+        if !features.is_empty() {
+            mk.args(["-O", &features]);
         }
         assert!(mk.args(["disk.img", "32M"]).status()?.success());
         fs::write(p.join("blocks"), [vec![0x37; bs], vec![0x38; bs]].concat())?;
@@ -426,10 +447,22 @@ fn native_journals_match_e2fsck() -> io::Result<()> {
         // kernel and e2fsck omit them. Use a data-only second record there.
         let v1 = open == "journal_open -c";
         let revoke = if v1 { "" } else { " -r 7001" };
+        let open = if external {
+            external::prepare(p, bs, open)?
+        } else {
+            open.to_string()
+        };
+        // Reopen to recalculate the next free slot. Otherwise debugfs
+        // 1.47.2 can overwrite the commit after a revoke record.
+        let tail = if external {
+            "journal_close\njournal_open -f journal.img\njournal_write -c -b 7003 -r 7000 blocks\n"
+        } else {
+            ""
+        };
         fs::write(
             p.join("commands"),
             format!(
-                "{open}\njournal_write -b 7000,7001 blocks\njournal_write -b 7002{revoke} blocks\njournal_close\n"
+                "{open}\njournal_write -b 7000,7001 blocks\njournal_write -b 7002{revoke} blocks\n{tail}journal_close\n"
             ),
         )?;
         assert!(
@@ -443,22 +476,45 @@ fn native_journals_match_e2fsck() -> io::Result<()> {
         let dest = p.join("copy.img");
         let reference = p.join("reference.img");
         fs::copy(&src, &reference)?;
-        let report = replay_journal(&src, &dest, 0, &Cancel::default())?;
+        let mut check = Command::new("e2fsck");
+        check.args(["-y", "-E", "journal_only"]);
+        let report = if external {
+            let journal = p.join("journal.img");
+            let journal_copy = p.join("reference.journal");
+            fs::copy(&journal, &journal_copy)?;
+            let report =
+                rescue::ext::replay_external_journal(&src, &journal, &dest, 0, &Cancel::default())?;
+            assert!(fs::read(&src)? == fs::read(&reference)?);
+            assert!(fs::read(&journal)? == fs::read(&journal_copy)?);
+            check.arg("-j").arg(journal_copy);
+            report
+        } else {
+            replay_journal(&src, &dest, 0, &Cancel::default())?
+        };
+        assert_eq!(report.external_journal, external);
+        assert_eq!(report.incomplete_tail, external);
         assert_eq!(report.transactions, 2);
+        assert_eq!(report.revokes, u64::from(!v1));
         assert_eq!(report.blocks, if v1 { 3 } else { 2 });
-        assert!(
-            Command::new("e2fsck")
-                .args(["-y", "-E", "journal_only"])
-                .arg(&reference)
-                .status()?
-                .success()
-        );
+        assert!(check.arg(&reference).status()?.success());
         let ours = fs::read(&dest)?;
         let theirs = fs::read(&reference)?;
         assert_eq!(&ours[7000 * bs..7001 * bs], &[0x37; 4096][..bs]);
         assert_eq!(&ours[7002 * bs..7003 * bs], &[0x37; 4096][..bs]);
         assert_eq!(ours[7001 * bs], if v1 { 0x38 } else { 0 });
         assert_eq!(ours[1024 + 96] & 4, 0);
+        assert_eq!(&ours[1024 + 96..1024 + 120], &theirs[1024 + 96..1024 + 120]);
+        let sb = &ours[1024..2048];
+        let read_only = u32::from_le_bytes(sb[100..104].try_into().unwrap());
+        if read_only & 0x400 != 0 {
+            assert_eq!(crc(!0, &sb[..1020]).to_le_bytes(), sb[1020..]);
+        }
+        if external {
+            assert_eq!(
+                &ours[1024 + 208..1024 + 232],
+                &fs::read(&src)?[1024 + 208..1024 + 232]
+            );
+        }
         // e2fsck can also update the superblock's write time, lifetime
         // write counter and checksum. Compare all other blocks verbatim.
         assert!(ours[..1024] == theirs[..1024] && ours[2048..] == theirs[2048..]);
@@ -474,7 +530,9 @@ fn automatic_dispatch_to_ext_replay() -> io::Result<()> {
     let b = fixture(true);
     fs::write(&image, &b)?;
     let report = rescue::filesystem::replay_journal(&image, &dst, BASE as u64, &Cancel::default())?;
-    assert_eq!(serde_json::to_value(report)?["filesystem"], "ext");
+    let json = serde_json::to_value(report)?;
+    assert_eq!(json["filesystem"], "ext");
+    assert!(json.get("external_journal").is_none());
     assert_eq!(fs::read(&image)?, b);
     assert_eq!(fs::read(dst)?, result(b, true));
     Ok(())

@@ -310,7 +310,7 @@ impl<'a> Volume<'a> {
     }
 
     // Global limit on metadata I/O and allocation-map work, including hard links.
-    fn charge(&self, bytes: u64) -> io::Result<()> {
+    pub(super) fn charge(&self, bytes: u64) -> io::Result<()> {
         self.check_cancel()?;
         let left = self
             .budget

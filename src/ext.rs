@@ -18,7 +18,7 @@ mod tests;
 mod volume;
 
 pub(crate) use journal::replay_in;
-pub use journal::{JournalReport, replay_journal};
+pub use journal::{JournalReport, replay_external_journal, replay_journal};
 use map::Data;
 pub use search::{Superblock, TargetRange, superblocks};
 pub(crate) use search::{backup_superblock, checksum_valid, superblock_at, target_ranges_in};

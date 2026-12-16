@@ -121,6 +121,19 @@ pub fn replay_journal(
     }
 }
 
+/// Apply a matching, single-user external ext3/ext4 journal to a new raw
+/// disk copy. The external journal remains unchanged. Inspect the copy
+/// read-only, without attaching the original journal or mounting the volume.
+pub fn replay_external_journal(
+    image: &Path,
+    journal: &Path,
+    dest: &Path,
+    base: u64,
+    cancel: &Cancel,
+) -> io::Result<JournalReport> {
+    ext::replay_external_journal(image, journal, dest, base, cancel).map(JournalReport::Ext)
+}
+
 /// Stream records to the visitor. Use the ID, never the display path, to recover.
 pub fn list(image: &Path, base: u64, cancel: &Cancel, visit: impl FnMut(Entry)) -> io::Result<()> {
     let snapshot = Snapshot::open(image)?;
@@ -319,8 +332,20 @@ pub(crate) fn publish(
     snapshot: &Snapshot,
     cancel: &Cancel,
 ) -> io::Result<()> {
+    publish_checked(tmp, destination, &[snapshot], cancel)
+}
+
+/// Check all inputs after sync, immediately before publishing a staged copy.
+pub(crate) fn publish_checked(
+    tmp: tempfile::NamedTempFile,
+    destination: &Path,
+    inputs: &[&Snapshot],
+    cancel: &Cancel,
+) -> io::Result<()> {
     tmp.as_file().sync_all()?;
-    snapshot.check()?;
+    for snapshot in inputs {
+        snapshot.check()?;
+    }
     if cancel.cancelled() {
         return Err(io::Error::other("cancelled"));
     }
@@ -353,11 +378,18 @@ mod tests {
         stop.cancel();
         assert!(publish(tmp, &other, &snapshot, &stop).is_err());
 
+        let journal = dir.path().join("journal");
+        fs::write(&journal, b"old")?;
+        let second = Snapshot::raw(&journal)?;
+        let tmp = stage(&other)?;
+        fs::write(&journal, b"changed")?;
+        assert!(publish_checked(tmp, &other, &[&snapshot, &second], &cancel).is_err());
+
         let tmp = stage(&other)?;
         fs::write(&image, b"changed")?;
         assert!(publish(tmp, &other, &snapshot, &cancel).is_err());
         assert!(!other.exists());
-        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 3);
         Ok(())
     }
 }
