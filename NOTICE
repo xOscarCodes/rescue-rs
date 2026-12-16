@@ -1,0 +1,13 @@
+Rescue is an independent Rust port of selected TestDisk and PhotoRec functionality.
+Licensed under the GNU General Public License version 2 or any later version.
+See LICENSE. No affiliation with or endorsement by CGSecurity is implied.
+
+TestDisk and PhotoRec, Copyright (C) Christophe GRENIER and contributors.
+Source https://github.com/cgsecurity/testdisk
+Revision 1656893508ab347212b9694e3fef40e6c26c3be4
+The signature metadata in src/signatures.json was derived from the upstream
+src/file_*.c registration functions. The source field attributes each record
+to its module. The upstream notices and contributor list are in docs/upstream/.
+The Rust code uses the same on-disk standards and selected recovery techniques.
+Run python3 tools/signatures.py /path/to/testdisk to regenerate the discovery
+data with GCC from the trusted revision. No C software is invoked at runtime.

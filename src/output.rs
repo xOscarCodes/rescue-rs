@@ -1,23 +1,221 @@
+//! A run owns a fresh output directory. The caller controls and trusts its parent.
 use crate::*;
-use std::path::Path;
-pub struct Verification;
-pub fn verify(_dir: &Path) -> io::Result<Verification> {
-    todo!()
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+};
+
+fn name(offset: u64, ext: &str, integrity: Integrity) -> io::Result<String> {
+    if !(1..=16).contains(&ext.len()) || !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(invalid("invalid file extension"));
+    }
+    let suffix = match integrity {
+        Integrity::Partial => ".partial",
+        Integrity::Estimated => ".estimated",
+        _ => "",
+    };
+    Ok(format!("f{offset:016x}{suffix}.{ext}"))
 }
-pub(crate) struct Output;
+fn copy_hash(mut reader: impl Read, mut writer: impl Write) -> io::Result<(String, u64)> {
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 128 * 1024];
+    let mut size = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n])?;
+        hash.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((format!("{:x}", hash.finalize()), size))
+}
+pub(crate) struct Output {
+    dest: Option<(PathBuf, File)>,
+    model: Option<ai::Model>,
+}
 impl Output {
-    pub fn new(_dst: Option<&Path>, _opts: &Options) -> io::Result<Self> {
-        Ok(Self)
+    pub fn new(dst: Option<&Path>, opts: &Options) -> io::Result<Self> {
+        let model = opts.ai_model.as_deref().map(ai::Model::open).transpose()?;
+        let dest = if let Some(path) = dst {
+            let mut dir = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                dir.mode(0o700);
+            }
+            dir.create(path).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "cannot create new output directory {} ({e})",
+                        path.display()
+                    ),
+                )
+            })?;
+            Some((
+                path.to_owned(),
+                File::create_new(path.join("manifest.jsonl"))?,
+            ))
+        } else {
+            None
+        };
+        Ok(Self { dest, model })
     }
-    pub fn publish(
-        &mut self,
-        _v: &View<'_>,
-        _offset: u64,
-        _extent: &Extent,
-    ) -> io::Result<Finding> {
-        todo!()
+    pub fn publish(&mut self, v: &View<'_>, offset: u64, extent: &Extent) -> io::Result<Finding> {
+        if extent.size == 0 || extent.size > v.len() {
+            return Err(invalid("invalid extent"));
+        }
+        let mut finding = Finding {
+            offset,
+            size: extent.size,
+            extension: extent.extension.clone(),
+            integrity: extent.integrity,
+            sha256: None,
+            filename: None,
+            prediction: self
+                .model
+                .as_ref()
+                .map(|m| m.predict(v.clone().take(extent.size)))
+                .transpose()?,
+        };
+        if let Some((dir, manifest)) = &mut self.dest {
+            let filename = name(offset, &extent.extension, extent.integrity)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(&*dir)?;
+            let (hash, size) = copy_hash(v.clone().take(extent.size), &mut tmp)?;
+            if size != extent.size {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            tmp.as_file().sync_all()?;
+            if v.cancelled() {
+                return Err(io::Error::other("cancelled"));
+            }
+            tmp.persist_noclobber(dir.join(&filename))
+                .map_err(|e| e.error)?;
+            finding.sha256 = Some(hash);
+            finding.filename = Some(filename);
+            let mut line = serde_json::to_vec(&finding)?;
+            line.push(b'\n');
+            manifest.write_all(&line)?;
+        }
+        Ok(finding)
     }
-    pub fn finish(&mut self, _stats: &Stats) -> io::Result<()> {
+    pub fn finish(&mut self, stats: &Stats) -> io::Result<()> {
+        if let Some((dir, manifest)) = &self.dest {
+            manifest.sync_all()?;
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            serde_json::to_writer_pretty(&mut tmp, stats)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(dir.join("summary.json"))
+                .map_err(|e| e.error)?;
+            #[cfg(unix)]
+            File::open(dir)?.sync_all()?;
+        }
         Ok(())
     }
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Verification {
+    pub checked: u64,
+    pub failed: u64,
+    pub extra: u64,
+    pub completed: bool,
+    pub examples: Vec<String>,
+}
+impl Verification {
+    pub fn ok(&self) -> bool {
+        self.failed == 0 && self.extra == 0 && self.completed
+    }
+}
+fn regular(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(invalid("expected a regular file"));
+    }
+    File::open(path)
+}
+/// Stream a manifest in source order, checking all recovered bytes against SHA-256.
+/// Treat a directory with no successful summary (including cancellation) as incomplete.
+/// The manifest is local evidence of the run, not a cryptographic signature.
+pub fn verify(dir: &Path) -> io::Result<Verification> {
+    let mut result = Verification {
+        checked: 0,
+        failed: 0,
+        extra: 0,
+        completed: false,
+        examples: vec![],
+    };
+    let mut lines = BufReader::new(regular(&dir.join("manifest.jsonl"))?);
+    let mut line = Vec::new();
+    let mut last = None;
+    let mut bytes = 0u64;
+    let mut seen = 0u64;
+    loop {
+        line.clear();
+        let len = lines.by_ref().take(16385).read_until(b'\n', &mut line)?;
+        if len == 0 {
+            break;
+        }
+        if len > 16384 || line.last() != Some(&b'\n') {
+            return Err(invalid("oversized or unfinished manifest entry"));
+        }
+        let f: Finding = serde_json::from_slice(&line)?;
+        let expected = name(f.offset, &f.extension, f.integrity)?;
+        if f.filename.as_deref() != Some(&expected)
+            || last.is_some_and(|o| f.offset <= o)
+            || f.size == 0
+        {
+            return Err(invalid("inconsistent manifest entry"));
+        }
+        last = Some(f.offset);
+        result.checked += 1;
+        bytes = bytes
+            .checked_add(f.size)
+            .ok_or_else(|| invalid("invalid manifest sizes"))?;
+        let path = dir.join(&expected);
+        let correct = match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                seen += 1;
+                if meta.is_file() && meta.len() == f.size {
+                    let (hash, size) = copy_hash(regular(&path)?, io::sink())?;
+                    size == f.size && f.sha256.as_deref() == Some(&hash)
+                } else {
+                    false
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        if !correct {
+            result.failed += 1;
+            if result.examples.len() < 10 {
+                result.examples.push(expected)
+            }
+        }
+    }
+    let mut actual = 0u64;
+    for entry in fs::read_dir(dir)? {
+        let filename = entry?.file_name();
+        if filename != "manifest.jsonl" && filename != "summary.json" {
+            actual += 1
+        }
+    }
+    result.extra = actual.saturating_sub(seen);
+    match regular(&dir.join("summary.json")) {
+        Ok(file) => {
+            if file.metadata()?.len() > 16384 {
+                return Err(invalid("oversized summary"));
+            }
+            let s: Stats = serde_json::from_reader(file.take(16384))?;
+            result.completed = !s.cancelled
+                && s.scanned == s.total
+                && s.files == result.checked
+                && s.bytes == bytes;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    Ok(result)
 }

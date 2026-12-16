@@ -13,6 +13,9 @@ pub struct View<'a> {
     cancel: &'a Cancel,
 }
 impl<'a> View<'a> {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.cancelled()
+    }
     pub fn new(file: &'a File, start: u64, len: u64, cancel: &'a Cancel) -> io::Result<Self> {
         if start.checked_add(len).is_none() {
             return Err(invalid("image range overflow"));
