@@ -366,3 +366,52 @@ fn forced_architecture_geometry_and_scoped_photorec_scripts() {
     client.call("inspect", json!({"image":"table.dd","heads":0}), true);
     assert_eq!(fs::read_dir(tmp.path().join("out")).unwrap().count(), 0);
 }
+
+#[test]
+fn testdisk_script_scope_is_enforced_before_the_first_write() {
+    let tmp = dirs();
+    let mut table = vec![0; 2 << 20];
+    table[510..512].copy_from_slice(&[85, 170]);
+    table[450] = 0x83;
+    table[454..458].copy_from_slice(&32u32.to_le_bytes());
+    table[458..462].copy_from_slice(&500u32.to_le_bytes());
+    let image = tmp.path().join("src/master.dd");
+    fs::write(&image, &table).unwrap();
+    let mut ro = Client::start(tmp.path(), false);
+    let read = json!({"image":"master.dd","script":"partition_i386,geometry,H,16,S,63,analyse"});
+    let result = ro.call("testdisk", read.clone(), false);
+    assert_eq!(result["records"][0]["chs"]["start_lba"], 32);
+    let backup = json!({"image":"master.dd","script":"partition_i386,analyse,backup"});
+    ro.call("testdisk", backup.clone(), true);
+    assert!(
+        !ro.request("tools/list", json!({}))["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "rescue_testdisk_copy")
+    );
+    let mut rw = Client::start(tmp.path(), true);
+    for script in [
+        "partition_i386,analyse",
+        "analyse,backup,write",
+        "advanced,1,list,filecopy,write",
+        "partition_none,delete",
+    ] {
+        rw.call(
+            "testdisk_copy",
+            json!({"image":"master.dd","script":script,"output":"layout.log"}),
+            true,
+        );
+    }
+    assert!(!tmp.path().join("out/layout.log").exists());
+    let mut args = backup;
+    args["output"] = "layout.log".into();
+    let saved = rw.call("testdisk_copy", args.clone(), false);
+    assert_eq!(
+        saved["summary"]["backup_sha256"].as_str().unwrap().len(),
+        64
+    );
+    assert!(tmp.path().join("out/layout.log").is_file());
+    rw.call("testdisk_copy", args, true);
+    assert_eq!(fs::read(image).unwrap(), table);
+}

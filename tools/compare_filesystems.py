@@ -133,6 +133,30 @@ def rescue(exe, folder):
     if (not report["completed"] or report["failed"] or report["extra"]
             or report["checked"] != len(copies)):
         raise ValueError(f"Rescue verification failed: {report}")
+    # Route the same script through the standalone binary. C treats
+    # filecopy as recursive even when the listing selected only the root.
+    scripted = {}
+    request = LIST.removesuffix(",filecopy")
+    for line in run(folder, exe, "--json", "/cmd", "volume.img", request).splitlines():
+        row = json.loads(line)
+        if "path" in row:
+            put(scripted, row["path"], (row["directory"], row["deleted"], row["size"]))
+    if listing != scripted:
+        raise ValueError("scripted volume listing differs from fs-list")
+    for command, name in [(LIST, "script-copy"), (UNDELETE, "script-deleted")]:
+        run(folder, exe, "/d", name, "/cmd", "volume.img", command)
+        result = json.loads(run(folder, exe, "--json", "verify", name))
+        actual = {}
+        location = folder / name
+        for line in (location / "manifest.jsonl").read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            path = (location / row["output"]).resolve()
+            if not path.is_relative_to(location / "files"):
+                raise ValueError("unexpected command output location")
+            put(actual, row["entry"]["path"], digest(path))
+        expected = {p: h for p, h in copies.items() if command == LIST or listing[p][1]}
+        if actual != expected or result["failed"] or result["checked"] != len(expected):
+            raise ValueError("scripted filesystem export disagrees with verified tree")
     return listing, copies
 
 

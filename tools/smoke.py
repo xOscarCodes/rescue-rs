@@ -99,6 +99,19 @@ with tempfile.TemporaryDirectory() as directory:
     assert run("verify", "demo-files")[0]["completed"]
     print("All 13 release sample files recovered and verified.")
 
+    scheme = "partition_none,analyse"
+    layout = run("/cmd", "demo.dd", scheme)[0]
+    assert layout == run("testdisk", "demo.dd", scheme)[0]
+    assert layout["partitions"][0]["size"] == len(packed)
+    pick = "partition_none,fileopt,everything,disable,png,enable,search"
+    selected = run("/d", "selected", "/cmd", "demo.dd", pick)
+    assert selected[-1]["data"]["files"] == 1
+    png_hit = next(hit for hit in hits if hit["extension"] == "png")
+    assert selected[0]["data"]["sha256"] == png_hit["sha256"]
+    assert run("verify", "selected")[0]["completed"]
+    assert (root / "demo.dd").read_bytes() == packed
+    print("TestDisk analysis and PhotoRec scripted selection passed.")
+
     # The release executable contains the MCP server. Listing files is a
     # synchronous tool, so EOF can never race a foreground recovery here.
     frames = [
@@ -114,8 +127,8 @@ with tempfile.TemporaryDirectory() as directory:
     init, catalog, files = [json.loads(v)["result"] for v in reply.stdout.splitlines()]
     assert init["protocolVersion"] == "2025-11-25"
     tools = {item["name"] for item in catalog["tools"]}
-    assert {"rescue_scan", "rescue_identify", "rescue_inspect"} <= tools
-    assert not {"rescue_recover", "rescue_clear_mbr", "rescue_train"} & tools
+    assert {"rescue_scan", "rescue_identify", "rescue_inspect", "rescue_testdisk"} <= tools
+    assert not {"rescue_recover", "rescue_clear_mbr", "rescue_train", "rescue_testdisk_copy"} & tools
     assert "demo.dd" in {f["name"] for f in files["structuredContent"]["entries"]}
     print("Standalone MCP discovery and read-only permissions passed.")
 

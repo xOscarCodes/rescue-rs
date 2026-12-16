@@ -22,6 +22,7 @@ mod md;
 pub use architecture::{
     Architecture, Chs, ChsRange, Geometry, default_partition, select_partition,
 };
+pub(crate) use backup::save_backup_in;
 pub use backup::{BackupSummary, backup_index, load_backup, save_backup, save_headers};
 
 const MAX_PARTS: usize = 4096;
@@ -653,22 +654,29 @@ pub fn inspect_as(
     architecture: Architecture,
     cancel: &Cancel,
 ) -> io::Result<Layout> {
+    inspect_in(&Snapshot::open(image)?, sector, deep, architecture, cancel)
+}
+
+pub(crate) fn inspect_in(
+    snapshot: &Snapshot,
+    sector: u32,
+    deep: bool,
+    architecture: Architecture,
+    cancel: &Cancel,
+) -> io::Result<Layout> {
     let ss = sector_size(sector)?;
-    let snapshot = crate::source::Snapshot::open(image)?;
     let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
-    if cancel.cancelled() {
-        return Err(io::Error::other("cancelled"));
-    }
+    cancel.check()?;
     let mut l = tables_as(&view, sector, ss, architecture, TableUse::Inspect)?;
     let table_md = identify(&view, &mut l)?;
     if architecture == Architecture::None
         && let Some(p) = l.partitions.first_mut()
         && p.filesystem.is_none()
     {
-        architecture::whole_backup(&snapshot, cancel, &view, ss, p)?;
+        architecture::whole_backup(snapshot, cancel, &view, ss, p)?;
     }
     if deep {
-        deep_scan(&snapshot, cancel, &mut l, &table_md)?
+        deep_scan(snapshot, cancel, &mut l, &table_md)?
     }
     snapshot.check()?;
     Ok(l)

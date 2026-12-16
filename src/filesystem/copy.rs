@@ -319,7 +319,7 @@ pub fn copy_with_backup(
     copy_in(snapshot, reader, base, destination, options, cancel, visit)
 }
 
-fn copy_in(
+pub(crate) fn copy_in(
     snapshot: Snapshot,
     reader: Filesystem,
     base: u64,

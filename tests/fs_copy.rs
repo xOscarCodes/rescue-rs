@@ -570,3 +570,63 @@ fn hard_linked_files_cannot_supply_hashes_or_manifests() -> io::Result<()> {
     assert!(verify_copy(&dest, &token).is_err());
     Ok(())
 }
+
+#[test]
+fn testdisk_advanced_stays_inside_the_original_slot_and_preserves_the_source() -> io::Result<()> {
+    use rescue::testdisk_cmd::{Event, Report, parse};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let source = root.join("testdisk.img");
+    let mut bytes = fixture();
+    bytes[510..512].copy_from_slice(&[85, 170]);
+    let p = 446 + 16;
+    bytes[p + 4] = 1;
+    bytes[p + 8..p + 12].copy_from_slice(&(BASE as u32 / 512).to_le_bytes());
+    bytes[p + 12..p + 16].copy_from_slice(&128u32.to_le_bytes());
+    fs::write(&source, &bytes)?;
+    let cancel = Cancel::default();
+    let list = parse("partition_i386,advanced,2,list")?;
+    let mut names = vec![];
+    let reported = list.execute(&source, None, 50, 1024, &cancel, |ev| {
+        if let Event::Listed(e) = ev {
+            names.push(e.path);
+        }
+        Ok(())
+    })?;
+    assert!(matches!(reported, Report::Listed { entries: 2 }));
+    assert_eq!(names, ["/DOCS", "/DOCS2"]);
+    let copies = root.join("saved");
+    let export = parse("partition_i386,advanced,2,list,recursive,fullpathname,filecopy")?;
+    assert!(!list.needs_output() && export.needs_output());
+    assert!(
+        list.execute(&source, Some(&copies), 50, 1024, &cancel, |_| Ok(()))
+            .is_err()
+    );
+    assert!(
+        export
+            .execute(&source, None, 50, 1024, &cancel, |_| Ok(()))
+            .is_err()
+    );
+    assert!(!copies.exists());
+    let report = export.execute(&source, Some(&copies), 50, 1024, &cancel, |_| Ok(()))?;
+    assert!(matches!(report,Report::Copied(s) if s.files==4 && s.skipped==1));
+    assert_eq!(fs::read(copies.join("files/DOCS/NOTE.TXT"))?, b"note");
+    let deleted = root.join("deleted");
+    let recover = parse("partition_i386,advanced,2,undelete,allundelete")?;
+    let result = recover.execute(&source, Some(&deleted), 50, 1024, &cancel, |_| Ok(()))?;
+    assert!(matches!(result,Report::Copied(s) if s.files==1 && s.skipped==1));
+    assert_eq!(read_records(&deleted)[0]["entry"]["deleted"], true);
+    assert_eq!(fs::read(&source)?, bytes);
+    // The boot sector still claims 128 sectors. Constraining it to a
+    // one-sector slot must not expose neighboring partition contents.
+    bytes[p + 12..p + 16].copy_from_slice(&1u32.to_le_bytes());
+    fs::write(&source, &bytes)?;
+    let refused = root.join("refused");
+    assert!(
+        export
+            .execute(&source, Some(&refused), 50, 1024, &cancel, |_| Ok(()))
+            .is_err()
+    );
+    assert!(!refused.exists());
+    Ok(())
+}

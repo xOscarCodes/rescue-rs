@@ -12,9 +12,14 @@ fuzz_target!(|data: &[u8]| {
     image.write_all(data).unwrap();
     let size = data.len() as u64;
     let cancel = Cancel::default();
+    if let Ok(script) = std::str::from_utf8(data) {
+        let _ = rescue::photorec_cmd::parse(script);
+        let _ = rescue::testdisk_cmd::parse(script);
+    }
     let opts = Options {
         threads: 1,
         chunk_size: 1024,
+        alignment: (size % 11 == 3).then_some(512),
         partial: true,
         extended: true,
         fragments: true,
@@ -26,6 +31,9 @@ fuzz_target!(|data: &[u8]| {
         if let Event::Found(f) = event {
             assert!(last.is_none_or(|prev| prev < f.offset));
             assert!(f.size > 0 && f.size <= size);
+            if let Some(alignment) = opts.alignment {
+                assert_eq!(f.offset % u64::from(alignment), 0);
+            }
             if f.fragments.is_empty() {
                 assert!(f.offset.checked_add(f.size).unwrap() <= size);
             } else {

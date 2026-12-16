@@ -150,6 +150,21 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
+    /// Run a supported read-only TestDisk /cmd analysis, list or undelete query.
+    Testdisk(TestdiskArgs),
+    /// Run a TestDisk backup, filecopy or allundelete command into a fresh destination.
+    TestdiskCopy {
+        #[command(flatten)]
+        args: TestdiskArgs,
+        #[command(flatten)]
+        dst: Destination,
+        /// Maximum exported files.
+        #[arg(long, default_value_t = 100_000)]
+        max_files: u64,
+        /// Maximum total exported logical bytes.
+        #[arg(long,default_value_t=u64::MAX)]
+        max_output_bytes: u64,
+    },
     /// Read partition tables and filesystem hints.
     Inspect {
         image: PathBuf,
@@ -424,6 +439,13 @@ enum Command {
 enum Scheme {
     Gpt,
     Mbr,
+}
+
+#[derive(Args)]
+struct TestdiskArgs {
+    image: PathBuf,
+    /// Comma-separated TestDisk operation. No paths or drive writes in scripts.
+    script: String,
 }
 
 #[derive(Args)]
@@ -798,6 +820,111 @@ fn show_layout(out: &mut impl Write, json: bool, l: disk::Layout) -> io::Result<
     Ok(())
 }
 
+fn run_testdisk(
+    out: &mut impl Write,
+    json: bool,
+    quiet: bool,
+    args: TestdiskArgs,
+    copy: Option<(&Path, u64, u64)>,
+    cancel: &Cancel,
+) -> io::Result<()> {
+    use rescue::testdisk_cmd::{self, Event, Operation, Report};
+    let parsed = testdisk_cmd::parse(&args.script)?;
+    let fullpath = !matches!(
+        parsed.operation,
+        Operation::List {
+            fullpathname: false,
+            ..
+        }
+    );
+    let (dest, files, bytes) = copy.map_or((None, 0, 0), |(p, n, b)| (Some(p), n, b));
+    let mut written = 0u64;
+    let mut count = 0u64;
+    let mut last = None;
+    let result = parsed.execute(&args.image, dest, files, bytes, cancel, |row| match row {
+        Event::Listed(entry) => {
+            if json {
+                line(out, &entry)
+            } else {
+                let name = if fullpath {
+                    &entry.path
+                } else {
+                    entry.path.rsplit('/').next().unwrap_or(&entry.path)
+                };
+                writeln!(
+                    out,
+                    "{}\t{}\t{}\t{:?}",
+                    entry.id,
+                    entry.size,
+                    if entry.deleted {
+                        "deleted"
+                    } else if entry.directory {
+                        "directory"
+                    } else {
+                        "file"
+                    },
+                    name
+                )
+            }
+        }
+        Event::Copied(record) => {
+            written = written.saturating_add(record.entry.size);
+            count += 1;
+            if json {
+                if !quiet && last.is_none_or(|t: std::time::Instant| t.elapsed().as_millis() >= 200)
+                {
+                    line(
+                        out,
+                        &json!({"event":"progress","data":{"bytes":written,"files":count}}),
+                    )?;
+                    last = Some(std::time::Instant::now());
+                }
+                line(out, &json!({"event":"found","data":record}))
+            } else {
+                writeln!(
+                    out,
+                    "{}\t{}\t{}",
+                    record.entry.size, record.sha256, record.output
+                )
+            }
+        }
+    })?;
+    match result {
+        Report::Layout {
+            layout,
+            backup_sha256: Some(hash),
+        } if json => {
+            let mut data = serde_json::to_value(layout)?;
+            data["backup_sha256"] = hash.into();
+            line(out, &data)
+        }
+        Report::Layout {
+            layout,
+            backup_sha256,
+        } => {
+            show_layout(out, json, layout)?;
+            if let Some(hash) = backup_sha256 {
+                writeln!(out, "Partition log SHA-256 {hash}")?;
+            }
+            Ok(())
+        }
+        Report::Listed { entries } => {
+            if json {
+                line(out, &json!({"event":"summary","data":{"entries":entries}}))
+            } else {
+                writeln!(out, "{entries} entries")
+            }
+        }
+        Report::Copied(summary) => {
+            if json {
+                line(out, &json!({"event":"summary","data":summary}))
+            } else {
+                report(out, false, &summary)
+            }
+        }
+    }
+}
+
 fn mbr_selection(
     volumes: &[u64],
     logical: &[u64],
@@ -1076,6 +1203,20 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 writeln!(out, "Trained {classes} classes")?;
             }
         }
+        Testdisk(args) => run_testdisk(out, json, quiet, args, None, cancel)?,
+        TestdiskCopy {
+            args,
+            dst,
+            max_files,
+            max_output_bytes,
+        } => run_testdisk(
+            out,
+            json,
+            quiet,
+            args,
+            Some((&dst.output, max_files, max_output_bytes)),
+            cancel,
+        )?,
         Inspect {
             image,
             sector_size,
@@ -1796,12 +1937,38 @@ fn command_line(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     let Some(tail) = argv.get(first..) else {
         return argv;
     };
-    if let [d, dest, cmd, image, script] = tail
+    if let [cmd, image, script] = tail
+        && cmd == "/cmd"
+    {
+        let args = [
+            "testdisk".into(),
+            "--".into(),
+            image.clone(),
+            script.clone(),
+        ];
+        argv.truncate(first);
+        argv.extend(args);
+    } else if let [d, dest, cmd, image, script] = tail
         && d == "/d"
         && cmd == "/cmd"
     {
         let mut output = std::ffi::OsString::from("--output=");
         output.push(dest);
+        if script.to_str().is_some_and(|s| {
+            s.split(',')
+                .any(|token| matches!(token, "advanced" | "analyse" | "analyze"))
+        }) {
+            let args = [
+                "testdisk-copy".into(),
+                output,
+                "--".into(),
+                image.clone(),
+                script.clone(),
+            ];
+            argv.truncate(first);
+            argv.extend(args);
+            return argv;
+        }
         let mut option = std::ffi::OsString::from("--photorec-cmd=");
         option.push(script);
         let args = ["recover".into(), output, option, "--".into(), image.clone()];

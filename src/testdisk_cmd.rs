@@ -1,5 +1,7 @@
 //! Parse one TestDisk /cmd operation without accessing an image or destination.
+mod execute;
 use crate::invalid;
+pub use execute::{Event, Report};
 use serde::Serialize;
 use std::io;
 

@@ -35,6 +35,14 @@ async def test(executable, source, out, write):
 
         assert (await call("files"))["entries"][0]["name"] == "original.dd"
         assert (await call("formats", extended=True))["total_records"] == 347
+        assert available["rescue_testdisk"].annotations.readOnlyHint
+        assert ("rescue_testdisk_copy" in available) == write
+        listing = await call("testdisk", image="original.dd", script="partition_none,analyse")
+        assert listing["records"][0]["size"] == 16 << 20
+        await call("testdisk", expected=False, image="original.dd", script="analyse,backup")
+        select = "partition_none,fileopt,everything,disable,png,enable,search"
+        scan = await call("scan", image="original.dd", photorec_cmd=select)
+        assert scan["total_records"] == 1 and scan["records"][0]["extension"] == "png"
         await call("scan", expected=False, image="../original.dd")
         await call("scan", expected=False, image="original.dd", output="ignored")
         if not write:

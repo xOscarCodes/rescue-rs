@@ -176,7 +176,8 @@ impl Job {
             _ if matches!(
                 self.op.as_str(),
                 "rescue_inspect" | "rescue_load_backup" | "rescue_write_layout"
-            ) =>
+            ) || (matches!(self.op.as_str(), "rescue_testdisk" | "rescue_testdisk_copy")
+                && entry.get("partitions").is_some()) =>
             {
                 let report = entry
                     .as_object_mut()

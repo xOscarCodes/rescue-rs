@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
 mod copy;
+pub(crate) use copy::copy_in;
 pub use copy::{CopyOptions, CopyRecord, CopySummary, copy, copy_with_backup, verify_copy};
 
 /// Explicit volume bounds for a surviving FAT32, exFAT or NTFS boot backup.
@@ -68,7 +69,7 @@ pub fn detect(image: &Path, base: u64, cancel: &Cancel) -> io::Result<Filesystem
     detect_in(&Snapshot::open(image)?, base, cancel)
 }
 
-fn detect_in(s: &Snapshot, base: u64, cancel: &Cancel) -> io::Result<Filesystem> {
+pub(crate) fn detect_in(s: &Snapshot, base: u64, cancel: &Cancel) -> io::Result<Filesystem> {
     let len = s
         .size
         .checked_sub(base)
@@ -140,7 +141,7 @@ pub fn list_with_backup(
     list_in(&snapshot, reader, base, cancel, visit)
 }
 
-fn list_in(
+pub(crate) fn list_in(
     snapshot: &Snapshot,
     filesystem: Filesystem,
     base: u64,

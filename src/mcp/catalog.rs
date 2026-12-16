@@ -76,7 +76,7 @@ fn classify(arg: &clap::Arg) -> Kind {
         "map" => Kind::Map,
         "scheme" => Kind::Scheme,
         "architecture" => Kind::Architecture,
-        "photorec_cmd" => Kind::Script,
+        "photorec_cmd" | "script" => Kind::Script,
         "formats" | "mbr_type" => Kind::Names,
         "volumes" | "logical" | "ext_group" | "ext_inode" => Kind::Numbers,
         "path" | "sha256" | "format" => Kind::Text,

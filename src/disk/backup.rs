@@ -312,9 +312,14 @@ fn apple_id(p: &Partition) -> u8 {
     }
 }
 
-fn records(view: &View<'_>, sector: u32, ss: u64) -> io::Result<(String, Vec<Record>)> {
+fn records(
+    view: &View<'_>,
+    sector: u32,
+    ss: u64,
+    arch: super::Architecture,
+) -> io::Result<(String, Vec<Record>)> {
     let mut rows = vec![];
-    let layout = tables(view, sector, ss, Some(&mut rows))?;
+    let layout = super::tables_as(view, sector, ss, arch, super::TableUse::Backup(&mut rows))?;
     if layout.partitions.is_empty() {
         return Err(invalid("no data partitions to save"));
     }
@@ -379,10 +384,25 @@ pub fn save_backup(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<String> {
+    save_backup_in(
+        &Snapshot::open(image)?,
+        destination,
+        sector,
+        super::Architecture::Auto,
+        cancel,
+    )
+}
+
+pub(crate) fn save_backup_in(
+    snapshot: &Snapshot,
+    destination: &Path,
+    sector: u32,
+    arch: super::Architecture,
+    cancel: &Cancel,
+) -> io::Result<String> {
     let ss = sector_size(sector)?;
-    let snapshot = Snapshot::open(image)?;
     let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
-    let (description, rows) = records(&view, sector, ss)?;
+    let (description, rows) = records(&view, sector, ss, arch)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -409,7 +429,7 @@ pub fn save_backup(
     }
     let mut out = filesystem::stage(destination)?;
     out.write_all(&log)?;
-    filesystem::publish(out, destination, &snapshot, cancel)?;
+    filesystem::publish(out, destination, snapshot, cancel)?;
     Ok(format!("{:x}", Sha256::digest(&log)))
 }
 
@@ -428,7 +448,7 @@ pub fn save_headers(
     let ss = sector_size(sector)?;
     let snapshot = Snapshot::open(image)?;
     let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
-    let (description, rows) = records(&view, sector, ss)?;
+    let (description, rows) = records(&view, sector, ss, super::Architecture::Auto)?;
     let mut out = filesystem::stage(destination)?;
     let mut hash = Sha256::new();
     let mut data = vec![0; HEADER_BYTES];

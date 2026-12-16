@@ -375,18 +375,27 @@ impl Snapshot {
     /// Restrict a pinned snapshot to one volume and supply its validated
     /// boot record in memory. Physical handles are retained for check().
     pub(crate) fn with_volume_boot(
-        mut self,
+        self,
         base: u64,
         length: u64,
         boot: Vec<u8>,
     ) -> io::Result<Self> {
+        if boot.is_empty() {
+            return Err(invalid("invalid volume boot overlay"));
+        }
+        self.bounded_volume(base, length, boot)
+    }
+    /// Keep the pinned handles and absolute record IDs, but never permit
+    /// a filesystem to read bytes from outside its selected partition.
+    pub(crate) fn within(self, base: u64, length: u64) -> io::Result<Self> {
+        self.bounded_volume(base, length, Vec::new())
+    }
+    fn bounded_volume(mut self, base: u64, length: u64, boot: Vec<u8>) -> io::Result<Self> {
         let end = base
             .checked_add(length)
             .filter(|&n| n <= self.size)
             .ok_or_else(|| invalid("boot overlay outside image"))?;
-        if boot.is_empty()
-            || boot.len() as u64 > length
-            || matches!(self.file, Storage::Volume { .. })
+        if length == 0 || boot.len() as u64 > length || matches!(self.file, Storage::Volume { .. })
         {
             return Err(invalid("invalid volume boot overlay"));
         }
