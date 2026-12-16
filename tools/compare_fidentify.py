@@ -1,4 +1,4 @@
-"""Compare selected and unrestricted fidentify --check on all registered headers."""
+"""Compare selected and unrestricted fidentify labels on all registered headers."""
 import argparse
 from collections import Counter, defaultdict
 from contextlib import chdir
@@ -13,7 +13,7 @@ from compare import REPO, classify, identify, run, save, sha
 
 def labels(exe, directory, *flags):
     hits = {}
-    for line in run(exe, "--json", "fidentify", "/check", *flags, directory).splitlines():
+    for line in run(exe, "--json", "fidentify", *flags, directory).splitlines():
         row = json.loads(line)
         name = row["path"]
         if name in hits or row["input"] != 0:
@@ -29,7 +29,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new CSV file")
     parser.add_argument("--rescue", type=Path, default=REPO / "target/release/rescue")
+    parser.add_argument("--unchecked", action="store_true", help="compare plain fidentify without --check")
     args = parser.parse_args()
+    flags = [] if args.unchecked else ["--check"]
+    rust_flags = [] if args.unchecked else ["/check"]
     output = args.output.resolve()
     if output.exists():
         parser.error("output file already exists")
@@ -57,17 +60,17 @@ def main():
             digests[str(i)] = sha(data)
             groups[rule["hint"]].append(str(i))
 
-        c = identify(probes, "--check")
-        rust = labels(exe, probes)
+        c = identify(probes, *flags)
+        rust = labels(exe, probes, *rust_flags)
         selected = {}
-        checked = {}
+        selected_rust = {}
         for seq, (hint, names) in enumerate(groups.items()):
             directory = Path(f"family-{seq}")
             directory.mkdir()
             for name in names:
                 (probes / name).rename(directory / name)
-            selected.update(identify(directory, "+" + hint, "--check"))
-            checked.update(labels(exe, directory, "+" + hint))
+            selected.update(identify(directory, "+" + hint, *flags))
+            selected_rust.update(labels(exe, directory, *rust_flags, "+" + hint))
             if any(sha((directory / name).read_bytes()) != digests[name] for name in names):
                 raise ValueError("changed input")
         rows = []
@@ -75,8 +78,8 @@ def main():
             name = str(i)
             rows.append(dict(index=i, hint=rule["hint"], key=rule["key"],
                              upstream=c[name], rescue=rust[name], result=classify(c[name], rust[name]),
-                             selected_upstream=selected[name], selected_rescue=checked[name],
-                             selected_result=classify(selected[name], checked[name])))
+                             selected_upstream=selected[name], selected_rescue=selected_rust[name],
+                             selected_result=classify(selected[name], selected_rust[name])))
         save(output, rows)
         for col in ["result", "selected_result"]:
             print(col, dict(Counter(row[col] for row in rows)))

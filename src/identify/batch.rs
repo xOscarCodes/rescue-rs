@@ -1,5 +1,6 @@
 //! Identify files and directories using case-sensitive PhotoRec selectors.
 //! An identification-only header is never a carve or evidence of a file end.
+mod raw;
 use super::*;
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -93,13 +94,15 @@ impl IdentifyRequest {
         let mut matcher = (all || !opts.formats.is_empty())
             .then(|| Matcher::new(&opts))
             .transpose()?;
-        if let Some(m) = &mut matcher
-            && !all
-        {
-            // Recovery shares a db selector. fidentify distinguishes the DB
-            // header at byte zero from Berkeley DB signatures at byte 12.
+        if let Some(m) = &mut matcher {
+            // Restrict fidentify to upstream registrations. Keep Rust-only
+            // AAC, TGA and supplemental bytecode signatures for identify/scan.
             m.signatures.retain(|s| {
-                s.key != "db"
+                if matches!(s.key.as_str(), "aac" | "tga") || crate::boundaries::supplemental(s) {
+                    return false;
+                }
+                // DB is at byte zero and Berkeley DB is at byte 12.
+                all || s.key != "db"
                     || self
                         .hints
                         .iter()
@@ -176,6 +179,33 @@ impl IdentifyRequest {
             .map(|m| m.classify_as(view, file_size, true))
             .transpose()?
             .flatten();
+        // The Rust FITS and Netpbm readers also accept complete images
+        // outside the C callbacks' narrower header requirements.
+        if let Some(hit) = &matched
+            && !raw::registered(view, &hit.family)?
+        {
+            return Ok(None);
+        }
+        // Plain fidentify can label incomplete files. Its byte-zero callbacks
+        // can also give a more specific suffix than a successful boundary
+        // reader. Never transfer integrity to a different header-only label.
+        if !self.check
+            && !self.time
+            && let Some((family, extension)) = raw::identify(view, &self.hints, matched.is_none())?
+        {
+            let integrity = matched
+                .filter(|hit| hit.family == family && hit.extension == extension)
+                .map(|hit| hit.integrity);
+            return Ok(Some(FileLabel {
+                family: family.into(),
+                extension,
+                file_size,
+                size: None,
+                integrity,
+                time: None,
+                time_source: None,
+            }));
+        }
         let mut label = if let Some(hit) = matched {
             let measured = matches!(hit.integrity, Integrity::Structural | Integrity::Checksum);
             FileLabel {

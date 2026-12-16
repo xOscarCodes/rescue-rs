@@ -1,0 +1,385 @@
+//! Synthetic incomplete files. No valid file trailer is needed to ask the
+//! two plain fidentify implementations for a label with a single selector.
+use rescue::{Cancel, FileLabel, IdentifyRequest};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+type Case = (&'static str, Vec<u8>, &'static str);
+
+fn local(name: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut b = vec![0; 30];
+    b[..6].copy_from_slice(b"PK\x03\x04\x14\0");
+    b[18..22].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    b[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+    b.extend_from_slice(name);
+    b.extend_from_slice(data);
+    b
+}
+
+fn cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    // Exercise the unconditional callbacks on nonzero payloads and
+    // compare a one-byte mutation of each registration.
+    let rules: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../src/signatures.json")).unwrap();
+    for (key, ext) in [
+        ("dxf", "dxf"),
+        ("gp2", "gp2"),
+        ("hr9", "hr9"),
+        ("lso", "lso"),
+        ("mfa", "mfa"),
+        ("mfg", "mfg"),
+        ("mobi", "mobi"),
+        ("mus", "mus"),
+        ("orf_IIRO", "orf"),
+        ("prt", "prt"),
+        ("pzf", "pzf"),
+        ("rar15fmt", "rar"),
+        ("rar50fmt", "rar"),
+        ("snag", "snag"),
+        ("spf", "spf"),
+        ("vfb", "vfb"),
+        ("vmg", "vmg"),
+        ("xm", "xm"),
+        ("xsv", "xsv"),
+        ("xz", "xz"),
+        ("winzip", "zip"),
+        ("ers", "ers"),
+        ("smil", "smil"),
+        ("vbm", "vbm"),
+        ("svg", "svg"),
+    ] {
+        let hint = if matches!(key, "ers" | "smil" | "vbm" | "svg") {
+            "tx?"
+        } else {
+            ext
+        };
+        let mut registered = false;
+        for rule in rules
+            .iter()
+            .filter(|r| r["hint"] == hint && r["callback"] == key)
+        {
+            registered = true;
+            let offset = rule["offset"].as_u64().unwrap() as usize;
+            let hex = rule["hex"].as_str().unwrap();
+            let mut b = vec![0xa5; 271];
+            for i in (0..hex.len()).step_by(2) {
+                b[offset + i / 2] = u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+            }
+            cases.push((hint, b.clone(), ext));
+            b[offset] ^= 1;
+            cases.push((hint, b, "unknown"));
+        }
+        assert!(registered, "missing registration {key}");
+    }
+    for (id, ext) in [
+        (1u16, "E01"),
+        (99, "E99"),
+        (100, "F00"),
+        (2199, "Z99"),
+        (2200, "E01_02200"),
+        (65535, "E01_65535"),
+    ] {
+        let mut b = b"EVF\t\r\n\xff\0\x01".to_vec();
+        b.extend_from_slice(&id.to_le_bytes());
+        cases.push(("e01", b, ext));
+    }
+    for (size, label) in [
+        ((1u64 << 41) - 2, "caf"),
+        ((1 << 41) - 1, "unknown"),
+        (u64::MAX, "unknown"),
+    ] {
+        let mut b = b"caff\0\x01\0\0desc".to_vec();
+        b.extend_from_slice(&size.to_be_bytes());
+        cases.push(("caf", b, label));
+    }
+    let mut fcs = format!("FCS3.0    {:8}{:8}{:8}{:8}{:8}{:8}", 58, 128, 0, 0, 0, 0).into_bytes();
+    fcs.extend_from_slice(b"|$ENDDATA|9223372036854775807|");
+    cases.push(("fcs", fcs.clone(), "unknown"));
+    fcs.extend_from_slice(b"$ENDDATA|250|");
+    cases.push(("fcs", fcs.clone(), "fcs"));
+    fcs[18..26].copy_from_slice(b"      57");
+    cases.push(("fcs", fcs, "unknown"));
+    for (header, ext) in [
+        ("%!PS-Adobe-3.0 EPSF-3.0", "eps"),
+        ("%!PS-Adobe-3.0\nEPSF-", "ps"),
+        ("%!PS-Adobe-12345678EPSF-", "eps"),
+        ("%!PS-Adobe-123456789EPSF-", "ps"),
+    ] {
+        cases.push(("ps", header.as_bytes().to_vec(), ext));
+    }
+    for (tag, ext) in [
+        ("<GRISBI>", "gsb"),
+        ("<collection type=\"GC", "gcs"),
+        ("<Version>QBFSD", "fst"),
+        ("<wrapper><svg><html", "svg"),
+        ("<html><svg", "html"),
+        ("<!DOCTYPE CDXML", "cdxml"),
+        ("<!DOCTYPE plist ", "plist"),
+        ("<gpx ", "gpx"),
+        ("<PremiereData Version=", "prproj"),
+        ("<SCRIBUS", "sla"),
+        ("<FictionBook", "fb2"),
+        ("<office:document", "fods"),
+        ("\0<svg", "xml"),
+        ("<Archive name=\"Root\">", "xml"),
+    ] {
+        cases.push((
+            "tx?",
+            format!("<?xml version=\"1.0\"?>{tag}").into_bytes(),
+            ext,
+        ));
+    }
+    for (bom, ext) in [("<Archive", "ghx"), ("<svg", "xml")] {
+        cases.push((
+            "tx?",
+            format!("\u{feff}<?xml version=\"1.0\"?>{bom}").into_bytes(),
+            ext,
+        ));
+    }
+    let mut xml = b"<?xml version=\"1.0\"?>".to_vec();
+    xml.resize(65536 - 3, b' ');
+    xml.extend_from_slice(b"<svg");
+    cases.push(("tx?", xml, "xml"));
+    cases
+}
+
+fn fits(n: u32) -> Vec<u8> {
+    let mut bytes = vec![b' '; 5760];
+    for (card, text) in bytes.as_chunks_mut::<80>().0.iter_mut().zip([
+        "SIMPLE  =                    T",
+        "BITPIX  =                    8",
+        "NAXIS   =                    1",
+        &format!("NAXIS1  = {n:20}"),
+        "END",
+    ]) {
+        card[..text.len()].copy_from_slice(text.as_bytes());
+    }
+    bytes
+}
+
+fn common_cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for (name, data, ext) in [
+        (
+            "mimetype",
+            "application/vnd.oasis.opendocument.spreadsheet",
+            "ods",
+        ),
+        ("mimetype", "application/epub+zip\r\n", "epub"),
+        ("mimetype", "application/x-krita", "kra"),
+        ("mimetype", "unlisted", "sxw"),
+        ("[Content_Types].xml", "xl/word/", "docx"),
+        ("[Content_Types].xml", "xl/", "xlsx"),
+        ("[Content_Types].xml", "ppt/", "pptx"),
+        ("[Content_Types].xml", "visio/", "vsdx"),
+        ("Song.xml", "", "xrns"),
+        ("Home", "", "sh3d"),
+        ("project.json", "", "sb3"),
+        ("Index/Document.iwa", "", "numbers"),
+        ("META-INF/MANIFEST.MF", "", "zip"),
+        ("", "", "unknown"),
+    ] {
+        cases.push(("zip", local(name.as_bytes(), data.as_bytes()), ext));
+    }
+    let mut invalid = local(b"test", b"");
+    invalid[4] = 9;
+    cases.push(("zip", invalid, "unknown"));
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x02\x08\x06".to_vec();
+    cases.push(("png", png.clone(), "png"));
+    png[24] = 2;
+    cases.push(("png", png, "unknown"));
+    for (ext, header) in [
+        ("mng", b"\x8aMNG\r\n\x1a\n\0\0\0\x1cMHDR"),
+        ("jng", b"\x8bJNG\r\n\x1a\n\0\0\0\x10JHDR"),
+    ] {
+        cases.push(("png", header.to_vec(), ext));
+    }
+    let mut gif = b"GIF89a\x01\0\x01\0\x87".to_vec();
+    gif.resize(781, 0);
+    gif.push(0x21);
+    cases.push(("gif", gif.clone(), "gif"));
+    gif.pop();
+    cases.push(("gif", gif, "unknown"));
+    let mut jpeg = b"\xff\xd8\xff\xff\xe0\0\x02\xff\xc4\0\x14".to_vec();
+    jpeg.extend_from_slice(&[0, 1]);
+    jpeg.extend_from_slice(&[0; 16]);
+    jpeg.extend_from_slice(b"\xff\xda");
+    cases.push(("jpg", jpeg.clone(), "jpg"));
+    jpeg[11] = 4;
+    cases.push(("jpg", jpeg.clone(), "unknown"));
+    jpeg[11] = 0;
+    jpeg[12] = 2;
+    cases.push(("jpg", jpeg, "unknown"));
+    let mut bitmap = b"BM\x41\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();
+    cases.push(("bmp", bitmap.clone(), "bmp"));
+    bitmap[10] = 65;
+    cases.push(("bmp", bitmap, "unknown"));
+    for (page, label) in [
+        (1u16, "sqlite"),
+        (256, "unknown"),
+        (512, "sqlite"),
+        (513, "unknown"),
+    ] {
+        let mut b = b"SQLite format 3\0".to_vec();
+        b.extend_from_slice(&page.to_be_bytes());
+        cases.push(("sqlite", b, label));
+    }
+    for (size, label) in [(1u64, "7z"), (0x7000_0000_0000_0001, "unknown")] {
+        let mut b = b"7z\xbc\xaf'\x1c".to_vec();
+        b.resize(20, 0);
+        b.extend_from_slice(&size.to_le_bytes());
+        cases.push(("7z", b, label));
+    }
+    for (header, label) in [
+        ("%PDF-1.7 <</Linearized 1/L 2199023255551>>", "pdf"),
+        ("%PDF-1.4 <</Linearized 1/L 2199023255552>>", "unknown"),
+        ("%PDF-1.6 <</Illustrator ", "ai"),
+    ] {
+        cases.push(("pdf", header.as_bytes().to_vec(), label));
+    }
+    cases
+}
+
+fn label(path: &Path, request: &IdentifyRequest) -> io::Result<Option<FileLabel>> {
+    let mut hit = None;
+    request.run(&[path.to_path_buf()], &Cancel::default(), |_, _, result| {
+        hit = result;
+        Ok(())
+    })?;
+    Ok(hit)
+}
+
+fn exercise(reference: Option<PathBuf>) -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("sample");
+    let mut samples = cases();
+    samples.extend(common_cases());
+    samples.extend([
+        ("pnm", b"P4\n# abc\n".to_vec(), "pbm"),
+        ("pnm", b"P2\n# xyz\n".to_vec(), "pgm"),
+        ("pnm", b"P6\n# xyz\n".to_vec(), "ppm"),
+        ("pnm", b"P6\n# xy\n".to_vec(), "unknown"),
+        ("pnm", b"P6\n1 1\n255\nRGB".to_vec(), "unknown"),
+        ("fits", fits(2879), "unknown"),
+        ("fits", fits(2880), "fits"),
+    ]);
+    assert_eq!(samples.len(), 131);
+    for (i, (hint, b, expected)) in samples.into_iter().enumerate() {
+        fs::write(&path, &b)?;
+        let request = IdentifyRequest {
+            hints: vec![hint.into()],
+            ..Default::default()
+        };
+        let hit = label(&path, &request)?;
+        let ext = hit.as_ref().map_or("unknown", |h| h.extension.as_str());
+        assert_eq!(ext, expected, "{i} +{hint}");
+        if let Some(exe) = reference.as_ref() {
+            let result = Command::new(exe)
+                .current_dir(tmp.path())
+                .env("HOME", tmp.path())
+                .env("LC_ALL", "C")
+                .arg(format!("+{hint}"))
+                .arg("sample")
+                .output()?;
+            assert!(result.status.success());
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout),
+                format!("sample: {ext}\n"),
+                "{i} +{hint}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn plain_labels() -> io::Result<()> {
+    exercise(None)
+}
+
+#[test]
+#[ignore = "requires pinned fidentify in REFERENCE_BIN"]
+fn compare_plain_labels() -> io::Result<()> {
+    let dir = PathBuf::from(std::env::var_os("REFERENCE_BIN").unwrap());
+    exercise(Some(dir.join("fidentify").canonicalize()?))
+}
+
+#[test]
+fn incomplete_types_stay_out_of_checks_and_recovery() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("sample");
+    for (hint, bytes) in [
+        ("zip", local(b"Song.xml", b"")),
+        ("rar", b"Rar!\x1a\x07\0".to_vec()),
+        ("ps", b"%!PS-Adobe-3.0 EPSF-".to_vec()),
+    ] {
+        fs::write(&path, bytes)?;
+        let mut request = IdentifyRequest {
+            hints: vec![hint.into()],
+            ..Default::default()
+        };
+        let hit = label(&path, &request)?.unwrap();
+        assert!(hit.integrity.is_none() && hit.size.is_none());
+        request.check = true;
+        assert!(label(&path, &request)?.is_none());
+        request.check = false;
+        request.time = true;
+        assert!(label(&path, &request)?.is_none());
+        let opts = rescue::Options {
+            formats: vec![hint.into()],
+            extended: true,
+            ..Default::default()
+        };
+        assert!(rescue::identify(&path, &opts, &Cancel::default())?.is_none());
+        let stats = rescue::run(&path, None, &opts, &Cancel::default(), |_| {})?;
+        assert_eq!(stats.files, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn native_extensions_remain_available_to_identify() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("sample");
+    let mut tga = vec![0; 12];
+    tga[2] = 10;
+    tga.extend([2, 0, 1, 0, 24, 0, 0x81, 1, 2, 3]);
+    tga.extend([0; 8]);
+    tga.extend(b"TRUEVISION-XFILE.\0");
+    for (key, bytes) in [
+        ("tga", tga),
+        ("aac", [0xff, 0xf1, 0x50, 0x80, 0x01, 0, 0, 0].repeat(3)),
+        ("pnm", b"P6\n1 1\n255\nRGB".to_vec()),
+        ("fits", fits(256)),
+    ] {
+        fs::write(&path, bytes)?;
+        let options = rescue::Options {
+            extended: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            rescue::identify(&path, &options, &Cancel::default())?
+                .unwrap()
+                .family,
+            key
+        );
+        for check in [false, true] {
+            assert!(
+                label(
+                    &path,
+                    &IdentifyRequest {
+                        check,
+                        ..Default::default()
+                    }
+                )?
+                .is_none(),
+                "{key}"
+            );
+        }
+    }
+    Ok(())
+}
