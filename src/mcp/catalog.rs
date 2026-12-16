@@ -67,7 +67,7 @@ fn classify(arg: &clap::Arg) -> Kind {
     }
     match arg.get_id().as_str() {
         "backup" | "image" | "source" | "ai_model" | "signature_file" => Kind::Input,
-        "dir" | "samples" => Kind::Dir,
+        "dir" | "samples" | "continue_from" => Kind::Dir,
         "output" => Kind::Output,
         "map" => Kind::Map,
         "scheme" => Kind::Scheme,

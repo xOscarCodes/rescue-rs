@@ -61,6 +61,13 @@ async def test(executable, source, out, write):
             check = await call("verify", dir="@output/rescued")
             assert check["records"][0]["completed"]
             await call("recover", expected=False, image="original.dd", output="rescued")
+            report = await call("dfxml", dir="@output/rescued", output="report.xml")
+            assert report["records"][0]["files"] == 13
+            first = await call("recover", expected=False, image="original.dd", output="cut", max_files=3)
+            assert first["status"] == "failed"
+            second = await call("recover", image="original.dd", output="continued", continue_from="@output/cut")
+            assert second["summary"]["files"] == 13
+            assert (await call("verify", dir="@output/continued"))["records"][0]["completed"]
             mapped = await call("assemble", image="original.dd", output="joined.bin", raw=True,
                                 map=[{"offset": "1048576", "size": 2}, {"offset": 0, "size": 1}])
             assert mapped["records"][0]["bytes"] == 3 and (out / "joined.bin").read_bytes() == b"BM\0"

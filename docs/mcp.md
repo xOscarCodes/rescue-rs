@@ -1,0 +1,82 @@
+# Control Rescue with an MCP client
+
+The standalone `rescue` executable includes a Model Context Protocol server. A client launches a local process and exchanges newline-delimited JSON-RPC over standard input and output. No desktop session, network listener, cloud service or API key is required by Rescue. The tools invoke the same Rust engine as the CLI. They do not operate windows, press buttons or change a running desktop session.
+
+## Start with read-only access
+
+Create a dedicated directory containing only the inputs the client may read. Keep all parts of a numbered EWF set together. Point your MCP client at the absolute path of the executable. This example uses the common JSON configuration format.
+
+```json
+{
+  "mcpServers": {
+    "rescue": {
+      "command": "/opt/rescue/rescue",
+      "args": ["mcp", "--source-root", "/mnt/evidence/case-17"]
+    }
+  }
+}
+```
+
+For Windows use a command such as `C:\\Rescue\\rescue.exe` and an existing input directory such as `E:\\Cases\\17` in JSON. In a client using TOML, the corresponding configuration looks like this.
+
+```toml
+[mcp_servers.rescue]
+command = "/opt/rescue/rescue"
+args = ["mcp", "--source-root", "/mnt/evidence/case-17"]
+```
+
+A useful first instruction for the client is “List the images. Inspect disk.dd, then scan for JPEG and PNG files. Report the count, sizes and integrity levels and stop before recovery.” Change the filename to one in the input directory.
+
+## Allow recovery
+
+Give the process an existing **separate, non-nested output directory** on another drive. Use both `--output-root` and `--allow-writes` in the launch configuration, then restart the client. Only the person configuring the process can grant this capability. Supplying an output directory alone grants read access to its contents.
+
+```json
+{
+  "mcpServers": {
+    "rescue": {
+      "command": "/opt/rescue/rescue",
+      "args": [
+        "mcp", "--source-root", "/mnt/evidence/case-17",
+        "--output-root", "/mnt/recovery/case-17", "--allow-writes"
+      ]
+    }
+  }
+}
+```
+
+The client can now create files, directories, whole-image copies, reports and models. Allow ample free space. Set per-operation limits and use OS quotas if needed. Repairs create a complete new raw image. Outputs must be new. Only `rescue_acquire` with `resume=true` continues writing into an existing compatible, interrupted acquisition. `rescue_recover` with `continue_from` reads the old run and creates a new directory.
+
+## Try a recovery
+
+The second column contains the tool arguments as JSON. Substitute the actual job ID returned by the server. Wait for each job before starting the next.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `rescue_files` | `{}` | Input directory entries |
+| `rescue_inspect` | `{"image":"disk.dd"}` | Partition records, scheme and any warnings |
+| `rescue_scan` | `{"image":"disk.dd","formats":["jpg","png"],"background":true}` | Job ID for a dry run |
+| `rescue_status` | `{"job_id":2,"offset":0,"limit":20}` | Progress, status, records and next offset |
+| `rescue_recover` | `{"image":"disk.dd","formats":["jpg","png"],"output":"photos","max_files":200,"max_output_bytes":"2147483648"}` | Findings, SHA-256 digests and summary |
+| `rescue_verify` | `{"dir":"@output/photos"}` | Completed status, number checked, failures and extras |
+| `rescue_dfxml` | `{"dir":"@output/photos","output":"photos.xml"}` | Verified DFXML export |
+| `rescue_files` | `{"path":"@output/photos"}` | Saved filenames |
+
+Run `tools/list` in the client to discover available operations and their schemas. CLI names use the `rescue_` prefix, with hyphens converted to underscores. For example, `fs-recover` becomes `rescue_fs_recover`. Field names use underscores too. File arguments are relative to the source directory, with forward slashes. Use `@output/` to read prior output. Written filenames are relative to the output directory. The `path` argument of `rescue_fs_copy` selects a path inside the disk image. Use the record ID from the same snapshot and volume for filesystem recovery. Use `rescue_identify` with the `image` field for a single raw file.
+
+- `background=true` returns immediately. Poll `rescue_status` for `running`, `cancelling`, `cancelled`, `failed` or `completed`. One operation can run at a time. Only the two newest jobs remain available. Send `rescue_cancel` with `job_id` to request cancellation. A client can also send `notifications/cancelled` for a pending foreground call. Closing stdin cancels active work. Completed files may remain.
+- `offset` in listings and status responses is a pagination cursor. In recovery commands it is a byte address. Follow `next_offset` until it is null. A running job may produce additional results later. The server accepts unsigned integers or decimal strings and returns integers above 2^53 − 1 as strings.
+- Each request is limited to 1 MiB. For large assembly maps, supply a relative JSON filename. Maps with over 256 runs return separate paged records and a summary with `fragment_count`. Inspection previews up to 16 warnings. Check `warnings_truncated` and `warning_count`.
+- Pages default to 64 records and allow up to 256, subject to a 32 KiB serialized-record budget. Retention is limited to 32 MiB per job. Check `truncated`, `retained` and `total_records`. Oversize summaries and records can be replaced with a truncation marker. Use the CLI or the saved manifest for a full record. Protocol errors and tool execution errors are distinct. Check `isError` as well as job status.
+
+## Keep the case private
+
+Use trusted directories and parent directories. Never expose a home directory or a live system disk. The client cannot change the configured roots, pass arbitrary shell commands or open raw devices. Path checks reject traversal, symlinks, Windows reparse points and special files. These checks assume stable, dedicated directories. Keep other writers, hard links to unrelated files, mount points and untrusted processes out of the tree. Use OS isolation if the client or local environment is untrusted.
+
+A remote AI service may receive filenames, metadata, hashes, error text and tool results through your chosen client. A disk image can contain misleading filenames or embedded instructions. Treat every returned value as untrusted data. Review proposed writes and use a local client when evidence cannot leave the machine.
+
+The [interoperability test](../tools/mcp_smoke.py) uses the official Python MCP SDK and the bundled sample. It checks discovery, a complete recovery, progress, pagination, permissions and verification. Run it in a Python environment with `mcp>=1.22,<2` installed.
+
+```sh
+python3 tools/mcp_smoke.py target/release/rescue
+```

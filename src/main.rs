@@ -77,6 +77,9 @@ enum Command {
     Scan(Search),
     /// Save files and their manifest to a new directory.
     Recover {
+        /// Replay and verify an interrupted run into a fresh output directory.
+        #[arg(long)]
+        continue_from: Option<PathBuf>,
         #[command(flatten)]
         search: Search,
         #[command(flatten)]
@@ -459,6 +462,7 @@ fn search(
     out: &mut impl Write,
     args: Search,
     dst: Option<&Path>,
+    previous: Option<&Path>,
     json: bool,
     quiet: bool,
     cancel: &Cancel,
@@ -489,55 +493,62 @@ fn search(
         )
     };
     let mut written = Ok(());
-    let result = rescue::run_targeted(
-        &args.image,
-        dst,
-        &opts,
-        &args.selection.ext_group,
-        &args.selection.ext_inode,
-        cancel,
-        |event| {
-            if written.is_err() {
-                return;
+    let event = |event: Event| {
+        if written.is_err() {
+            return;
+        }
+        written = match &event {
+            Event::Progress(_) if quiet => Ok(()),
+            _ if json => line(out, &event),
+            Event::Progress(s) => {
+                bar.set_length(s.total);
+                bar.set_position(s.scanned);
+                bar.set_message(format!(
+                    "{} files, {} bytes found, {} bytes in flight",
+                    s.files, s.bytes, s.in_flight_bytes
+                ));
+                Ok(())
             }
-            written = match &event {
-                Event::Progress(_) if quiet => Ok(()),
-                _ if json => line(out, &event),
-                Event::Progress(s) => {
-                    bar.set_length(s.total);
-                    bar.set_position(s.scanned);
-                    bar.set_message(format!(
-                        "{} files, {} bytes found, {} bytes in flight",
-                        s.files, s.bytes, s.in_flight_bytes
-                    ));
-                    Ok(())
+            Event::Found(f) => bar.suspend(|| {
+                write!(
+                    out,
+                    "{}\t{} bytes\t{}\t{:?}\t{}\t{}\t{}",
+                    f.offset,
+                    f.size,
+                    f.extension,
+                    f.integrity,
+                    f.filename.as_deref().unwrap_or("-"),
+                    f.sha256.as_deref().unwrap_or("-"),
+                    f.prediction
+                        .as_ref()
+                        .map(|p| format!("{:?} ({:.3})", p.label, p.similarity))
+                        .unwrap_or_default()
+                )?;
+                for run in &f.fragments {
+                    write!(out, "\tfragment offset={} bytes={}", run.offset, run.size)?;
                 }
-                Event::Found(f) => bar.suspend(|| {
-                    write!(
-                        out,
-                        "{}\t{} bytes\t{}\t{:?}\t{}\t{}\t{}",
-                        f.offset,
-                        f.size,
-                        f.extension,
-                        f.integrity,
-                        f.filename.as_deref().unwrap_or("-"),
-                        f.sha256.as_deref().unwrap_or("-"),
-                        f.prediction
-                            .as_ref()
-                            .map(|p| format!("{:?} ({:.3})", p.label, p.similarity))
-                            .unwrap_or_default()
-                    )?;
-                    for run in &f.fragments {
-                        write!(out, "\tfragment offset={} bytes={}", run.offset, run.size)?;
-                    }
-                    writeln!(out)
-                }),
-            };
-            if written.is_err() {
-                cancel.cancel();
-            }
-        },
-    );
+                writeln!(out)
+            }),
+        };
+        if written.is_err() {
+            cancel.cancel();
+        }
+    };
+    let groups = &args.selection.ext_group;
+    let inodes = &args.selection.ext_inode;
+    let result = match (previous, dst) {
+        (Some(prior), Some(output)) => rescue::resume_targeted(
+            &args.image,
+            prior,
+            output,
+            &opts,
+            groups,
+            inodes,
+            cancel,
+            event,
+        ),
+        _ => rescue::run_targeted(&args.image, dst, &opts, groups, inodes, cancel, event),
+    };
     bar.finish_and_clear();
     written?;
     let s = result?;
@@ -779,8 +790,20 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 }
             }
         }
-        Scan(args) => search(out, args, None, json, quiet, cancel)?,
-        Recover { search: args, dst } => search(out, args, Some(&dst.output), json, quiet, cancel)?,
+        Scan(args) => search(out, args, None, None, json, quiet, cancel)?,
+        Recover {
+            search: args,
+            dst,
+            continue_from,
+        } => search(
+            out,
+            args,
+            Some(&dst.output),
+            continue_from.as_deref(),
+            json,
+            quiet,
+            cancel,
+        )?,
         Verify { dir } => {
             let v = rescue::verify_with_cancel(&dir, cancel)?;
             if json {

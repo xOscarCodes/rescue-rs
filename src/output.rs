@@ -227,7 +227,14 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
 }
 /// Verify a run with cancellation between each manifest row and 128 KiB read.
 pub fn verify_with_cancel(dir: &Path, cancel: &Cancel) -> io::Result<Verification> {
-    Ok(verify_entries(dir, cancel, |_| Ok(()))?.0)
+    cancel.check()?;
+    match fs::symlink_metadata(dir.join("files")) {
+        Ok(_) => filesystem::verify_copy(dir, cancel),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Ok(verify_entries(dir, cancel, |_| Ok(()))?.0)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Visit rows as they pass individual verification. Callers must wait for the
