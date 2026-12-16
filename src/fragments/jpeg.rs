@@ -1,9 +1,10 @@
-//! A JPEG marker walk alone permits arbitrary sectors in a scan. For a
-//! splice, require one complete sequential 8-bit Huffman scan: decode DC
-//! predictors, AC runs and restart intervals through the expected last MCU.
-//! No inverse transform or pixel allocation is needed.
+//! Require a full entropy decode for splices. Sequential scans use DC
+//! predictors and AC runs alone. Progressive scans also track which
+//! coefficients need correction bits. Neither path allocates pixels.
 use super::*;
 use std::collections::VecDeque;
+
+mod progressive;
 
 const LOOKBACK: u64 = 8;
 
@@ -64,7 +65,7 @@ impl<'a> Input<'a> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Table {
     // Exclusive upper bound for canonical codes of each length.
     ends: [u32; 16],
@@ -108,12 +109,17 @@ struct Component {
     id: u8,
     count: u8,
     quant: u8,
+    blocks: u64,
     dc: usize,
     ac: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Header {
+    progressive: bool,
+    quant: [bool; 4],
+    markers: usize,
+    scan_end: u64,
     metadata_end: u64,
     total: u64,
     restart: u64,
@@ -125,31 +131,50 @@ struct Header {
 impl Header {
     fn parse(&mut self, r: &mut Input<'_>) -> Result<()> {
         require(r.number()? == 0xffd8)?;
-        let mut quant = [false; 4];
-        for _ in 0..4096 {
+        require(self.next_scan(r)?)?;
+        if self.progressive {
+            return Ok(());
+        }
+        self.sequential_scan(r)
+    }
+
+    // Stop just after the SOS length. Progressive encoders often change
+    // the Huffman tables and restart interval between scans.
+    fn next_scan(&mut self, r: &mut Input<'_>) -> Result<bool> {
+        while self.markers < 4096 {
+            self.markers += 1;
             let m = r.marker()?;
+            if m == 0xd9 {
+                return Ok(false);
+            }
             let len = u64::from(r.number()?);
             require(len >= 2)?;
-            let end = r.pos + (len - 2);
+            let end = r.pos.checked_add(len - 2).ok_or(Error::Syntax)?;
             match m {
                 0xe0..=0xef | 0xfe => {
+                    if self.scan_end != 0 {
+                        // No automatic joins in opaque metadata.
+                        return Err(Error::Unsupported);
+                    }
                     self.metadata_end = end;
                     r.pos = end;
                 }
                 0xdb => {
+                    require(r.pos < end)?;
                     while r.pos < end {
                         let id = usize::from(r.byte()?);
-                        if id >= 16 {
+                        if (16..=19).contains(&id) {
                             return Err(Error::Unsupported);
                         }
                         require(id < 4)?;
                         for _ in 0..64 {
                             require(r.byte()? != 0)?;
                         }
-                        quant[id] = true;
+                        self.quant[id] = true;
                     }
                 }
                 0xc4 => {
+                    require(r.pos < end)?;
                     while r.pos < end {
                         let id = r.byte()?;
                         let table = Table::parse(r)?;
@@ -164,8 +189,9 @@ impl Header {
                     require(len == 4)?;
                     self.restart = u64::from(r.number()?);
                 }
-                0xc0 | 0xc1 => {
+                0xc0..=0xc2 => {
                     require(self.num == 0)?;
+                    self.progressive = m == 0xc2;
                     if r.byte()? != 8 {
                         return Err(Error::Unsupported);
                     }
@@ -174,7 +200,8 @@ impl Header {
                     self.num = usize::from(r.byte()?);
                     require(w != 0 && h != 0 && (1..=4).contains(&self.num))?;
                     let (mut x, mut y, mut blocks) = (1u64, 1u64, 0u8);
-                    for i in 0..self.num {
+                    let mut factors = [(1, 1); 4];
+                    for (i, sampling) in factors[..self.num].iter_mut().enumerate() {
                         let id = r.byte()?;
                         require(self.components[..i].iter().all(|c| c.id != id))?;
                         let size = r.byte()?;
@@ -185,8 +212,9 @@ impl Header {
                         let count = if self.num == 1 {
                             1
                         } else {
-                            x = x.max(u64::from(a));
-                            y = y.max(u64::from(b));
+                            *sampling = (u64::from(a), u64::from(b));
+                            x = x.max(sampling.0);
+                            y = y.max(sampling.1);
                             a * b
                         };
                         self.components[i] = Component {
@@ -197,40 +225,47 @@ impl Header {
                         };
                         blocks += count;
                     }
-                    require(blocks <= 10)?;
+                    // Progressive DC scans can select just a subset.
+                    require(self.progressive || blocks <= 10)?;
                     self.total = w.div_ceil(8 * x) * h.div_ceil(8 * y);
+                    // A noninterleaved scan omits dummy edge blocks.
+                    for (c, (a, b)) in self.components[..self.num].iter_mut().zip(factors) {
+                        c.blocks = (w * a).div_ceil(8 * x) * (h * b).div_ceil(8 * y);
+                    }
                 }
                 0xda => {
                     require(self.num > 0)?;
-                    if usize::from(r.byte()?) != self.num {
-                        return Err(Error::Unsupported);
-                    }
-                    let frame = self.components;
-                    for i in 0..self.num {
-                        let id = r.byte()?;
-                        let mut c = *frame[..self.num]
-                            .iter()
-                            .find(|c| c.id == id)
-                            .ok_or(Error::Syntax)?;
-                        require(self.components[..i].iter().all(|c| c.id != id))?;
-                        let pair = r.byte()?;
-                        c.dc = usize::from(pair >> 4);
-                        c.ac = usize::from(pair & 15);
-                        require(quant[c.quant as usize] && c.dc < 4 && c.ac < 4)?;
-                        require(
-                            !self.dc[c.dc].symbols.is_empty() && !self.ac[c.ac].symbols.is_empty(),
-                        )?;
-                        self.components[i] = c;
-                    }
-                    require(r.byte()? == 0 && r.byte()? == 63 && r.byte()? == 0 && r.pos == end)?;
-                    return Ok(());
+                    self.scan_end = end;
+                    return Ok(true);
                 }
-                0xc2..=0xcf => return Err(Error::Unsupported),
+                0xc3..=0xcf if self.num == 0 => return Err(Error::Unsupported),
                 _ => return Err(Error::Syntax),
             }
             require(r.pos == end)?;
         }
         Err(Error::Syntax)
+    }
+
+    fn sequential_scan(&mut self, r: &mut Input<'_>) -> Result<()> {
+        if usize::from(r.byte()?) != self.num {
+            return Err(Error::Unsupported);
+        }
+        let frame = self.components;
+        for i in 0..self.num {
+            let id = r.byte()?;
+            let mut c = *frame[..self.num]
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or(Error::Syntax)?;
+            require(self.components[..i].iter().all(|c| c.id != id))?;
+            let pair = r.byte()?;
+            c.dc = usize::from(pair >> 4);
+            c.ac = usize::from(pair & 15);
+            require(self.quant[c.quant as usize] && c.dc < 4 && c.ac < 4)?;
+            require(!self.dc[c.dc].symbols.is_empty() && !self.ac[c.ac].symbols.is_empty())?;
+            self.components[i] = c;
+        }
+        require(r.byte()? == 0 && r.byte()? == 63 && r.byte()? == 0 && r.pos == self.scan_end)
     }
 }
 
@@ -274,25 +309,36 @@ struct State {
     dc: [i32; 4],
 }
 impl State {
-    fn unit(&mut self, h: &Header, r: &mut Input<'_>) -> Result<()> {
+    fn restart(&mut self, h: &Header, r: &mut Input<'_>) -> Result<()> {
         if h.restart > 0 && self.mcu != 0 && self.mcu.is_multiple_of(h.restart) {
             self.bits.finish()?;
             let n = ((self.mcu / h.restart - 1) % 8) as u8;
             require(r.marker()? == 0xd0 + n)?;
             self.dc.fill(0);
         }
+        Ok(())
+    }
+
+    fn dc_first(&mut self, r: &mut Input<'_>, table: &Table, idx: usize, low: u8) -> Result<()> {
+        let n = table.decode(r, &mut self.bits)?;
+        require(n <= 11)?;
+        let value = self.bits.take(r, n)?;
+        let diff = if n > 0 && value < (1 << (n - 1)) {
+            value + 1 - (1 << n)
+        } else {
+            value
+        };
+        self.dc[idx] += diff;
+        // Quantized DC values are arithmetically right-shifted before
+        // differencing in an initial progressive scan.
+        require(((-1024 >> low)..=(1023 >> low)).contains(&self.dc[idx]))
+    }
+
+    fn unit(&mut self, h: &Header, r: &mut Input<'_>) -> Result<()> {
+        self.restart(h, r)?;
         for (idx, c) in h.components[..h.num].iter().enumerate() {
             for _ in 0..c.count {
-                let n = h.dc[c.dc].decode(r, &mut self.bits)?;
-                require(n <= 11)?;
-                let value = self.bits.take(r, n)?;
-                let diff = if n > 0 && value < (1 << (n - 1)) {
-                    value + 1 - (1 << n)
-                } else {
-                    value
-                };
-                self.dc[idx] += diff;
-                require((-1024..=1023).contains(&self.dc[idx]))?;
+                self.dc_first(r, &h.dc[c.dc], idx, 0)?;
                 let mut k = 1u16;
                 while k < 64 {
                     let sym = h.ac[c.ac].decode(r, &mut self.bits)?;
@@ -312,7 +358,7 @@ impl State {
     }
 }
 
-fn decode(
+fn sequential(
     s: &Search<'_>,
     h: &Header,
     r: &mut Input<'_>,
@@ -348,21 +394,54 @@ fn decode(
     Ok(r.pos)
 }
 
-fn replay(s: &Search<'_>, v: &View<'_>, split: u64, h: &Header, cp: Option<State>) -> Result<u64> {
-    if let Some(state) = cp {
-        let mut r = Input::new(v, state.pos);
-        decode(s, h, &mut r, state, None)
+#[derive(Default)]
+struct Log {
+    sequential: VecDeque<State>,
+    progressive: VecDeque<progressive::Decoder>,
+}
+
+fn decode(
+    s: &Search<'_>,
+    h: &mut Header,
+    r: &mut Input<'_>,
+    split: Option<u64>,
+    log: Option<&mut Log>,
+) -> Result<u64> {
+    h.parse(r)?;
+    require(split.is_none_or(|n| h.metadata_end <= n))?;
+    if h.progressive {
+        progressive::Decoder::new(s, h, r)?.decode(s, r, log.map(|l| &mut l.progressive))
     } else {
-        let mut r = Input::new(v, 0);
-        let mut parsed = Header::default();
-        parsed.parse(&mut r)?;
-        require(parsed.metadata_end <= split)?;
-        decode(s, &parsed, &mut r, State::default(), None)
+        sequential(s, h, r, State::default(), log.map(|l| &mut l.sequential))
+    }
+}
+
+fn replay(s: &Search<'_>, v: &View<'_>, split: u64, h: &Header, log: &Log) -> Result<u64> {
+    if let Some(&state) = log.sequential.iter().rev().find(|st| st.pos <= split) {
+        let mut r = Input::new(v, state.pos);
+        sequential(s, h, &mut r, state, None)
+    } else if let Some(cp) = log.progressive.iter().rev().find(|cp| cp.pos() <= split) {
+        let mut r = Input::new(v, cp.pos());
+        cp.clone().decode(s, &mut r, None)
+    } else {
+        decode(
+            s,
+            &mut Header::default(),
+            &mut Input::new(v, 0),
+            Some(split),
+            None,
+        )
     }
 }
 
 pub(super) fn valid(s: &Search<'_>) -> io::Result<bool> {
-    match replay(s, &s.image, s.image.len(), &Header::default(), None) {
+    match decode(
+        s,
+        &mut Header::default(),
+        &mut Input::new(&s.image, 0),
+        None,
+        None,
+    ) {
         Ok(end) => Ok(end == s.image.len()),
         Err(Error::Io(e)) => Err(e),
         Err(Error::Syntax | Error::Unsupported) => Ok(false),
@@ -372,14 +451,16 @@ pub(super) fn valid(s: &Search<'_>) -> io::Result<bool> {
 pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
     let mut h = Header::default();
     let mut r = Input::new(&s.image, 0);
-    let mut log = VecDeque::new();
-    let result = h
-        .parse(&mut r)
-        .and_then(|()| decode(s, &h, &mut r, State::default(), Some(&mut log)));
+    let mut log = Log::default();
+    let result = decode(s, &mut h, &mut r, None, Some(&mut log));
     match result {
         Ok(_) | Err(Error::Unsupported) => return Ok(()),
         Err(Error::Io(e)) => return Err(e),
-        Err(Error::Syntax) => s.keep_original = log.is_empty(),
+        Err(Error::Syntax) => {
+            // A malformed first progressive SOS is already evidence of
+            // damage, before the first entropy checkpoint is reached.
+            s.keep_original = log.sequential.is_empty() && (!h.progressive || h.scan_end == 0)
+        }
     }
     // At physical EOF the next byte can be in an earlier allocation unit.
     let stop = if r.pos == s.image.len() {
@@ -394,13 +475,12 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
         if split < h.metadata_end {
             break;
         }
-        let cp = log.iter().rev().find(|st| st.pos <= split).copied();
         if split > s.image.len() {
             continue;
         }
         for skip in s.jumps(split) {
             let v = s.mapped(Gap { split, skip })?;
-            match replay(s, &v, split, &h, cp) {
+            match replay(s, &v, split, &h, &log) {
                 Ok(end) => {
                     s.validate(&v, Some(end))?;
                     if s.ambiguous {
@@ -412,6 +492,9 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             }
         }
     }
+    // Multi-run trials build their own state from the header. Release
+    // any shared progressive mask pages before starting that search.
+    drop(log);
     // A fragmented coding table may fail before the first checkpoint.
     // Retain the ordinary contiguous fallback for headers this decoder
     // cannot handle, but still allow a fully validated multi-run repair.
@@ -431,10 +514,7 @@ pub(super) fn advance(
 ) -> io::Result<Option<chain::Window>> {
     let mut h = Header::default();
     let mut r = Input::new(v, 0);
-    let result = h.parse(&mut r).and_then(|()| {
-        require(first_split.is_none_or(|n| h.metadata_end <= n))?;
-        decode(s, &h, &mut r, State::default(), None)
-    });
+    let result = decode(s, &mut h, &mut r, first_split, None);
     match result {
         Ok(size) => {
             if first_split.is_some() {
