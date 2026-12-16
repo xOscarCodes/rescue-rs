@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod mcp;
 use clap::{Args, Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use rescue::{Cancel, Event, Options, ai, disk, fat, filesystem};
@@ -33,6 +34,8 @@ struct Destination {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve the recovery tools to a local MCP client over stdio.
+    Mcp(mcp::Config),
     /// Copy a regular file or readable Unix block device to a raw image directory.
     Acquire {
         source: PathBuf,
@@ -391,6 +394,7 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
         quiet,
     } = cli;
     match command {
+        Mcp(_) => return Err(io::Error::other("nested MCP servers are not allowed")),
         Acquire {
             source,
             output,
@@ -761,6 +765,15 @@ fn digest(out: &mut impl Write, json: bool, hash: String) -> io::Result<()> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Command::Mcp(config) = cli.command {
+        return match mcp::serve(config) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("rescue mcp: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let cancel = Cancel::default();
     // A failed stdout write also stops workers. Only SIGINT warrants exit 130.
     let interrupted = Cancel::default();

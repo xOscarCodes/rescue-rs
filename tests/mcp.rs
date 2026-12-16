@@ -1,0 +1,206 @@
+#![cfg(feature = "cli")]
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, ChildStdout, Command, Stdio},
+};
+
+struct Client {
+    process: Child,
+    stdout: BufReader<ChildStdout>,
+    id: u64,
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.process.stdin.take();
+        let _ = self.process.wait();
+    }
+}
+impl Client {
+    fn start(root: &Path, write: bool) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rescue"));
+        cmd.args(["mcp", "--source-root"])
+            .arg(root.join("src"))
+            .arg("--output-root")
+            .arg(root.join("out"));
+        if write {
+            cmd.arg("--allow-writes");
+        }
+        let mut process = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = BufReader::new(process.stdout.take().unwrap());
+        let mut c = Self {
+            process,
+            stdout,
+            id: 0,
+        };
+        let ret = c.request("initialize", json!({"protocolVersion":"2025-06-18"}));
+        assert_eq!(ret["protocolVersion"], "2025-06-18");
+        c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        c
+    }
+    fn send(&mut self, msg: Value) {
+        writeln!(self.process.stdin.as_mut().unwrap(), "{msg}").unwrap();
+    }
+    fn receive(&mut self) -> Value {
+        let mut line = String::new();
+        assert_ne!(self.stdout.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    }
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        self.send(json!({"jsonrpc":"2.0","method":method,"id":self.id,"params":params}));
+        let ret = self.receive();
+        assert_eq!(ret["id"], self.id);
+        assert!(ret.get("error").is_none(), "{ret}");
+        ret["result"].clone()
+    }
+    fn call(&mut self, op: &str, args: Value, error: bool) -> Value {
+        let ret = self.request(
+            "tools/call",
+            json!({"name":format!("rescue_{op}"),"arguments":args}),
+        );
+        assert_eq!(ret["isError"], error, "{ret}");
+        let data = ret["structuredContent"].clone();
+        assert_eq!(
+            data,
+            serde_json::from_str::<Value>(ret["content"][0]["text"].as_str().unwrap()).unwrap()
+        );
+        data
+    }
+}
+fn dirs() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for d in ["src", "out"] {
+        fs::create_dir(root.join(d)).unwrap();
+    }
+    fs::write(root.join("src/input"), b"USB-example").unwrap();
+    temp
+}
+#[test]
+fn explicit_write_scope_and_no_shell_flags() {
+    let tmp = dirs();
+    let root = tmp.path();
+    let mut c = Client::start(root, false);
+    let list = c.request("tools/list", json!({}));
+    for t in list["tools"].as_array().unwrap() {
+        assert!(t["inputSchema"]["properties"].get("output").is_none());
+        assert_ne!(t["name"], "rescue_mcp");
+    }
+    let export = json!({"image":"input","output":"copy","offset":"0","length":3});
+    c.call("export", export.clone(), true);
+    assert!(!root.join("out/copy").exists());
+    c.call("scan", json!({"image":"input","output":"sneaky"}), true);
+    c.call("scan", json!({"image":"input","threads":"-1"}), true);
+    c.call("scan", json!({"image":"input","formats":["--help"]}), true);
+    assert_eq!(c.request("ping", json!({})), json!({}));
+    let page = c.call("formats", json!({"extended":true}), false);
+    assert_eq!(page["total_records"], 346);
+    assert_eq!(page["next_offset"], 64);
+    let second = c.call("status", json!({"offset":"64","limit":2}), false);
+    assert_eq!(second["next_offset"], 66);
+    let mut c = Client::start(root, true);
+    for name in [
+        "../copy",
+        "/root",
+        "a/../b",
+        "a\\b",
+        "d:stream",
+        "COM1.txt",
+        "..",
+        "name.",
+        "bad//name",
+        "a\u{0}b",
+    ] {
+        let mut bad = export.clone();
+        bad["output"] = json!(name);
+        c.call("export", bad, true);
+    }
+    c.call("export", export.clone(), false);
+    c.call("export", export, true);
+    assert_eq!(fs::read(root.join("out/copy")).unwrap(), b"USB");
+    c.call(
+        "export",
+        json!({"image":"@output/copy","output":"second","offset":1,"length":2}),
+        false,
+    );
+    assert_eq!(fs::read(root.join("out/second")).unwrap(), b"SB");
+    assert_eq!(fs::read(root.join("src/input")).unwrap(), b"USB-example");
+    assert!(!root.join("copy").exists());
+}
+#[test]
+fn refuses_overlapping_folders_and_unscoped_writes() {
+    let tmp = dirs();
+    let src = tmp.path().join("src");
+    fs::create_dir(src.join("nested")).unwrap();
+    for args in [
+        vec!["--allow-writes"],
+        vec!["--output-root", "."],
+        vec!["--output-root", "nested", "--allow-writes"],
+    ] {
+        let run = Command::new(env!("CARGO_BIN_EXE_rescue"))
+            .current_dir(&src)
+            .args(["mcp", "--source-root", "."])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!run.status.success());
+    }
+}
+#[test]
+#[cfg(unix)]
+fn refuses_links_and_indirect_escapes() {
+    use std::os::unix::fs::symlink;
+    let tmp = dirs();
+    let root = tmp.path();
+    symlink(root, root.join("out/link")).unwrap();
+    symlink(root.join("src/input"), root.join("src/link")).unwrap();
+    let mut c = Client::start(root, true);
+    c.call("scan", json!({"image":"link"}), true);
+    c.call(
+        "assemble",
+        json!({"image":"input","map":"link","output":"file","raw":true}),
+        true,
+    );
+    c.call(
+        "export",
+        json!({"image":"input","offset":0,"length":1,"output":"link/escaped"}),
+        true,
+    );
+    assert!(!root.join("escaped").exists());
+}
+#[test]
+fn bad_frames_are_drained_and_cancellation_keeps_server_responsive() {
+    let tmp = dirs();
+    let root = tmp.path();
+    fs::File::create(root.join("src/large"))
+        .unwrap()
+        .set_len(512 << 20)
+        .unwrap();
+    let mut c = Client::start(root, false);
+    c.send(json!({"data":"x".repeat(1<<20)}));
+    assert_eq!(c.receive()["error"]["code"], -32600);
+    let result = c.call(
+        "scan",
+        json!({"background":true,"image":"large","threads":1,"chunk_size":1024}),
+        false,
+    );
+    let job = result["job_id"].clone();
+    c.call("cancel", json!({"job_id":1000}), true);
+    c.call("cancel", json!({"job_id":job}), false);
+    for _ in 0..500 {
+        let status = c.call("status", json!({"job_id":job}), false);
+        if status["status"] == "cancelled" {
+            assert_eq!(c.request("ping", json!({})), json!({}));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("cancellation did not finish")
+}
