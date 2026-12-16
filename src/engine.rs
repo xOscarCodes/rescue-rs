@@ -567,6 +567,20 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         if !self.opts.extended {
                             continue;
                         }
+                        // Some registered signatures contain a shorter signature
+                        // for the same family at their end (IIXPR3 and XPR3).
+                        // Its start is inside the accepted header. Do not cut
+                        // the longer match in half or lose its true offset.
+                        if let Some(tail) = &self.pending
+                            && let Some((outer, _)) = &tail.recheck
+                            && outer.key == sig.key
+                            && outer.magic.len() > sig.magic.len()
+                            && outer.magic.ends_with(&sig.magic)
+                            && tail.offset + (outer.offset + outer.magic.len()) as u64
+                                == offset + minimum
+                        {
+                            continue;
+                        }
                         let original = extent.size;
                         extent.size = extent.size.min(ESTIMATE_LIMIT);
                         if let Some((&boundary, _)) = self.covered.future.first_key_value() {
