@@ -1,11 +1,11 @@
 use super::{
-    Command, HeaderReport, ImageReport, Operation, RepairReport, SuperblockHit, TableChange,
-    TableReport, headers, image, superblock,
+    Command, HeaderReport, ImageReport, Operation, RepairReport, Selection, SuperblockHit,
+    TableChange, TableReport, headers, image, selection, superblock,
 };
 use crate::{
     Cancel, View,
     disk::{self, Architecture, Layout},
-    filesystem::{self, CopyOptions, CopyRecord, CopySummary, Entry},
+    filesystem::{self, CopyOptions, CopyRecord, CopySummary, Entry, Filesystem},
     invalid,
     source::Snapshot,
 };
@@ -50,7 +50,7 @@ impl Command {
             Operation::List { filecopy, .. } | Operation::BootList { filecopy, .. } => filecopy,
             Operation::Undelete { allundelete } => allundelete,
             Operation::Copy | Operation::Repair { .. } | Operation::Table { .. } => true,
-            Operation::Boot { .. } | Operation::Superblock { .. } => false,
+            Operation::Preview | Operation::Boot { .. } | Operation::Superblock { .. } => false,
         }
     }
 
@@ -67,6 +67,7 @@ impl Command {
         cancel: &Cancel,
         mut visit: impl FnMut(Event) -> io::Result<()>,
     ) -> io::Result<Report> {
+        self.check_selection()?;
         if self.needs_output() != destination.is_some() {
             return Err(invalid(
                 "use a new output only for backup, copy, repair, table changes, filecopy or allundelete",
@@ -106,8 +107,14 @@ impl Command {
             Operation::Analyse { deep, .. } => {
                 disk::inspect_in(&snapshot, sector, deep, architecture, cancel)?
             }
+            _ if matches!(self.selection, Some(Selection::Add { .. })) => {
+                disk::advanced_layout_in(&snapshot, sector, Architecture::Auto, cancel)?
+            }
             _ => disk::advanced_layout_in(&snapshot, sector, architecture, cancel)?,
         };
+        if let Some(selection) = self.selection {
+            selection.apply(self, &snapshot, &mut layout, cancel)?;
+        }
         if geom.heads.is_some() || geom.sectors.is_some() || geom.cylinders.is_some() {
             layout.set_geometry(geom.heads.unwrap_or(255), geom.sectors.unwrap_or(63))?;
             if let Some(requested) = geom.cylinders
@@ -124,7 +131,10 @@ impl Command {
                 .apply(&snapshot, path, architecture, &layout, cancel)
                 .map(Report::Table);
         }
-        if let Operation::Analyse { .. } = self.operation {
+        if matches!(
+            self.operation,
+            Operation::Analyse { .. } | Operation::Preview
+        ) {
             let backup_sha256 = destination
                 .map(|path| {
                     disk::save_backup_in(&snapshot, path, sector, architecture, max_bytes, cancel)
@@ -139,13 +149,7 @@ impl Command {
         // or link records. A missing slot must not broaden the operation.
         let (base, size, kind) = match self.partition {
             Some(n) => {
-                let mut matching = layout.partitions.iter().filter(|p| p.order == Some(n));
-                let p = matching
-                    .next()
-                    .ok_or_else(|| invalid("requested TestDisk slot is missing"))?;
-                if matching.next().is_some() {
-                    return Err(invalid("ambiguous TestDisk slot"));
-                }
+                let p = &layout.partitions[selection::slot(&layout, n)?];
                 (p.offset, p.size, p.kind.as_str())
             }
             None => match layout.partitions.first() {
@@ -172,7 +176,8 @@ impl Command {
                 .map(Report::Repaired);
         }
         let (volume, boot_reader) = if matches!(self.operation, Operation::BootList { .. }) {
-            let (volume, reader) = headers::for_listing(snapshot, base, size, sector, cancel)?;
+            let (volume, reader) =
+                headers::for_listing(self, snapshot, base, size, sector, cancel)?;
             (volume, Some(reader))
         } else {
             (snapshot.within(base, size)?, None)
@@ -192,22 +197,25 @@ impl Command {
             }
             Operation::Boot { dump } => {
                 let status = crate::boot::inspect(&volume, base, size, sector, cancel)?;
+                self.check_boot(status.filesystem)?;
                 let report = headers::boot(&view, base, sector, status, dump, header_event)?;
                 cancel.check()?;
                 volume.check()?;
                 return Ok(Report::Headers(report));
             }
             Operation::Superblock { dump } => {
-                let report =
-                    if let Some(report) = headers::hfs(&view, base, dump, &mut header_event)? {
-                        Report::Headers(report)
-                    } else {
-                        if dump {
-                            return Err(invalid("superblock,dump needs a recognizable HFS header"));
-                        }
-                        let found = superblock::search(&view, base, visit)?;
-                        Report::Superblocks { found }
-                    };
+                let report = if self.allows(Filesystem::Hfs)
+                    && let Some(report) = headers::hfs(&view, base, dump, &mut header_event)?
+                {
+                    Report::Headers(report)
+                } else {
+                    self.check_reader(Filesystem::Ext)?;
+                    if dump {
+                        return Err(invalid("superblock,dump needs a recognizable HFS header"));
+                    }
+                    let found = superblock::search(&view, base, visit)?;
+                    Report::Superblocks { found }
+                };
                 cancel.check()?;
                 volume.check()?;
                 return Ok(report);
@@ -218,6 +226,7 @@ impl Command {
             Some(reader) => reader,
             None => filesystem::detect_in(&volume, base, cancel)?,
         };
+        self.check_reader(reader)?;
         let undelete = matches!(self.operation, Operation::Undelete { .. });
         if let Some(path) = destination {
             let options = CopyOptions {

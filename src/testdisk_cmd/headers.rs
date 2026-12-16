@@ -145,6 +145,7 @@ pub(super) fn hfs(
 // the backup is the single usable copy. Never substitute bytes in a raw
 // partition copy or change how unrelated volume commands detect formats.
 pub(super) fn for_listing(
+    command: &super::Command,
     source: Snapshot,
     base: u64,
     size: u64,
@@ -152,6 +153,7 @@ pub(super) fn for_listing(
     cancel: &Cancel,
 ) -> io::Result<(Snapshot, Filesystem)> {
     let status = crate::boot::inspect(&source, base, size, sector, cancel)?;
+    command.check_boot(status.filesystem)?;
     let reader = match status.filesystem {
         "FAT12" | "FAT16" | "FAT32" => Filesystem::Fat,
         "NTFS" => Filesystem::Ntfs,

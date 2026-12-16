@@ -3,6 +3,7 @@ mod execute;
 mod headers;
 mod image;
 mod repair;
+mod selection;
 mod superblock;
 mod table;
 use crate::invalid;
@@ -10,6 +11,7 @@ pub use execute::{Event, Report};
 pub use headers::{Header, HeaderReport};
 pub use image::ImageReport;
 pub use repair::{Repair, RepairReport};
+pub use selection::Selection;
 use serde::Serialize;
 use std::io;
 pub use superblock::SuperblockHit;
@@ -19,8 +21,11 @@ pub use table::{TableChange, TableReport};
 pub struct Command {
     /// Canonical table name, or automatic detection if absent.
     pub scheme: Option<String>,
-    /// Original table slot. Callers must reject unavailable explicit slots.
+    /// Original table slot, or 255 to explicitly select a temporary addition.
     pub partition: Option<u32>,
+    /// An optional, single-use partition or type hint for Advanced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
     pub geometry: Geometry,
     pub operation: Operation,
 }
@@ -36,6 +41,8 @@ pub struct Geometry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Operation {
+    /// Display a temporary Advanced selection without exporting any data.
+    Preview,
     Analyse {
         deep: bool,
         backup: bool,
@@ -202,6 +209,7 @@ pub fn parse(script: &str) -> io::Result<Command> {
         words = &words[2..];
     }
     let mut partition = None;
+    let mut selection = None;
     let operation = match words {
         ["delete"] => Operation::Table {
             change: TableChange::Delete,
@@ -227,11 +235,26 @@ pub fn parse(script: &str) -> io::Result<Command> {
             Operation::Analyse { deep, backup }
         }
         ["advanced", tail @ ..] => {
+            let mut tail = tail;
+            if let Some(rest) = tail.strip_prefix(&["addpart"]) {
+                let mut fields = rest;
+                selection = Some(Selection::add(&mut fields, scheme.as_deref(), geometry)?);
+                tail = fields;
+            }
             if let [slot, rest @ ..] = tail
                 && slot.starts_with(|c: char| c.is_ascii_digit())
             {
                 partition = Some(decimal(slot)?);
-                advanced(rest)?
+                tail = rest;
+            }
+            if selection.is_none()
+                && let ["type", code, rest @ ..] = tail
+            {
+                selection = Some(Selection::change_type(code)?);
+                tail = rest;
+            }
+            if selection.is_some() && tail.is_empty() {
+                Operation::Preview
             } else {
                 advanced(tail)?
             }
@@ -257,12 +280,15 @@ pub fn parse(script: &str) -> io::Result<Command> {
             "options,expert is required and supported only for boot,initroot",
         ));
     }
-    Ok(Command {
+    let command = Command {
         scheme,
         partition,
+        selection,
         geometry,
         operation,
-    })
+    };
+    command.check_selection()?;
+    Ok(command)
 }
 
 #[cfg(test)]
@@ -282,6 +308,7 @@ mod tests {
                 Command {
                     scheme: None,
                     partition: None,
+                    selection: None,
                     geometry: Geometry::default(),
                     operation: Operation::Analyse { deep, backup },
                 }

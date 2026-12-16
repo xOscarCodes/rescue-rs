@@ -127,9 +127,13 @@ fn check_gpt_donor(view: &View<'_>, layout: &Layout, ss: u64) -> io::Result<()> 
             "expected one surviving GPT copy and no additional candidates",
         ));
     }
+    disk::reject_other_formats(view, ss, true)?;
+    check_protective_mbr(view, ss)
+}
+
+pub(super) fn check_protective_mbr(view: &View<'_>, ss: u64) -> io::Result<()> {
     let mut mbr = [0; 512];
     view.read_at(0, &mut mbr)?;
-    disk::reject_other_formats(view, ss, true)?;
     let span = (view.len() / ss - 1).min(u64::from(u32::MAX)) as u32;
     if mbr[510..] != [0x55, 0xaa]
         || mbr[446] != 0
