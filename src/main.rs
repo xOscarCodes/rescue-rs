@@ -636,6 +636,9 @@ struct Search {
     /// Include extended formats, permissive PhotoRec estimates and original suffixes.
     #[arg(long)]
     photorec_compat: bool,
+    /// Preserve complete zero-filled TAR records of this many 512-byte blocks (1–65536).
+    #[arg(long)]
+    tar_blocking_factor: Option<u32>,
     /// Classify findings with a local model from train.
     #[arg(long)]
     ai_model: Option<PathBuf>,
@@ -677,6 +680,7 @@ fn search(
         partial: args.partial,
         extended: args.extended,
         photorec_compat: args.photorec_compat,
+        tar_blocking_factor: args.tar_blocking_factor,
         ai_model: args.ai_model,
         signature_file: args.signature_file,
     };
@@ -693,6 +697,7 @@ fn search(
             max_output_bytes: opts.max_output_bytes,
             embedded: opts.embedded,
             photorec_compat: opts.photorec_compat,
+            tar_blocking_factor: opts.tar_blocking_factor,
             ai_model: opts.ai_model,
             ..selected
         };

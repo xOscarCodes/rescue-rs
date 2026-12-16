@@ -135,3 +135,48 @@ fn tar_member_and_ogg_continuation_are_not_new_files() -> io::Result<()> {
     assert_eq!(recover(&ogg, &["ogg"], true, false)?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn tar_record_padding_uses_only_complete_verified_zero_bytes() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk");
+    let start = 31;
+    let mut image = vec![0; start + 20 * 512 + 10];
+    let h = &mut image[start..];
+    h[0] = b'a';
+    h[124..136].copy_from_slice(b"00000000001\0");
+    h[148..156].fill(32);
+    h[257..263].copy_from_slice(b"ustar\0");
+    let sum = h[..512].iter().map(|&x| u32::from(x)).sum::<u32>();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    h[512] = 42;
+    h[20 * 512] = 1;
+    let size = |data: &[u8], factor, limit| -> io::Result<u64> {
+        fs::write(&src, data)?;
+        let opts = Options {
+            formats: vec!["tar".into()],
+            tar_blocking_factor: factor,
+            max_file_size: limit,
+            ..Default::default()
+        };
+        let mut size = 0;
+        run(&src, None, &opts, &Cancel::default(), |e| {
+            if let Event::Found(f) = e {
+                assert_eq!(f.offset, start as u64);
+                assert_eq!(f.integrity, Integrity::Structural);
+                size = f.size;
+            }
+        })?;
+        Ok(size)
+    };
+    assert_eq!(size(&image, None, 32768)?, 2048);
+    assert_eq!(size(&image, Some(20), 32768)?, 10240);
+    assert_eq!(size(&image, Some(8), 32768)?, 4096);
+    assert_eq!(size(&image, Some(20), 10239)?, 2048);
+    assert_eq!(size(&image[..start + 10239], Some(20), 32768)?, 2048);
+    assert!(size(&image, Some(0), 32768).is_err());
+    assert!(size(&image, Some(65537), 32768).is_err());
+    image[start + 10239] = 1;
+    assert_eq!(size(&image, Some(20), 32768)?, 2048);
+    Ok(())
+}

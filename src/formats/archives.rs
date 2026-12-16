@@ -20,6 +20,30 @@ fn octal(bytes: &[u8]) -> Option<u64> {
     u64::from_str_radix(std::str::from_utf8(digits).ok()?, 8).ok()
 }
 
+/// The archive header does not identify the writer's blocking factor.
+/// Only preserve final record padding when the caller supplies that value
+/// and every byte through the requested boundary is present and zero.
+pub(crate) fn tar_record(v: &View<'_>, end: u64, blocks: u32) -> std::io::Result<u64> {
+    let record = 512 * u64::from(blocks);
+    let Some(padded) = end
+        .checked_next_multiple_of(record)
+        .filter(|&p| p <= v.len())
+    else {
+        return Ok(end);
+    };
+    let mut at = end;
+    let mut buf = [0; 8192];
+    while at < padded {
+        let n = (padded - at).min(buf.len() as u64) as usize;
+        v.read_at(at, &mut buf[..n])?;
+        if buf[..n].iter().any(|&b| b != 0) {
+            return Ok(end);
+        }
+        at += n as u64;
+    }
+    Ok(padded)
+}
+
 pub(super) fn tar(v: &View<'_>) -> Probe {
     let mut pos = 0;
     for _ in 0..MAX_RECORDS {

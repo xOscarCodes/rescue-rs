@@ -89,6 +89,9 @@ pub struct Options {
     /// Include extended signatures and PhotoRec's more permissive estimated
     /// recoveries. Does not change identification or override fragment rejection.
     pub photorec_compat: bool,
+    /// When known, the TAR physical record size in 512-byte blocks.
+    /// Preserve only complete, all-zero padding after both end markers.
+    pub tar_blocking_factor: Option<u32>,
     /// Only scan free runs of the volume starting at offset.
     pub unallocated: bool,
     /// Try bounded, format-validated recovery across multiple physical runs.
@@ -121,6 +124,7 @@ impl Default for Options {
             partial: false,
             extended: false,
             photorec_compat: false,
+            tar_blocking_factor: None,
             unallocated: false,
             fragments: false,
             mode_ext2: false,

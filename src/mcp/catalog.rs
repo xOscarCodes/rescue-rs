@@ -94,6 +94,7 @@ fn classify(arg: &clap::Arg) -> Kind {
         | "threads"
         | "chunk_size"
         | "fragment_block_size"
+        | "tar_blocking_factor"
         | "max_files"
         | "max_file_size"
         | "max_output_bytes"

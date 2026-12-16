@@ -238,7 +238,9 @@ def compare_carves(rescue, case, image, originals):
     labels = identify(singles)
     checked = identify(singles, "--check")
     outputs = {}
-    for prefix, flags in [("default", []), ("extended", ["--extended"])]:
+    for prefix, flags in [("default", []), ("extended", ["--extended"]),
+                          ("compat", ["--photorec-compat"]),
+                          ("tar20", ["--extended", "--tar-blocking-factor", "20"])]:
         dest = Path(case + "-" + prefix)
         hits = findings(rescue, "recover", src, "-o", dest, *flags)
         if not json.loads(run(rescue, "--json", "--quiet", "verify", dest))["completed"]:
@@ -270,7 +272,7 @@ def compare_carves(rescue, case, image, originals):
         row = dict(image=case, offset=start, sample=ext, size=len(data) if ext else "",
                    sha256=sha(data) if ext else "", fidentify=labels.get(str(start), ""),
                    checked=checked.get(str(start), ""))
-        for prefix in ("default", "extended", "photorec"):
+        for prefix in ("default", "extended", "compat", "tar20", "photorec"):
             row.update(outputs.get((prefix, start), {prefix + "_ext": "", prefix + "_bytes": "",
                                                      prefix + "_sha256": "",
                                                      prefix: "miss" if ext else ""}))
@@ -397,7 +399,7 @@ def main():
         save(output / "carves.csv", carves)
         save(output / "partitions.csv", partitions)
         save(output / "headers.csv", headers)
-    for mode in ("default", "extended", "photorec"):
+    for mode in ("default", "extended", "compat", "tar20", "photorec"):
         print(mode, dict(Counter(r[mode] for r in carves if r[mode])))
     for mode in ("rescue", "testdisk"):
         print(mode, sum(r[mode + "_match"] for r in partitions), "of", len(partitions), "layouts")

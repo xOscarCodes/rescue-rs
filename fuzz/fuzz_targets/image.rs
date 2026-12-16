@@ -22,6 +22,8 @@ fuzz_target!(|data: &[u8]| {
         alignment: (size % 11 == 3).then_some(512),
         partial: true,
         extended: true,
+        photorec_compat: size.is_multiple_of(2),
+        tar_blocking_factor: Some(20),
         fragments: true,
         embedded: true,
         ..Options::default()

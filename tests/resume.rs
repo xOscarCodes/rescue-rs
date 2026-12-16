@@ -156,6 +156,10 @@ fn reject_changed_source_options_existing_and_nested_destinations() -> io::Resul
             ..options()
         },
         Options {
+            tar_blocking_factor: Some(20),
+            ..options()
+        },
+        Options {
             mode_ext2: true,
             ..options()
         },

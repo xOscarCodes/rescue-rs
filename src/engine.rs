@@ -101,12 +101,16 @@ impl Scanner {
     fn configured(opts: &Options) -> io::Result<Arc<Self>> {
         use std::sync::OnceLock;
         // Reuse the automaton across disk images in long-running library and GUI sessions.
-        static SCANNERS: [OnceLock<Arc<Scanner>>; 2] = [OnceLock::new(), OnceLock::new()];
-        let cache = &SCANNERS[opts.extended as usize];
-        let standard = !opts.photorec_compat
-            && opts.formats.is_empty()
-            && opts.signature_file.is_none()
-            && opts.alignment.is_none();
+        static SCANNERS: [OnceLock<Arc<Scanner>>; 3] = [const { OnceLock::new() }; 3];
+        // Compatibility adds an extra Ogg trigger. Never share that scanner
+        // with ordinary extended recovery, even when the format filter is empty.
+        let cache = &SCANNERS[if opts.photorec_compat {
+            2
+        } else {
+            opts.extended as usize
+        }];
+        let standard =
+            opts.formats.is_empty() && opts.signature_file.is_none() && opts.alignment.is_none();
         if standard && let Some(scanner) = cache.get() {
             Self::validate_options(opts, scanner.overlap)?;
             return Ok(scanner.clone());
@@ -136,6 +140,12 @@ impl Scanner {
             return Err(invalid(
                 "fragment block size must be a power of two from 512 to 65536",
             ));
+        }
+        if opts
+            .tar_blocking_factor
+            .is_some_and(|n| !(1..=65_536).contains(&n))
+        {
+            return Err(invalid("TAR blocking factor must be between 1 and 65536"));
         }
         if opts.chunk_size.saturating_add(overlap) > MAX_SCAN_MEMORY / opts.threads {
             return Err(invalid("scan buffers with overlap would exceed 256 MiB"));
@@ -709,6 +719,13 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                             runs: Vec::new(),
                         });
                         continue;
+                    }
+                    if extent.extension == "tar"
+                        && runs.is_empty()
+                        && extent.integrity == Integrity::Structural
+                        && let Some(factor) = self.opts.tar_blocking_factor
+                    {
+                        extent.size = formats::tar_record(&view, extent.size, factor)?;
                     }
                     return Ok(Some(Candidate {
                         text,

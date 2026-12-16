@@ -15,6 +15,7 @@ macro_rules! require {
 }
 
 mod archives;
+pub(crate) use archives::tar_record;
 mod images;
 mod media;
 mod pdf;
