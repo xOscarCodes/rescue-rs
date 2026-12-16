@@ -729,3 +729,54 @@ fn native_rebuild_geometry_matches_and_new_copy_restores_access() -> io::Result<
     }
     Ok(())
 }
+
+#[test]
+fn repairs_require_consistent_partition_boundaries() -> io::Result<()> {
+    let mut volume = fat32(SS, 6);
+    volume[..SS].fill(0);
+    let mut mbr = embedded(&volume, SS, 64 * SS, 0x0c);
+    mbr[450] = 0x0c;
+    put32(&mut mbr, 454, 63);
+    put32(&mut mbr, 458, 64);
+    refuse("partition_i386,advanced,2,boot,backupfat", &mbr)?;
+
+    // Two independently plausible copies of the same filesystem. The GPT
+    // headers and array checksums are correct but slot 1 points to different
+    // locations. A scripted writer must not pick one.
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("disk");
+    let mut bytes = vec![0; 512 * SS];
+    for start in [64, 256] {
+        bytes[start * SS..start * SS + volume.len()].copy_from_slice(&volume);
+    }
+    fs::write(&image, &bytes)?;
+    let mut tables = Vec::new();
+    for lba in [64, 256] {
+        let path = dir.path().join(lba.to_string());
+        rescue::disk::rebuild_with_backups(
+            &image,
+            &path,
+            512,
+            rescue::disk::Table::Gpt,
+            &[rescue::disk::MbrPartition {
+                offset: lba * 512,
+                ..Default::default()
+            }],
+            &[(lba + 6) * 512],
+            &Cancel::default(),
+        )?;
+        tables.push(fs::read(&path)?);
+    }
+    let script = "partition_gpt,advanced,1,boot,backupfat";
+    let mut damaged = tables[0].clone();
+    damaged[479 * SS..].copy_from_slice(&tables[1][479 * SS..]);
+    refuse(script, &damaged)?;
+    for pos in [SS, 511 * SS] {
+        let mut single = tables[0].clone();
+        single[pos] ^= 1;
+        let mut expected = single.clone();
+        expected[64 * SS..65 * SS].copy_from_slice(&volume[6 * SS..7 * SS]);
+        success(script, &single, &expected)?;
+    }
+    Ok(())
+}

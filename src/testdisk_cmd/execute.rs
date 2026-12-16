@@ -133,6 +133,7 @@ impl Command {
             },
         };
         if let Operation::Repair { repair } = self.operation {
+            disk::check_repair_table(&layout)?;
             // Repairs validate one bounded volume, then publish a new image
             // containing every byte outside that volume unchanged.
             let path = destination.ok_or_else(|| invalid("missing output file"))?;

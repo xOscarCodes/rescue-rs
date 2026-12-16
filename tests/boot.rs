@@ -153,11 +153,8 @@ fn fat32_self_locating_backup_and_reserved_sectors() {
     for (ss, at) in [(512, 6), (1024, 15), (2048, 2), (4096, 42)] {
         let original = fat32(ss, at);
         let mut damaged = original.clone();
-        if at < 32 {
-            damaged[..ss].fill(0);
-        } else {
-            damaged[510] = 0; // explicit pointer survives
-        }
+        // A late FAT32 copy must remain discoverable without a surviving pointer.
+        damaged[..ss].fill(0);
         success(&damaged, &original, ss, "FAT32 primary");
         let mut damaged = original.clone();
         damaged[at * ss..(at + 1) * ss].fill(0xff);
@@ -294,6 +291,11 @@ fn refuses_ambiguous_backups_unrelated_data_and_partition_tables() {
     put16(&mut d, 12 * SS + 50, 12);
     refuse(&d);
     d[12 * SS..13 * SS].fill(0);
+    d.copy_within(6 * SS..7 * SS, 38 * SS);
+    put16(&mut d, 38 * SS + 50, 38);
+    d[38 * SS + 67] ^= 1;
+    refuse(&d);
+    d[38 * SS..39 * SS].fill(0);
     d[SS..SS + 8].copy_from_slice(b"EFI PART");
     refuse(&d);
     d[..SS].fill(0x13);

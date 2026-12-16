@@ -31,6 +31,21 @@ const PROTECTIVE: &str = "protective MBR";
 const EXT_CONTAINER: &str = "MBR extended container";
 const EXT_LINK: &str = "EBR link";
 const WHOLE_IMAGE: &str = "whole image";
+const GPT_PRIMARY_LOST: &str = "Primary GPT invalid or missing. Used validated backup GPT.";
+const GPT_BACKUP_LOST: &str = "Invalid or missing backup GPT";
+
+// A surviving single GPT copy provides unambiguous bounds. Other table
+// warnings require review before using implicit slot-derived repair ranges.
+pub(crate) fn check_repair_table(layout: &Layout) -> io::Result<()> {
+    if layout.warnings.iter().any(|w| {
+        layout.scheme != "GPT" || !matches!(w.as_str(), GPT_PRIMARY_LOST | GPT_BACKUP_LOST)
+    }) {
+        return Err(invalid(
+            "review partition table warnings before selecting a repair volume",
+        ));
+    }
+    Ok(())
+}
 fn le16(b: &[u8], p: usize) -> u16 {
     u16::from_le_bytes(b[p..p + 2].try_into().unwrap())
 }
@@ -768,13 +783,12 @@ fn tables_as(
                 l.warnings.push("Valid GPT copies disagree".into())
             }
         } else {
-            l.warnings.push("Invalid or missing backup GPT".into())
+            l.warnings.push(GPT_BACKUP_LOST.into())
         }
         l.partitions = g.partitions
     } else if let Some(b) = backup {
         l.scheme = "GPT".into();
-        l.warnings
-            .push("Primary GPT invalid or missing. Used validated backup GPT.".into());
+        l.warnings.push(GPT_PRIMARY_LOST.into());
         l.partitions = b.partitions;
     } else if arch.accepts(Architecture::Mbr) {
         let forced = arch == Architecture::Mbr;

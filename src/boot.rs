@@ -788,7 +788,7 @@ pub(crate) fn repair_in(
     let volume = Volume::open(source, base, length, sector, cancel)?;
     let sector = volume.sector;
     let mut copies = volume.copies()?;
-    if matches!(required, Some((Kind::Fat32, _))) {
+    if matches!(required, None | Some((Kind::Fat32, _))) {
         volume.later_fat32(&mut copies)?;
     }
     let (donor, boot, changes) = match copies.as_slice() {

@@ -96,7 +96,7 @@ Supply the output path explicitly. The exporter stages the data in the destinati
 
 Check `boot` or `superblock` first. Use the exact volume length, excluding partition padding. For NTFS include the backup at the end. Select the correct sector size with `geometry,N` if it differs from 512. Each repair needs a new file and an allowance of at least one file and **the entire logical image size**, even when you select a single partition. An EWF input produces a raw image. Bytes outside the chosen volume stay unchanged.
 
-In the following table the command names the **donor**. The direction must match the independently validated metadata. The program rejects mismatched filesystems, competing donors, no-op repairs and an invalid or missing donor. Use a separate invocation for each operation.
+In the following table the command names the **donor**. The direction must match the independently validated metadata. The program rejects mismatched filesystems, competing donors, no-op repairs and an invalid or missing donor. Use a separate invocation for each operation. A single valid standard GPT copy can supply the slot bounds. Conflicting GPT copies, overlapping MBR volumes and other partition table warnings prevent scripted repairs. Inspect the layout and confirm the bounds independently.
 
 | After `advanced` and the optional slot | Copy primary to backup | Copy backup to primary |
 | --- | --- | --- |
