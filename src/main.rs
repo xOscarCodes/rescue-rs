@@ -227,7 +227,7 @@ struct Search {
     /// Scan only free runs of the filesystem starting at --offset.
     #[arg(long)]
     unallocated: bool,
-    /// Try one forward gap of 1–64 blocks for PNG, JPEG, gzip, ZIP and Ogg (slow).
+    /// Try bounded multi-run and reordered recovery for PNG, JPEG, gzip, ZIP and Ogg (slow).
     #[arg(long)]
     fragments: bool,
     /// Physical block size in bytes for --fragments (power of two, 512–65536).

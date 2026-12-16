@@ -779,3 +779,49 @@ fn reordered_ogg_chain_repairs_a_page_header_and_separate_payloads() -> io::Resu
     assert_eq!(hits[0].fragments, expected);
     Ok(())
 }
+
+#[test]
+fn explicit_image_maps_check_compressed_content() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (key, good) in [("png", png(&[], 600)), ("jpg", jpeg())] {
+        let image = dir.path().join(key);
+        let chunks = [
+            Fragment {
+                offset: 0,
+                size: 17,
+            },
+            Fragment {
+                offset: 17,
+                size: good.len() as u64 - 17,
+            },
+        ];
+        let check = rescue::assembly::Checks {
+            format: Some(key),
+            ..Default::default()
+        };
+        fs::write(&image, &good)?;
+        let dst = image.with_extension("ok");
+        rescue::assembly::assemble(&image, &dst, &chunks, check, &Cancel::default())?;
+        assert_eq!(fs::read(dst)?, good);
+        let mut bad = good.clone();
+        if key == "png" {
+            // Increase width and recompute the header CRC. Pixel count now disagrees.
+            bad[19] += 1;
+            let crc = crc32fast::hash(&bad[12..29]).to_be_bytes();
+            bad[29..33].copy_from_slice(&crc);
+        } else {
+            let restart = bad
+                .windows(2)
+                .position(|pair| pair == [0xff, 0xd0])
+                .unwrap();
+            bad[restart - 1] = 0xaa;
+        }
+        fs::write(&image, bad)?;
+        let dst = image.with_extension("bad");
+        assert!(
+            rescue::assembly::assemble(&image, &dst, &chunks, check, &Cancel::default()).is_err()
+        );
+        assert!(!dst.exists());
+    }
+    Ok(())
+}

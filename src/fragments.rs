@@ -79,6 +79,18 @@ fn limited<T>() -> io::Result<T> {
 }
 
 impl<'a> Search<'a> {
+    fn new(key: &'a str, image: &View<'a>, block: u64, max: u64, budget: &'a AtomicU64) -> Self {
+        Self {
+            key,
+            image: image.clone().with_probe_budget(budget),
+            budget,
+            block,
+            max,
+            found: None,
+            ambiguous: false,
+            keep_original: true,
+        }
+    }
     fn spend(&self, cost: u64) -> io::Result<()> {
         if self.image.cancelled() {
             return Err(io::Error::other("cancelled"));
@@ -122,6 +134,16 @@ impl<'a> Search<'a> {
     }
 }
 
+/// Apply the same image data checks to manually mapped and discovered fragments.
+pub(crate) fn check_payload(ext: &str, view: &View<'_>, budget: &AtomicU64) -> io::Result<bool> {
+    let s = Search::new(ext, view, 512, view.len(), budget);
+    match ext {
+        "png" => pages::pixels(&s, view, view.len()),
+        "jpg" => jpeg::valid(&s),
+        _ => Ok(true),
+    }
+}
+
 pub(crate) fn search(
     key: &str,
     image: &View<'_>,
@@ -135,16 +157,7 @@ pub(crate) fn search(
     }
     let allowance = (*remaining).min(CANDIDATE_WORK);
     let budget = AtomicU64::new(allowance);
-    let mut s = Search {
-        key,
-        image: image.clone().with_probe_budget(&budget),
-        budget: &budget,
-        block,
-        max,
-        found: None,
-        ambiguous: false,
-        keep_original: true,
-    };
+    let mut s = Search::new(key, image, block, max, &budget);
     let result = s.spend(1024).and_then(|()| match key {
         "jpg" => jpeg::search(&mut s),
         "png" | "ogg" => pages::search(&mut s),

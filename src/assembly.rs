@@ -92,7 +92,11 @@ fn advance(runs: &mut [Fragment]) -> bool {
     true
 }
 
-fn probe(view: &View<'_>, signatures: &[crate::Signature]) -> io::Result<Option<crate::Extent>> {
+fn probe(
+    view: &View<'_>,
+    budget: &AtomicU64,
+    signatures: &[crate::Signature],
+) -> io::Result<Option<crate::Extent>> {
     for sig in signatures {
         if (sig.magic.len() + sig.offset) as u64 > view.len() {
             continue;
@@ -107,7 +111,12 @@ fn probe(view: &View<'_>, signatures: &[crate::Signature]) -> io::Result<Option<
                 if e.size == view.len()
                     && matches!(e.integrity, Integrity::Checksum | Integrity::Structural) =>
             {
-                return Ok(Some(e));
+                match crate::fragments::check_payload(&e.extension, view, budget) {
+                    Ok(true) => return Ok(Some(e)),
+                    Ok(false) => (),
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => (),
+                    Err(e) => return Err(e),
+                }
             }
             Ok(_) => (),
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => (),
@@ -170,7 +179,7 @@ pub fn assemble(
             let mapping = Mapping::new(&snapshot.file, &runs);
             let view = View::new(&mapping, 0, bytes, cancel)?.with_probe_budget(&budget);
             let matches_format = match &signatures {
-                Some(keys) => probe(&view, keys)?.is_some(),
+                Some(keys) => probe(&view, &budget, keys)?.is_some(),
                 None => true,
             };
             if matches_format
@@ -211,7 +220,7 @@ pub fn assemble(
     let evidence =
         if let Some(keys) = signatures {
             let view = View::new(&file, 0, n, cancel)?.with_probe_budget(&budget);
-            Some(probe(&view, &keys)?.ok_or_else(|| {
+            Some(probe(&view, &budget, &keys)?.ok_or_else(|| {
                 invalid("format check failed or no exact boundary for these bytes")
             })?)
         } else {

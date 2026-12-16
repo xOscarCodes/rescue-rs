@@ -361,6 +361,14 @@ fn replay(s: &Search<'_>, v: &View<'_>, split: u64, h: &Header, cp: Option<State
     }
 }
 
+pub(super) fn valid(s: &Search<'_>) -> io::Result<bool> {
+    match replay(s, &s.image, s.image.len(), &Header::default(), None) {
+        Ok(end) => Ok(end == s.image.len()),
+        Err(Error::Io(e)) => Err(e),
+        Err(Error::Syntax | Error::Unsupported) => Ok(false),
+    }
+}
+
 pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
     let mut h = Header::default();
     let mut r = Input::new(&s.image, 0);
