@@ -10,6 +10,9 @@ separate from the script. Quote scripts that contain shell wildcard characters.
 | `partition_none,fileopt,everything,disable,jpg,enable,png,enable,wholespace,search` | Only JPEG and PNG families |
 | `partition_gpt,3,fileopt,everything,disable,mov,enable,freespace,search` | MOV family in unallocated space of GPT slot 3 |
 | `partition_i386,1,blocksize,4096,options,keep_corrupted_file,search` | First MBR slot, 4 KiB alignment, allow partial results |
+| `partition_none,options,expert,lowmem,search` | Search on a sector grid with one worker and smaller chunks |
+| `partition_i386,1,geometry,N,4096,blocksize,512,search,16` | Start at absolute byte 65536 in MBR slot 1, then check every 512 bytes |
+| `partition_none,blocksize,1024,search,status=ext2_on` | Start a recovery pass with ext pointer detection on a 1 KiB grid |
 | `partition_none,blocksize,1024,options,mode_ext2,search` | Check for ext2/3 pointer blocks on a 1 KiB grid |
 | `partition_none,ext2_group,0,ext2_group,2,search` | Groups 0 and 2 on a whole-image ext volume |
 | `partition_i386,1,ext2_inode,1993,freespace,search` | Free runs in the group containing inode 1993 on slot 1 |
@@ -22,7 +25,7 @@ rescue recover disk.img -o saved --photorec-cmd 'partition_gpt,3,blocksize,4096,
 rescue /d saved /cmd disk.img 'partition_none,search'
 ```
 
-Choose one recovery command and a new destination. The last form is a positional alias for `recover`. It writes directly into the named new directory. Unlike PhotoRec's numbered directories, a previous directory is never reused. The CLI's `--sector-size` sets the table reader's sector size for `--photorec-cmd`. Use `--alignment` for the corresponding start grid outside scripts. All grids are relative to the chosen volume origin even in a free-space scan.
+Choose one recovery command and a new destination. The last form is a positional alias for `recover`. Both `/d` and `-d` work with `/cmd`. Rescue writes directly into the named new directory and never reuses a previous directory. The CLI's `--sector-size` sets the table reader's sector size for `--photorec-cmd`. Use `--alignment` for the corresponding start grid outside scripts.
 
 MCP clients can supply `photorec_cmd` on `rescue_scan` or `rescue_recover`. The former always runs a dry scan. The latter requires the normal output grant. Use `rescue::photorec_cmd::parse(script)?.resolve(image, 512, cancel)?` for resolved Rust options.
 
@@ -42,8 +45,10 @@ explicitly scan a whole image. A missing explicit slot is an error.
   Use a decimal power of two from 512 through 65536. For ext group or inode
   selections the default is the filesystem block size. With `mode_ext2`
   alone, Rescue also uses the primary superblock on a recognized ext
-  volume. Otherwise it searches byte by byte and uses 512-byte units for
-  fragment checks. Specify the block size when the volume is damaged.
+  volume. Otherwise a script with `geometry`, `options,expert` or a direct
+  recovery pass uses the search sector size. Ordinary scans search byte by
+  byte and use 512-byte units for fragment checks. Specify the block size
+  when the volume is damaged.
 - `ext2_group,N` and `ext2_inode,N` select [whole block groups](ext-search.md)
   on ext2, ext3 and ext4. Repeat the directive before each decimal number.
   Use either group numbers or inode numbers in one script. Repeated numbers
@@ -56,11 +61,63 @@ explicitly scan a whole image. A missing explicit slot is an error.
   [fragment search](fragments.md) and `paranoid` disables it. Both retain
   Rescue’s format checks. `mode_ext2` enables indirect block detection
   independently of `paranoid_bf`. These approximate the upstream options.
-- End with exactly one `search`. Only printable ASCII without spaces is
+- `options,lowmem` limits the scanner to one worker and chunks of at most
+  256 KiB, plus the overlap needed for signatures. A smaller requested
+  `--chunk-size` still applies. Rust callers can use
+  `command.with_scan_buffers(threads, chunk_size)?` before `resolve`.
+  This reduces scan buffers only. Format checks, hit lists, fragment
+  searches and image caches use additional memory. Output quotas,
+  validation and the selected range still apply. The C low-memory option
+  discards old search records as it works.
+- `options,expert` uses the fixed search grid described above. It does not
+  prompt for FAT unformatting, a block size or a destination for remaining
+  bytes. Use [remaining](remaining.md) separately for the latter.
+- Include exactly one `search`. Only printable ASCII without spaces is
   allowed, up to 65,536 bytes. Empty tokens, repeated partition numbers,
-  repeated space or block size directives, an empty final format set and
-  unsupported commands fail validation. Interactive mode, geometry edits,
-  session files and disabling validation are unsupported.
+  repeated space, geometry or block size directives, an empty final format
+  set and unsupported commands fail validation. Interactive mode, session
+  import and `paranoid_no` remain unsupported.
+
+## Geometry and starting sector
+
+Use `geometry` once with one or more field and decimal value pairs. For
+example, `geometry,H,16,S,63,C,100,N,512` caps the image at 100 cylinders
+of 16 heads × 63 sectors × 512 bytes. `H` accepts 1 through 255 and `S`
+accepts a positive sector count per track. Unspecified values default to
+255 and 63. A positive `C` sets the cylinder count. By default Rescue
+rounds the number of complete sectors up to whole cylinders. The scan
+stays inside both the original partition and the real image. An empty
+intersection or overflowing byte address is an error.
+
+PhotoRec's [command handler](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/phcli.c)
+applies geometry **after** reading the partition table. The table reader
+uses `--sector-size` or 512. Then `N` can change the search sector size to
+512, 1024, 2048 or 4096 bytes. It leaves partition byte coordinates intact.
+When `blocksize` is smaller than `N`, multiple starts with the same extension
+in one sector can collide under PhotoRec’s sector-based filename scheme.
+Rescue keeps each recovered file separately.
+
+End the script with one of the following forms.
+
+| Ending | Behavior |
+| --- | --- |
+| `search` | Use the selected options from the partition start |
+| `search,SECTOR` | Use the supplied `blocksize` and begin at an absolute sector |
+| `search,status=ext2_on` or `search,status=ext2_off` | Start a recovery pass with indirect block checks on or off, overriding `mode_ext2` |
+| `search,status=ext2_on,SECTOR` or `search,status=ext2_off,SECTOR` | Begin the direct pass at an absolute sector |
+
+`SECTOR` counts from byte zero of the image in search sector units. It
+must land inside the selected range. A starting sector requires a
+contiguous whole-space search. Omit it with `freespace`, `ext2_group` or
+`ext2_inode`. The grid starts at this byte position when supplied. Otherwise
+the grid starts at the volume origin, including during free-space scans.
+An explicit starting sector excludes earlier bytes from the whole job.
+
+Direct passes use the search sector size unless a block size or ext target
+sets the grid. A fixed sector grid may differ from PhotoRec's automatic
+estimate from the first few headers. These are fresh searches. They do
+not load `photorec.ses`, reconstruct prior runs or switch to interactive
+mode. Use `--continue-from` for a previous Rescue recovery.
 
 ## Ext selection boundaries
 
@@ -135,7 +192,8 @@ and their type along with the other recovery settings.
 ## Reproduce the comparison
 
 Run from the repository root with a trusted build of the revision in
-[NOTICE](../NOTICE) and `mke2fs` from e2fsprogs on PATH.
+[NOTICE](../NOTICE) configured without ncurses and `mke2fs` from
+e2fsprogs on PATH. A curses build may prompt during the expert test.
 
 ```sh
 cargo test --lib photorec_cmd
@@ -145,11 +203,17 @@ REFERENCE_BIN=/path/to/testdisk/src cargo test --test photorec_cmd -- --include-
 Three scripts select a PNG, a BMP or both from a temporary raw image. Five
 more use synthetic ext2 geometry and distinct BMPs on and off the 1 KiB
 grid. They cover group zero, repeated and discontiguous targets, inode
-selection and a 512-byte override. Three PNG cases insert single and
-double-indirect patterns. A fourth uses `mke2fs` to allocate a PNG large
-enough to require both tables. The tests compare recovered bytes from
-PhotoRec, the Rust library and the default Rust CLI’s `/d … /cmd` form.
-They verify that inputs remain unchanged. The reference comparison uses volumes
-at offset zero and avoids inode multiples at group boundaries. It excludes
-free-space maps and damaged payloads. Run `cargo test --test fragments indirect`
-for additional Rust checks across all five supported families.
+selection and a 512-byte override. Five PNG cases exercise single and
+double-indirect patterns and direct pass selection. A sixth uses `mke2fs`
+to allocate a PNG large enough to require both tables. Eleven more scripts
+exercise low-memory and expert settings, geometry, original MBR slot
+boundaries and absolute search sectors.
+
+The tests compare recovered bytes from PhotoRec, the Rust library and the
+default Rust CLI’s `/d … /cmd` form and verify that inputs remain unchanged.
+Of 25 scripts, 24 match byte for byte. In the filename collision case,
+PhotoRec leaves six BMP files and both Rust interfaces preserve all eight.
+The ext comparisons use volumes at offset zero and avoid inode multiples
+at group boundaries. They exclude free-space maps and damaged payloads.
+Run `cargo test --test fragments indirect` for additional Rust checks across
+all five supported families.

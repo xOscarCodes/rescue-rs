@@ -1,7 +1,14 @@
 //! Parse PhotoRec recovery commands without opening an image or an output path.
-use crate::{Options, fragments, invalid};
+use crate::{Options, fragments, invalid, source::Snapshot, testdisk_cmd::Geometry};
 use serde::Deserialize;
-use std::{collections::BTreeSet, io, path::PathBuf, sync::OnceLock};
+use std::{
+    collections::BTreeSet,
+    io,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+const LOWMEM_CHUNK: usize = 256 * 1024;
 
 /// Repeated directives of the same kind select a union of ext block groups.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,14 +35,70 @@ pub struct Command {
     pub partition: Option<u32>,
     /// Explicit search alignment in bytes.
     pub block_size: Option<u64>,
+    /// Applied to the search after the partition table has been read.
+    pub geometry: Geometry,
+    /// Request one worker with a smaller scan buffer.
+    pub lowmem: bool,
+    /// Use a fixed search grid without an interactive prompt.
+    pub expert: bool,
+    /// Start directly in an ext2_on or ext2_off recovery pass.
+    pub direct_pass: bool,
+    /// Absolute sector following search or the pass name.
+    pub start_sector: Option<u64>,
 }
 
 impl Command {
+    /// Apply caller overrides without increasing a smaller buffer requested by
+    /// the caller or allowing invalid values to disappear under a lowmem cap.
+    pub fn with_scan_buffers(mut self, threads: usize, chunk_size: usize) -> io::Result<Self> {
+        if !(1..=32).contains(&threads) || chunk_size == 0 {
+            return Err(invalid("use 1..=32 threads and a positive chunk size"));
+        }
+        self.options.threads = if self.lowmem { 1 } else { threads };
+        self.options.chunk_size = if self.lowmem {
+            chunk_size.min(LOWMEM_CHUNK)
+        } else {
+            chunk_size
+        };
+        Ok(self)
+    }
+
+    fn grid(&mut self, size: u64) {
+        self.options.alignment = Some(size as u32);
+        self.options.fragment_block_size = size;
+    }
+
+    fn search_end(&self, image: &Path, sector: u64, end: u64) -> io::Result<u64> {
+        let geometry = self.geometry;
+        if geometry == Geometry::default() {
+            return Ok(end);
+        }
+        let track = geometry.sectors.unwrap_or(63);
+        let heads = geometry.heads.unwrap_or(255);
+        // Command fields can also be supplied directly by library callers.
+        if !matches!(sector, 512 | 1024 | 2048 | 4096) || !(1..=255).contains(&heads) || track == 0
+        {
+            return Err(invalid("invalid PhotoRec geometry"));
+        }
+        let cylinder = u64::from(heads) * u64::from(track);
+        let cylinders = match geometry.cylinders {
+            Some(n) => u64::from(n),
+            // geometry.c rounds the number of complete sectors up to whole
+            // cylinders. Only a partial last sector could get clipped here.
+            None if end.is_multiple_of(sector) => return Ok(end),
+            None => (Snapshot::open(image)?.size / sector).div_ceil(cylinder),
+        };
+        let capacity = cylinders
+            .checked_mul(cylinder * sector)
+            .ok_or_else(|| invalid("PhotoRec geometry exceeds the byte address range"))?;
+        Ok(end.min(capacity))
+    }
+
     /// Resolve the requested table slot on the named, stable image. Restrict
     /// subsequent scanning to that range. A missing explicit slot is an error.
     pub fn resolve(
         mut self,
-        image: &std::path::Path,
+        image: &Path,
         sector: u32,
         cancel: &crate::Cancel,
     ) -> io::Result<Options> {
@@ -44,12 +107,27 @@ impl Command {
             Some(n) => crate::disk::select_partition(image, sector, scheme, n, cancel)?,
             None => crate::disk::default_partition(image, sector, scheme, cancel)?,
         };
-        self.options.offset = p.offset;
-        self.options.length = Some(p.size);
+        // phcli.c changes geometry after init_list_part. Sector numbers from
+        // the script use the new units, but the partition retains its original
+        // byte coordinates. init_search_space also clips to the real disk.
+        let sector = u64::from(self.geometry.sector_size.unwrap_or(sector));
+        let end = self.search_end(image, sector, p.offset + p.size)?;
+        let start = match self.start_sector {
+            Some(n) => n
+                .checked_mul(sector)
+                .ok_or_else(|| invalid("PhotoRec start sector overflow"))?,
+            None => p.offset,
+        };
+        if start < p.offset || start >= end {
+            return Err(invalid("PhotoRec search starts outside the selected range"));
+        }
+        self.options.offset = start;
+        self.options.length = Some(end - start);
         // An unrestricted ext scan can still use the primary superblock
         // for its allocation unit. Reading group zero does not select it.
         let infer_ext = self.options.mode_ext2
             && self.block_size.is_none()
+            && !self.direct_pass
             && matches!(p.filesystem.as_deref(), Some("ext2" | "ext3" | "ext4"));
         if self.options.ext_selection.is_some() || infer_ext {
             let (groups, inodes) = self
@@ -58,18 +136,20 @@ impl Command {
                 .as_ref()
                 .map_or((&[0u64][..], &[][..]), ExtSelection::targets);
             let ranges = crate::ext::target_ranges_in(
-                &crate::source::Snapshot::open(image)?,
+                &Snapshot::open(image)?,
                 p.offset,
-                Some(p.size),
+                Some(end - p.offset),
                 groups,
                 inodes,
                 cancel,
             )?;
             if self.block_size.is_none() {
-                let size = ranges[0].block_size;
-                self.options.alignment = Some(size as u32);
-                self.options.fragment_block_size = size;
+                self.grid(ranges[0].block_size);
             }
+        } else if self.block_size.is_none()
+            && (self.expert || self.direct_pass || self.geometry != Geometry::default())
+        {
+            self.grid(sector);
         }
         Ok(self.options)
     }
@@ -160,15 +240,18 @@ fn fileopt(
     Ok(())
 }
 
-fn options(words: &mut &[&str], opts: &mut Options) -> io::Result<()> {
+fn options(words: &mut &[&str], cmd: &mut Command) -> io::Result<()> {
     let before = words.len();
     while let Some((&option, rest)) = words.split_first() {
         match option {
-            "keep_corrupted_file" => opts.partial = true,
-            "keep_corrupted_file_no" => opts.partial = false,
-            "mode_ext2" => opts.mode_ext2 = true,
-            "paranoid_bf" => opts.fragments = true,
-            "paranoid" => opts.fragments = false,
+            "keep_corrupted_file" => cmd.options.partial = true,
+            "keep_corrupted_file_no" => cmd.options.partial = false,
+            "mode_ext2" => cmd.options.mode_ext2 = true,
+            "paranoid_bf" => cmd.options.fragments = true,
+            "paranoid" => cmd.options.fragments = false,
+            "paranoid_no" => return Err(invalid("disabling PhotoRec validation is unsupported")),
+            "lowmem" => cmd.lowmem = true,
+            "expert" => cmd.expert = true,
             _ => break,
         }
         *words = rest;
@@ -178,6 +261,37 @@ fn options(words: &mut &[&str], opts: &mut Options) -> io::Result<()> {
             "expected a supported PhotoRec option after options",
         ));
     }
+    Ok(())
+}
+
+fn search(mut tail: &[&str], cmd: &mut Command) -> io::Result<()> {
+    if let [pass @ ("status=ext2_on" | "status=ext2_off"), rest @ ..] = tail {
+        cmd.direct_pass = true;
+        cmd.options.mode_ext2 = *pass == "status=ext2_on";
+        tail = rest;
+    }
+    if tail.is_empty() {
+        return Ok(());
+    }
+    let [n] = tail else {
+        return Err(invalid("unsupported PhotoRec search arguments"));
+    };
+    let sector = n
+        .parse::<u64>()
+        .ok()
+        .filter(|_| !n.starts_with('+'))
+        .ok_or_else(|| invalid("expected an absolute PhotoRec search sector"))?;
+    if cmd.options.unallocated || cmd.options.ext_selection.is_some() {
+        return Err(invalid(
+            "search sector requires a contiguous whole-space scan",
+        ));
+    }
+    if !cmd.direct_pass && cmd.block_size.is_none() {
+        return Err(invalid(
+            "search sector requires blocksize or a direct recovery pass",
+        ));
+    }
+    cmd.start_sector = Some(sector);
     Ok(())
 }
 
@@ -197,9 +311,10 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
         ));
     }
     let tokens: Vec<_> = script.split(',').collect();
-    let Some((&"search", mut words)) = tokens.split_last() else {
-        return Err(invalid("PhotoRec command must end in search"));
+    let Some(index) = tokens.iter().position(|&t| t == "search") else {
+        return Err(invalid("PhotoRec command requires search"));
     };
+    let mut words = &tokens[..index];
     let mut cmd = Command {
         options: Options {
             extended: true,
@@ -209,6 +324,11 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
         scheme: None,
         partition: None,
         block_size: None,
+        geometry: Geometry::default(),
+        lowmem: false,
+        expert: false,
+        direct_pass: false,
+        start_sector: None,
     };
     if let Some((&first, rest)) = words.split_first()
         && first.starts_with("partition_")
@@ -231,7 +351,13 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
         words = rest;
         match word {
             "fileopt" => fileopt(&mut words, &mut enabled, custom)?,
-            "options" => options(&mut words, &mut cmd.options)?,
+            "options" => options(&mut words, &mut cmd)?,
+            "geometry" => {
+                if cmd.geometry != Geometry::default() {
+                    return Err(invalid("duplicate PhotoRec geometry"));
+                }
+                cmd.geometry = crate::testdisk_cmd::geometry(&mut words)?;
+            }
             "ext2_group" | "ext2_inode" => {
                 cmd.options.mode_ext2 = true;
                 let Some((&value, rest)) = words.split_first() else {
@@ -271,8 +397,7 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
                 if cmd.block_size.replace(n).is_some() {
                     return Err(invalid("duplicate PhotoRec blocksize"));
                 }
-                cmd.options.alignment = Some(n as u32);
-                cmd.options.fragment_block_size = n;
+                cmd.grid(n);
                 words = rest;
             }
             n if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
@@ -310,7 +435,9 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
     }
     cmd.options.formats = enabled.into_iter().map(String::from).collect();
     cmd.options.unallocated = space.unwrap_or(false);
-    Ok(cmd)
+    search(&tokens[index + 1..], &mut cmd)?;
+    let (threads, chunk) = (cmd.options.threads, cmd.options.chunk_size);
+    cmd.with_scan_buffers(threads, chunk)
 }
 
 #[cfg(test)]
@@ -396,6 +523,51 @@ mod tests {
     }
 
     #[test]
+    fn lowmem_caps_only_the_scanner_and_preserves_smaller_buffers() {
+        let cmd =
+            parse("options,paranoid_bf,expert,lowmem,options,keep_corrupted_file,search").unwrap();
+        assert!(cmd.expert && cmd.lowmem && cmd.options.fragments && cmd.options.partial);
+        assert_eq!(
+            (cmd.options.threads, cmd.options.chunk_size),
+            (1, LOWMEM_CHUNK)
+        );
+        let opts = cmd.clone().with_scan_buffers(32, 16 << 20).unwrap().options;
+        assert_eq!((opts.threads, opts.chunk_size), (1, LOWMEM_CHUNK));
+        let opts = cmd.clone().with_scan_buffers(2, 2047).unwrap().options;
+        assert_eq!((opts.threads, opts.chunk_size), (1, 2047));
+        for (threads, size) in [(0, 2047), (33, 2047), (2, 0)] {
+            assert!(cmd.clone().with_scan_buffers(threads, size).is_err());
+        }
+        let opts = parse("search")
+            .unwrap()
+            .with_scan_buffers(2, 3 << 20)
+            .unwrap()
+            .options;
+        assert_eq!((opts.threads, opts.chunk_size), (2, 3 << 20));
+    }
+
+    #[test]
+    fn sector_units_and_direct_pass_are_independent_of_blocksize() {
+        let cmd = parse("partition_i386,geometry,H,8,S,32,C,100,N,4096,2,blocksize,1024,options,mode_ext2,search,status=ext2_off,65").unwrap();
+        assert_eq!(cmd.partition, Some(2));
+        assert_eq!(
+            cmd.geometry,
+            Geometry {
+                heads: Some(8),
+                sectors: Some(32),
+                cylinders: Some(100),
+                sector_size: Some(4096),
+            }
+        );
+        assert_eq!(cmd.block_size, Some(1024));
+        assert_eq!(cmd.start_sector, Some(65));
+        assert!(cmd.direct_pass && !cmd.options.mode_ext2);
+        let cmd = parse("search,status=ext2_on").unwrap();
+        assert!(cmd.direct_pass && cmd.options.mode_ext2);
+        assert_eq!(cmd.start_sector, None);
+    }
+
+    #[test]
     fn reject_incomplete_ambiguous_or_unsupported_scripts() {
         for script in [
             "",
@@ -414,6 +586,36 @@ mod tests {
             "fileopt,search",
             "fileopt,png,enable,foo,search",
             "options,paranoid_no,search",
+            "options,expert,paranoid_no,paranoid,search",
+            "options,lowmem_no,search",
+            "options,expert_no,search",
+            "geometry,search",
+            "geometry,H,search",
+            "geometry,N,+512,search",
+            "geometry,N,256,search",
+            "geometry,H,0,search",
+            "geometry,H,256,search",
+            "geometry,C,0,search",
+            "geometry,S,0,search",
+            "geometry,C,4294967296,search",
+            "geometry,S,63,S,16,search",
+            "geometry,H,4,geometry,S,64,search",
+            "geometry,n,512,search",
+            "search,0",
+            "search,+1",
+            "search,status=ext2_on,-1",
+            "search,status=ext2_off,1,2",
+            "search,status=ext2_off,",
+            "search,status=ext2_off,1,inter",
+            "search,status=ext2_on_bf,1",
+            "search,status=ext2_off_save_everything,1",
+            "search,status=unformat",
+            "search,status=find_offset",
+            "search,18446744073709551616",
+            "blocksize,512,search,+1",
+            "blocksize,512,freespace,search,0",
+            "blocksize,512,ext2_group,1,search,4",
+            "ext2_inode,3,search,status=ext2_on,4",
             "blocksize,search",
             "blocksize,512,blocksize,512,search",
             "blocksize,513,search",

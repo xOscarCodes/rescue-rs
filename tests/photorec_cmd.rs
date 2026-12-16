@@ -41,6 +41,16 @@ fn compare_files(
     expected: Vec<&[u8]>,
     reference: bool,
 ) -> Vec<rescue::Fragment> {
+    compare_recovery(bytes, script, &expected, &expected, reference)
+}
+
+fn compare_recovery(
+    bytes: &[u8],
+    script: &str,
+    expected: &[&[u8]],
+    pinned_expected: &[&[u8]],
+    reference: bool,
+) -> Vec<rescue::Fragment> {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path();
     let src = base.join("fixture.img");
@@ -81,7 +91,7 @@ fn compare_files(
             .map(|p| fs::read(p).unwrap())
             .collect();
         other.sort();
-        assert_eq!(files, other, "{script}");
+        assert_eq!(other, pinned_expected, "{script}");
         #[cfg(feature = "cli")]
         {
             let res = Command::new(env!("CARGO_BIN_EXE_rescue"))
@@ -104,7 +114,7 @@ fn compare_files(
                 })
                 .collect();
             recovered.sort();
-            assert_eq!(other, recovered, "{script}");
+            assert_eq!(files, recovered, "{script}");
         }
     }
     assert_eq!(fs::read(src).unwrap(), bytes);
@@ -120,6 +130,164 @@ fn script_selects_exact_files() {
 #[ignore = "requires a trusted pinned PhotoRec build in REFERENCE_BIN"]
 fn compare_photorec_cmd() {
     compare(true);
+}
+
+// A 512-byte MBR with slot 1 spanning sectors 8..25. Include a bitmap
+// before that slot and files on the edges of two low-memory scan chunks.
+fn grid_fixture() -> Vec<u8> {
+    let mut image = vec![0; 600 * 1024];
+    image[450] = 0x83;
+    image[454..458].copy_from_slice(&8u32.to_le_bytes());
+    image[458..462].copy_from_slice(&17u32.to_le_bytes());
+    image[510..512].copy_from_slice(&[85, 170]);
+    for (id, at) in [
+        17,
+        512,
+        4096,
+        4608,
+        8192,
+        12288,
+        256 * 1024,
+        256 * 1024 + 512,
+        512 * 1024,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut bmp = ext_cmd::bmp();
+        bmp[197] = id as u8;
+        image[at..at + bmp.len()].copy_from_slice(&bmp);
+    }
+    image
+}
+
+fn compare_search_options(reference: bool) {
+    let image = grid_fixture();
+    let all_sectors = &[512, 4096, 4608, 8192, 12288, 262144, 262656, 524288][..];
+    let cases: &[(&str, &str, &[usize])] = &[
+        (
+            "none",
+            "options,lowmem,expert,keep_corrupted_file,keep_corrupted_file_no,paranoid_bf,paranoid,search",
+            all_sectors,
+        ),
+        (
+            "none",
+            "geometry,N,4096,search",
+            &[4096, 8192, 12288, 262144, 524288],
+        ),
+        (
+            "none",
+            "geometry,C,1,H,2,S,9,N,512,blocksize,512,search",
+            &all_sectors[..4],
+        ),
+        (
+            "none",
+            "geometry,N,4096,blocksize,512,search,65",
+            &all_sectors[7..],
+        ),
+        ("none", "blocksize,4096,search,1", &[512, 4608, 262656]),
+        (
+            "none",
+            "options,mode_ext2,search,status=ext2_off,16",
+            &all_sectors[3..],
+        ),
+        ("none", "search,status=ext2_on,16", &all_sectors[3..]),
+        ("i386,1", "geometry,N,4096,search", &[4096, 8192, 12288]),
+        (
+            "i386,1",
+            "geometry,C,1,H,1,S,17,blocksize,512,search",
+            &all_sectors[1..4],
+        ),
+        ("i386,1", "blocksize,512,search,16", &[8192, 12288]),
+    ];
+    for &(partition, options, offsets) in cases {
+        let script =
+            format!("partition_{partition},fileopt,everything,disable,bmp,enable,{options}");
+        let expected = offsets.iter().map(|&i| &image[i..i + 198]).collect();
+        compare_files(&image, &script, expected, reference);
+    }
+
+    // photorec.c:set_filename uses the sector number. When two BMPs occupy
+    // the same 4 KiB sector, only the second remains in the reference build.
+    // Rescue keeps both files with distinct names and absolute byte offsets.
+    let script =
+        "partition_none,fileopt,everything,disable,bmp,enable,geometry,N,4096,blocksize,512,search";
+    let files: Vec<_> = all_sectors.iter().map(|&i| &image[i..i + 198]).collect();
+    let pinned = [files[0], files[2], files[3], files[4], files[6], files[7]];
+    compare_recovery(&image, script, &files, &pinned, reference);
+}
+
+#[test]
+fn script_honors_geometry_and_absolute_start_sectors() {
+    compare_search_options(false);
+}
+
+#[test]
+fn lowmem_preserves_byte_search_and_expert_uses_the_table_sector_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("disk.dd");
+    fs::write(&image, grid_fixture()).unwrap();
+    let cancel = Cancel::default();
+    for (mode, alignment, count) in [("lowmem", None, 9), ("lowmem,expert", Some(4096), 5)] {
+        let script =
+            format!("partition_none,fileopt,everything,disable,bmp,enable,options,{mode},search");
+        let opts = photorec_cmd::parse(&script)
+            .unwrap()
+            .resolve(&image, 4096, &cancel)
+            .unwrap();
+        assert_eq!(opts.alignment, alignment);
+        assert_eq!(
+            run(&image, None, &opts, &cancel, |_| {}).unwrap().files,
+            count
+        );
+    }
+}
+
+#[test]
+fn implicit_cylinders_round_complete_sectors_and_never_expand_the_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("partial.dd");
+    fs::write(&image, [0u8; 1025]).unwrap();
+    for (sectors, length) in [(2, 1024), (3, 1025)] {
+        let script = format!("partition_none,geometry,H,1,S,{sectors},search");
+        let opts = photorec_cmd::parse(&script)
+            .unwrap()
+            .resolve(&image, 512, &Cancel::default())
+            .unwrap();
+        assert_eq!(opts.length, Some(length));
+    }
+}
+
+#[test]
+#[ignore = "requires a trusted noninteractive pinned PhotoRec build in REFERENCE_BIN"]
+fn compare_photorec_search_options() {
+    compare_search_options(true);
+}
+
+#[test]
+fn script_rejects_out_of_range_starts_and_geometry_before_scanning() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("disk.dd");
+    fs::write(&image, grid_fixture()).unwrap();
+    for args in [
+        "blocksize,512,search,7",
+        "blocksize,512,search,25",
+        "geometry,N,4096,search,status=ext2_on,4",
+        "geometry,H,1,S,8,C,1,search",
+        "geometry,H,255,S,2147483647,C,2147483647,N,4096,search",
+        "blocksize,512,search,18446744073709551615",
+    ] {
+        let script = format!("partition_i386,1,{args}");
+        let err = photorec_cmd::parse(&script)
+            .unwrap()
+            .resolve(&image, 512, &Cancel::default())
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{script}");
+    }
+    fs::write(&image, ext_cmd::volume()).unwrap();
+    let cmd =
+        photorec_cmd::parse("partition_none,geometry,H,1,S,512,C,1,ext2_group,0,search").unwrap();
+    assert!(cmd.resolve(&image, 512, &Cancel::default()).is_err());
 }
 
 #[test]
@@ -189,12 +357,30 @@ fn cli_supports_classic_syntax_and_never_writes_for_an_invalid_script() {
         .join("--not-a-flag")
         .join(event["data"]["filename"].as_str().unwrap());
     assert_eq!(fs::read(saved).unwrap(), image[4096..4165]);
+    let alias = run(&["-d", "alias", "/cmd", "source.img", script]);
+    assert!(
+        alias.status.success(),
+        "{}",
+        String::from_utf8_lossy(&alias.stderr)
+    );
+    assert_eq!(
+        fs::read(
+            dir.path()
+                .join("alias")
+                .join(event["data"]["filename"].as_str().unwrap())
+        )
+        .unwrap(),
+        image[4096..4165]
+    );
     for bad in [
         "partition_none,advanced,list",
         "partition_gpt,4,search",
         "partition_none,1,search",
         "partition_none,fileopt,everything,disable,search",
         "partition_none,search,write",
+        "partition_none,geometry,H,256,search",
+        "partition_none,blocksize,512,search,272",
+        "partition_none,options,lowmem,paranoid_no,search",
     ] {
         assert!(
             !run(&["/d", "bad", "/cmd", "source.img", bad])
@@ -216,6 +402,67 @@ fn cli_supports_classic_syntax_and_never_writes_for_an_invalid_script() {
         .success()
     );
     assert_eq!(fs::read(dir.path().join("source.img")).unwrap(), image);
+}
+
+#[cfg(feature = "cli")]
+#[test]
+fn cli_lowmem_caps_native_scan_buffers_and_retains_output_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("source.img"), grid_fixture()).unwrap();
+    let run = |dst: &str, lowmem: bool, extra: &[&str]| {
+        let mode = if lowmem { "options,lowmem," } else { "" };
+        let script = format!(
+            "partition_none,fileopt,everything,disable,bmp,enable,{mode}blocksize,512,search"
+        );
+        Command::new(env!("CARGO_BIN_EXE_rescue"))
+            .current_dir(root)
+            .args([
+                "--quiet",
+                "recover",
+                "source.img",
+                "-o",
+                dst,
+                "--photorec-cmd",
+                &script,
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    // With 32 workers these chunks would exceed the ordinary 256 MiB limit.
+    let large = ["--chunk-size", "16777216", "--threads", "32"];
+    assert!(!run("oversize", false, &large).status.success());
+    assert!(!root.join("oversize").exists());
+    let capped = run("capped", true, &large);
+    assert!(
+        capped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&capped.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("capped/manifest.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        8
+    );
+    for bad in [
+        ["--threads", "33"],
+        ["--threads", "0"],
+        ["--chunk-size", "0"],
+    ] {
+        assert!(!run("invalid", true, &bad).status.success());
+        assert!(!root.join("invalid").exists());
+    }
+    assert!(!run("limited", true, &["--max-files", "1"]).status.success());
+    assert_eq!(
+        fs::read_to_string(root.join("limited/manifest.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
 }
 
 fn compare_ext(reference: bool) {
@@ -358,10 +605,16 @@ fn indirect_png(size: usize) -> Vec<u8> {
 
 fn compare_indirect(reference: bool) {
     let png = indirect_png(23 * 1024);
-    for (options, count) in [
-        ("options,mode_ext2,blocksize,1024", 1),
-        ("ext2_group,1", 2),
-        ("ext2_inode,17", 3),
+    for (options, count, recover) in [
+        ("options,mode_ext2,blocksize,1024,search", 1, true),
+        ("ext2_group,1,search", 2, true),
+        ("ext2_inode,17,search", 3, true),
+        ("blocksize,1024,search,status=ext2_on", 1, true),
+        (
+            "options,mode_ext2,blocksize,1024,search,status=ext2_off",
+            1,
+            false,
+        ),
     ] {
         let mut bytes = ext_cmd::volume();
         let pos = ext_cmd::GROUP + 8192;
@@ -377,9 +630,13 @@ fn compare_indirect(reference: bool) {
             physical.splice(at * 1024..at * 1024, pointers);
         }
         bytes[pos..pos + physical.len()].copy_from_slice(&physical);
-        let script =
-            format!("partition_none,fileopt,everything,disable,png,enable,{options},search");
-        compare_files(&bytes, &script, vec![&png], reference);
+        let script = format!("partition_none,fileopt,everything,disable,png,enable,{options}");
+        let expected = if recover {
+            vec![png.as_slice()]
+        } else {
+            vec![]
+        };
+        compare_files(&bytes, &script, expected, reference);
     }
 }
 
