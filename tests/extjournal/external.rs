@@ -343,3 +343,52 @@ pub(super) fn prepare(dir: &std::path::Path, bs: usize, open: &str) -> io::Resul
         "set_super_value journal_uuid {ID}\nset_super_value journal_dev 1\nfeature has_journal\n{open} -f journal.img"
     ))
 }
+
+#[test]
+fn selected_ext_replay_bounds_the_volume_but_keeps_the_whole_disk() -> io::Result<()> {
+    use rescue::{disk::inspect_scoped, filesystem::replay_selected};
+    for external in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("disk");
+        let journal = dir.path().join("journal");
+        let dest = dir.path().join("copy");
+        let (mut disk, raw) = pair(true);
+        let other = if external {
+            fs::write(&journal, &raw)?;
+            Some(journal.as_path())
+        } else {
+            disk = fixture(true);
+            None
+        };
+        let cancel = Cancel::default();
+        disk[..512].fill(0);
+        disk[450] = 0x83;
+        disk[510..512].copy_from_slice(&[0x55, 0xaa]);
+        le(&mut disk, 454, (BASE / 512) as u32);
+        for blocks in [1, 128, 129] {
+            le(&mut disk, 458, (blocks * BS / 512) as u32);
+            fs::write(&src, &disk)?;
+            let (_, scopes) = inspect_scoped(&src, 512, false, &cancel)?;
+            assert_eq!(scopes.len(), 1);
+            let result = replay_selected(&src, other, &dest, &scopes[0], &cancel);
+            if blocks < 129 {
+                assert!(result.is_err());
+                assert!(!dest.exists());
+            } else {
+                result?;
+                let saved = fs::read(&dest)?;
+                assert_eq!(&saved[..BASE], &disk[..BASE]);
+                assert_eq!(&saved[block(129)..], &disk[block(129)..]);
+                assert_eq!(saved[block(66)], 0x66);
+                let replaced = dir.path().join("another-disk");
+                // A different image size is observable even on coarse timestamp filesystems.
+                fs::write(&replaced, &disk[..block(129)])?;
+                let stale = dir.path().join("stale");
+                assert!(replay_selected(&replaced, other, &stale, &scopes[0], &cancel).is_err());
+                assert!(!stale.exists());
+            }
+            assert_eq!(fs::read(&src)?, disk);
+        }
+    }
+    Ok(())
+}

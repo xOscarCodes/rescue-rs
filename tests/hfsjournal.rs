@@ -441,3 +441,36 @@ fn block_zero_can_update_the_volume_header_but_cannot_relocate_the_journal() -> 
     seal_payload(&mut disk);
     reject(&disk)
 }
+
+#[test]
+fn hfs_partition_replay_cannot_extend_into_the_next_volume() -> io::Result<()> {
+    use rescue::{disk::inspect_scoped, filesystem::replay_selected};
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk");
+    let dest = dir.path().join("copy");
+    let cancel = Cancel::default();
+    let mut disk = simple(Big);
+    disk[..512].fill(0);
+    disk[450] = 0xaf;
+    disk[510..512].copy_from_slice(&[0x55, 0xaa]);
+    disk[454..458].copy_from_slice(&((BASE / 512) as u32).to_le_bytes());
+    for size in [VOLUME - 512, VOLUME] {
+        disk[458..462].copy_from_slice(&((size / 512) as u32).to_le_bytes());
+        fs::write(&src, &disk)?;
+        let (_, scopes) = inspect_scoped(&src, 512, false, &cancel)?;
+        assert_eq!(scopes.len(), 1);
+        let result = replay_selected(&src, None, &dest, &scopes[0], &cancel);
+        if size < VOLUME {
+            assert!(result.is_err());
+            assert!(!dest.exists());
+        } else {
+            result?;
+            let saved = fs::read(&dest)?;
+            assert_eq!(&saved[..BASE], &disk[..BASE]);
+            assert_eq!(&saved[BASE + VOLUME..], &disk[BASE + VOLUME..]);
+            assert_eq!(saved[BASE + TARGET], 0xa3);
+        }
+        assert_eq!(fs::read(&src)?, disk);
+    }
+    Ok(())
+}

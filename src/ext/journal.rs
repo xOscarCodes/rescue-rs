@@ -286,7 +286,8 @@ pub fn replay_journal(
     base: u64,
     cancel: &Cancel,
 ) -> io::Result<JournalReport> {
-    replay_in(&Snapshot::open(image)?, dest, base, cancel)
+    let source = Snapshot::open(image)?;
+    replay_in(&source, None, dest, base, source.size, cancel)
 }
 
 /// Replay a matching, single-user ext3/ext4 journal_dev raw file into a
@@ -302,33 +303,31 @@ pub fn replay_external_journal(
 ) -> io::Result<JournalReport> {
     cancel.check()?;
     let source = Snapshot::open(image)?;
-    let journal = Snapshot::raw(journal)?;
-    if source.identity()? == journal.identity()? {
-        return Err(bad("expected separate filesystem and journal images"));
-    }
-    replay(&source, Some(&journal), dest, base, cancel)
+    replay_in(&source, Some(journal), dest, base, source.size, cancel)
 }
 
 pub(crate) fn replay_in(
     source: &Snapshot,
+    journal: Option<&Path>,
     dest: &Path,
     base: u64,
+    end: u64,
     cancel: &Cancel,
 ) -> io::Result<JournalReport> {
-    replay(source, None, dest, base, cancel)
-}
-
-fn replay(
-    source: &Snapshot,
-    external: Option<&Snapshot>,
-    dest: &Path,
-    base: u64,
-    cancel: &Cancel,
-) -> io::Result<JournalReport> {
+    let journal = journal.map(Snapshot::raw).transpose()?;
+    let external = journal.as_ref();
+    if let Some(other) = external
+        && source.identity()? == other.identity()?
+    {
+        return Err(bad("expected separate filesystem and journal images"));
+    }
     let view = external
         .map(|s| View::new(&s.file, 0, s.size, cancel))
         .transpose()?;
-    Journal::open(&Volume::open(source, base, cancel)?, view.clone())?;
+    Journal::open(
+        &Volume::open_source(&source.file, end, base, cancel)?,
+        view.clone(),
+    )?;
     let mut tmp = filesystem::stage(dest)?;
     let input = View::new(&source.file, 0, source.size, cancel)?;
     let mut input = io::BufReader::with_capacity(256 * 1024, input);
@@ -342,7 +341,7 @@ fn replay(
         journal.check()?;
     }
     let file = tmp.as_file();
-    let volume = Volume::open_source(file, source.size, base, cancel)?;
+    let volume = Volume::open_source(file, end, base, cancel)?;
     let journal = Journal::open(&volume, view)?;
     let report = journal.replay(file, base, &volume)?;
     journal.finish(file, base, &volume, &report, cancel)?;

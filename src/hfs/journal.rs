@@ -35,16 +35,21 @@ pub fn replay_journal(
     cancel: &Cancel,
 ) -> io::Result<JournalReport> {
     check_cancel(cancel)?;
-    replay_in(&Snapshot::open(image)?, dest, base, cancel)
+    let source = Snapshot::open(image)?;
+    replay_in(&source, dest, base, source.size, cancel)
 }
 pub(crate) fn replay_in(
     snapshot: &Snapshot,
     dest: &Path,
     base: u64,
+    end: u64,
     cancel: &Cancel,
 ) -> io::Result<JournalReport> {
     let source = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
-    let volume = source.suffix(base)?;
+    let length = end
+        .checked_sub(base)
+        .ok_or_else(|| bad("HFS+ volume starts outside image"))?;
+    let volume = View::new(&snapshot.file, base, length, cancel)?;
     let journal = Journal::open(&volume)?;
     let mut tmp = filesystem::stage(dest)?;
 

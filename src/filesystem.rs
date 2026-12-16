@@ -70,8 +70,11 @@ pub fn detect(image: &Path, base: u64, cancel: &Cancel) -> io::Result<Filesystem
 }
 
 pub(crate) fn detect_in(s: &Snapshot, base: u64, cancel: &Cancel) -> io::Result<Filesystem> {
-    let len = s
-        .size
+    detect_range(s, base, s.size, cancel)
+}
+
+fn detect_range(s: &Snapshot, base: u64, end: u64, cancel: &Cancel) -> io::Result<Filesystem> {
+    let len = end
         .checked_sub(base)
         .ok_or_else(|| invalid("volume is outside the image"))?;
     let v = View::new(&s.file, base, len, cancel)?;
@@ -114,9 +117,45 @@ pub fn replay_journal(
     cancel: &Cancel,
 ) -> io::Result<JournalReport> {
     let snapshot = Snapshot::open(image)?;
-    match detect_in(&snapshot, base, cancel)? {
-        Filesystem::Ext => ext::replay_in(&snapshot, dest, base, cancel).map(JournalReport::Ext),
-        Filesystem::Hfs => hfs::replay_in(&snapshot, dest, base, cancel).map(JournalReport::Hfs),
+    replay(&snapshot, None, dest, base, snapshot.size, cancel)
+}
+
+/// Replay on a whole-disk copy, restricting filesystem reads and journal targets
+/// to a partition from [disk::inspect_scoped]. Refuse a changed source. Supply a
+/// separate raw journal device image only for an external ext3/ext4 journal.
+pub fn replay_selected(
+    image: &Path,
+    journal: Option<&Path>,
+    dest: &Path,
+    scope: &disk::ScanScope,
+    cancel: &Cancel,
+) -> io::Result<JournalReport> {
+    cancel.check()?;
+    let snapshot = Snapshot::open(image)?;
+    let end = scope
+        .offset
+        .checked_add(scope.size)
+        .ok_or_else(|| invalid("partition outside image"))?;
+    scope.check(&snapshot, scope.offset, end, true)?;
+    replay(&snapshot, journal, dest, scope.offset, end, cancel)
+}
+
+fn replay(
+    snapshot: &Snapshot,
+    journal: Option<&Path>,
+    dest: &Path,
+    base: u64,
+    end: u64,
+    cancel: &Cancel,
+) -> io::Result<JournalReport> {
+    match detect_range(snapshot, base, end, cancel)? {
+        Filesystem::Ext => {
+            ext::replay_in(snapshot, journal, dest, base, end, cancel).map(JournalReport::Ext)
+        }
+        Filesystem::Hfs if journal.is_none() => {
+            hfs::replay_in(snapshot, dest, base, end, cancel).map(JournalReport::Hfs)
+        }
+        _ if journal.is_some() => Err(invalid("an external journal requires ext3 or ext4")),
         _ => Err(invalid("journal replay requires ext3, ext4, HFS+ or HFSX")),
     }
 }
