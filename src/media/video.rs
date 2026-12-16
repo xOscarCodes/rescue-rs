@@ -50,71 +50,10 @@ pub(super) fn asf(v: &View<'_>) -> Probe {
     found(v, ext, size)
 }
 
-// Read an EBML element ID and an explicit size. The ID keeps its marker.
-// Unknown lengths cannot delimit a contiguous file in a disk image.
-fn element(v: &View<'_>, mut p: u64) -> io::Result<Option<(u64, u64, u64)>> {
-    let mut id = 0;
-    let mut size = 0;
-    for (max, out) in [(4, &mut id), (8, &mut size)] {
-        let b = read::<1>(v, p)?[0];
-        let len = 1 + b.leading_zeros();
-        require!(len <= max);
-        *out = u64::from(if max == 4 { b } else { b ^ (128 >> (len - 1)) });
-        p += 1;
-        for _ in 1..len {
-            *out = (*out << 8) + u64::from(read::<1>(v, p)?[0]);
-            p += 1;
-        }
-        require!(max == 4 || *out != (1 << (7 * len)) - 1);
-    }
-    Ok(Some((id, p, p + size)))
-}
+mod matroska;
 
 pub(super) fn matroska(v: &View<'_>) -> Probe {
-    let Some((_, mut p, end)) = element(v, 0)? else {
-        return Ok(None);
-    };
-    require!(end <= 65536);
-    let mut ext = None;
-    while p < end {
-        let Some((id, start, next)) = element(v, p)? else {
-            return Ok(None);
-        };
-        require!(next <= end);
-        if id == 0x4282 {
-            require!(ext.is_none());
-            ext = match next - start {
-                4 if &read::<4>(v, start)? == b"webm" => Some("webm"),
-                8 if &read::<8>(v, start)? == b"matroska" => Some("mkv"),
-                _ => return Ok(None),
-            };
-        }
-        p = next;
-    }
-    let Some(ext) = ext else { return Ok(None) };
-    let Some((0x18538067, mut p, end)) = element(v, end)? else {
-        return Ok(None);
-    };
-    let (mut info, mut tracks, mut cluster) = (false, false, false);
-    for _ in 0..1_000_000 {
-        if p == end {
-            break;
-        }
-        let Some((id, start, next)) = element(v, p)? else {
-            return Ok(None);
-        };
-        require!(next <= end);
-        match id {
-            0x1549a966 => info = next > start,
-            0x1654ae6b => tracks = next > start,
-            0x1f43b675 => cluster = next > start,
-            0x1a45dfa3 | 0x18538067 => return Ok(None),
-            _ => {}
-        }
-        p = next;
-    }
-    require!(p == end && info && tracks && cluster);
-    found(v, ext, end)
+    matroska::probe(v)
 }
 
 pub(super) fn flv(v: &View<'_>) -> Probe {

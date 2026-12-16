@@ -1,7 +1,8 @@
 use super::*;
 
 // ISO/IEC 11172-3 and 13818-3, Layer III only. Return a stable stream
-// identifier (version, sample rate) and the frame length including padding.
+// identifier (version, sample rate) and the padded frame length.
+// A zero length denotes a free-format header, whose spacing must be inferred.
 fn layer3(h: &[u8]) -> Option<(u64, u64)> {
     if h[0] != 255 || h[1] & 0xe6 != 0xe2 || h[3] & 3 == 2 {
         return None;
@@ -13,6 +14,9 @@ fn layer3(h: &[u8]) -> Option<(u64, u64)> {
         _ => return None,
     };
     let rate = [44100, 48000, 32000].get((h[2] >> 2 & 3) as usize)? / divisor;
+    if h[2] >> 4 == 0 {
+        return Some((rate, 0));
+    }
     let rates = if divisor == 1 {
         [
             32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
@@ -23,6 +27,69 @@ fn layer3(h: &[u8]) -> Option<(u64, u64)> {
     let kbps = rates.get(((h[2] >> 4) as usize).checked_sub(1)?)?;
     let factor = if divisor == 1 { 144000 } else { 72000 };
     Some((rate, factor * kbps / rate + u64::from(h[2] >> 1 & 1)))
+}
+
+// Return the padding of a compatible free-format header.
+fn free_header(h: &[u8], rate: u64, mono: bool) -> Option<usize> {
+    if layer3(h) != Some((rate, 0)) || (h[3] >> 6 == 3) != mono {
+        return None;
+    }
+    Some(usize::from(h[2] >> 1 & 1))
+}
+
+// Header, optional CRC and Layer III side information.
+fn overhead(h: &[u8]) -> usize {
+    let side = match (h[1] & 0x18 == 0x18, h[3] >> 6 == 3) {
+        (true, false) => 32,
+        (false, true) => 9,
+        _ => 17,
+    };
+    4 + 2 * usize::from(h[1] & 1 == 0) + side
+}
+
+// A single sync word in compressed data is weak evidence. Require two
+// subsequent compatible headers at the same unpadded distance. Read one
+// bounded window, even when many candidate sync words occur in a payload.
+fn free_frames(v: &View<'_>, mut p: u64, first: &[u8], rate: u64) -> Probe {
+    let mono = first[3] >> 6 == 3;
+    let pad = usize::from(first[2] >> 1 & 1);
+    // Up to 640 kbit/s. The largest window is at MPEG-2.5, 8 kHz.
+    let factor = if rate >= 32000 { 144000 } else { 72000 };
+    let max = (factor * 640 / rate) as usize;
+    let mut buf = [0; 2 * (5760 + 1) + 4];
+    let len = (v.len() - p).min((2 * (max + 1) + 4) as u64) as usize;
+    let data = &mut buf[..len];
+    v.read_at(p, data)?;
+    let Some(base) = memchr::memchr_iter(255, &data[..len.min(max + pad + 1)]).find_map(|second| {
+        if second < overhead(first) {
+            return None;
+        }
+        let h = data.get(second..second + 4)?;
+        let padding = free_header(h, rate, mono)?;
+        let base = second - pad;
+        let third = second + base + padding;
+        let next = data.get(third..third + 4)?;
+        let last_pad = free_header(next, rate, mono)?;
+        (base + padding >= overhead(h) && base + last_pad >= overhead(next)).then_some(base)
+    }) else {
+        return Ok(None);
+    };
+    for _ in 0..4_000_000 {
+        if v.len() - p < 4 {
+            return tagged(v, "mp3", p);
+        }
+        let h = read::<4>(v, p)?;
+        let Some(pad) = free_header(&h, rate, mono) else {
+            return tagged(v, "mp3", p);
+        };
+        let size = base + pad;
+        require!(size >= overhead(&h));
+        if size as u64 > v.len() - p {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        p += size as u64;
+    }
+    Ok(None)
 }
 
 fn adts(h: &[u8]) -> Option<(u64, u64)> {
@@ -63,7 +130,10 @@ pub(super) fn frames(v: &View<'_>, ext: &str) -> Probe {
         let Some((id, size)) = (if adts_audio { adts(&h) } else { layer3(&h) }) else {
             break;
         };
-        if stream.is_some_and(|s| s != id) {
+        if size == 0 && count == 0 {
+            return free_frames(v, p, &h, id);
+        }
+        if size == 0 || stream.is_some_and(|s| s != id) {
             break;
         }
         stream = Some(id);

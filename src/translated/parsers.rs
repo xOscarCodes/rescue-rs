@@ -438,13 +438,39 @@ pub(super) fn mrw(v: &View<'_>) -> Size {
     Ok(Some(header + (pixels * h[32] as u64).div_ceil(8)))
 }
 
+// NES 2.0 uses a 12-bit bank count or a size in bytes encoded as
+// 2^exponent * odd multiplier. PRG and CHR choose independently.
+fn rom_bytes(low: u8, high: u8, bank: u64) -> Option<u64> {
+    if high == 15 {
+        (1_u64 << (low >> 2)).checked_mul(u64::from(2 * (low & 3) + 1))
+    } else {
+        Some(((u64::from(high) << 8) | u64::from(low)) * bank)
+    }
+}
+
 pub(super) fn nes(v: &View<'_>) -> Size {
     let h = read::<16>(v, 0)?;
-    require!(h[4] != 0 && h[7] & 12 != 8);
     let trainer = if h[6] & 4 == 0 { 0 } else { 512 };
-    Ok(Some(
-        16 + trainer + h[4] as u64 * 16384 + h[5] as u64 * 8192,
-    ))
+    let upper = if h[7] & 12 == 8 {
+        // Byte 14 can indicate additional ROMs of unspecified lengths.
+        // Without their boundaries even a valid PRG/CHR sum is incomplete.
+        require!(h[12] & 0xfc == 0 && h[14] == 0 && h[15] & 0xc0 == 0);
+        require!(match h[7] & 3 {
+            1 => true,              // VS System
+            3 => h[13] & 0xf0 == 0, // Extended console type
+            _ => h[13] == 0,
+        });
+        h[9]
+    } else {
+        0
+    };
+    let Some(prg) = rom_bytes(h[4], upper & 15, 16384) else {
+        return Ok(None);
+    };
+    require!(prg > 0);
+    Ok(rom_bytes(h[5], upper >> 4, 8192)
+        .and_then(|chr| prg.checked_add(chr))
+        .and_then(|size| size.checked_add(16 + trainer)))
 }
 
 pub(super) fn oci(v: &View<'_>) -> Size {
