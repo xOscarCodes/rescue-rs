@@ -10,6 +10,7 @@ pub(super) enum Data {
     Blocks(Vec<Run>),
 }
 
+#[derive(PartialEq)]
 pub(super) struct Run {
     pub logical: u64,
     pub physical: u64,
@@ -18,6 +19,15 @@ pub(super) struct Run {
 
 impl Volume<'_> {
     pub(super) fn map(&self, inode: &Inode) -> io::Result<Data> {
+        self.map_with_allocations(inode).map(|(data, _)| data)
+    }
+
+    // Replay also needs to exclude indirect pointers and extent tree nodes
+    // from the set of writable destination blocks.
+    pub(super) fn map_with_allocations(
+        &self,
+        inode: &Inode,
+    ) -> io::Result<(Data, Vec<Range<u64>>)> {
         if inode.encrypted() || inode.flags & (0x4 | 0x100 | 0x200 | 0x200000) != 0 {
             return Err(unsupported(
                 "encrypted, compressed or extended-attribute inode",
@@ -33,7 +43,7 @@ impl Volume<'_> {
             if self.incompat & 0x8000 == 0 || inode.flags & EXTENTS != 0 {
                 return Err(bad("inconsistent ext inline data flags"));
             }
-            return inline_data(inode).map(Data::Inline);
+            return Ok((Data::Inline(inline_data(inode)?), Vec::new()));
         }
         let mut map = Mapper {
             volume: self,
@@ -91,7 +101,7 @@ impl Volume<'_> {
                 ));
             }
         }
-        Ok(Data::Blocks(map.runs))
+        Ok((Data::Blocks(map.runs), map.allocated))
     }
 }
 

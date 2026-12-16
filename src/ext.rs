@@ -1,6 +1,6 @@
-//! Read-only ext2, ext3 and ext4 directory traversal and inode-based export.
+//! Read-only ext2, ext3 and ext4 traversal, export and journal replay to a copy.
 //!
-//! See `docs/ext.md` for supported features, scan limits and deletion semantics.
+//! See `docs/ext.md` and `docs/extjournal.md` for supported features and limits.
 use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -10,11 +10,13 @@ use std::{
 };
 
 mod directory;
+mod journal;
 mod map;
 #[cfg(test)]
 mod tests;
 mod volume;
 
+pub use journal::{JournalReport, replay_journal};
 use map::Data;
 use volume::Volume;
 

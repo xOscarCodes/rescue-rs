@@ -113,11 +113,19 @@ fn has_superblock(sb: &[u8], group: u64) -> bool {
 
 impl<'a> Volume<'a> {
     pub(super) fn open(s: &'a Snapshot, base: u64, cancel: &'a Cancel) -> io::Result<Self> {
-        let len = s
-            .size
+        Self::open_source(&s.file, s.size, base, cancel)
+    }
+
+    pub(super) fn open_source(
+        file: &'a dyn crate::ImageSource,
+        size: u64,
+        base: u64,
+        cancel: &'a Cancel,
+    ) -> io::Result<Self> {
+        let len = size
             .checked_sub(base)
             .ok_or_else(|| invalid("volume starts outside image"))?;
-        let image = View::new(&s.file, base, len, cancel)?;
+        let image = View::new(file, base, len, cancel)?;
         let mut sb = [0u8; 1024];
         image.read_at(1024, &mut sb)?;
         let rev = le32(&sb, 76);
@@ -172,7 +180,7 @@ impl<'a> Volume<'a> {
         {
             return Err(bad("invalid ext volume geometry"));
         }
-        let image = View::new(&s.file, base, blocks * bs, cancel)?;
+        let image = View::new(file, base, blocks * bs, cancel)?;
         let count = (blocks - first_block).div_ceil(bpg);
         if count > 262_144 || inodes.div_ceil(ipg) != count {
             return Err(bad("invalid or excessive ext block group count"));
@@ -430,6 +438,10 @@ impl<'a> Volume<'a> {
         {
             return Err(bad("invalid or reserved ext inode number"));
         }
+        self.inode_bit(id)
+    }
+
+    fn inode_bit(&self, id: u64) -> io::Result<bool> {
         let g = &self.groups[((id - 1) / self.ipg) as usize];
         if g.flags & INODE_UNINIT != 0 {
             return Err(bad("uninitialized ext inode group"));
@@ -438,7 +450,23 @@ impl<'a> Volume<'a> {
     }
 
     pub(super) fn inode(&self, id: u64) -> io::Result<Inode> {
-        let deleted = !self.allocated(id)?;
+        self.read_inode(id, !self.allocated(id)?)
+    }
+
+    // Internal journal access must never relax the public export restrictions.
+    pub(super) fn journal_inode(&self) -> io::Result<Inode> {
+        let id = self.hidden[0];
+        if (id != 8 && id < self.first_inode)
+            || id > self.inodes
+            || self.hidden[1..].contains(&id)
+            || !self.inode_bit(id)?
+        {
+            return Err(bad("invalid or unallocated internal ext journal inode"));
+        }
+        self.read_inode(id, false)
+    }
+
+    fn read_inode(&self, id: u64, deleted: bool) -> io::Result<Inode> {
         let group = &self.groups[((id - 1) / self.ipg) as usize];
         let at = group.table * self.bs + ((id - 1) % self.ipg) * self.inode_size;
         self.charge(self.inode_size)?;

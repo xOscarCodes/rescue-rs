@@ -20,7 +20,7 @@ A deleted candidate must have a free inode bit, no links and a deletion timestam
 
 ## Limits
 
-* Modern Linux ext3/ext4 commonly clears file mappings or sizes on unlink. This reader cannot reconstruct erased metadata. It never replays the journal, substitutes a backup superblock or repairs the source. A dirty image may contain stale or inconsistent state. The bitmap does not prove exclusive ownership across all inodes.
+* Modern Linux ext3/ext4 commonly clears file mappings or sizes on unlink. This reader cannot reconstruct erased metadata. Listing and export use the on-disk state, which may be inconsistent after an unclean shutdown. For ext3 or ext4 you can [replay the internal journal to a separate whole-image copy](extjournal.md). The reader never substitutes a backup superblock or repairs the source. The bitmap does not prove exclusive ownership across all inodes.
 * Bigalloc, compressed layouts and unknown incompatible features are unsupported. No decryption, symlink following, special-file export, deleted directory traversal, ownership restoration, external xattr restoration or fs-verity authentication is performed. Encrypted subtrees are skipped.
 * Structural directory or volume failures can stop traversal. Individual files with bad or unsupported maps can be listed as unrecoverable. Empty deleted inodes are never exported.
 * Bounds include 262,144 groups, a 64 GiB logical file size, 512 MiB per directory, 65,536 mapping nodes and 262,144 stored allocation ranges or data runs per inode. Listing allows two million entry attempts, paths up to 4,096 bytes and 128 MiB of combined display paths. Scans also bound metadata reads and map work with a shared 32 GiB budget. The whole inode table scan can take time on large volumes.
