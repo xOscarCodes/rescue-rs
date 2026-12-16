@@ -34,6 +34,42 @@ pub struct Entry {
     pub directory: bool,
     /// The metadata and allocation checks passed. The content can still be damaged.
     pub recoverable: bool,
+    /// Potentially available clusters, rounded down. Only assessed for deleted streams.
+    pub recoverable_percent: Option<u8>,
+    /// Initialized logical bytes that would need replacing due to cluster reuse.
+    pub lost_bytes: Option<u64>,
+}
+
+/// Evidence for a deleted stream exported with permission to zero reused clusters.
+#[derive(Serialize, Debug, Clone)]
+pub struct PartialReport {
+    pub id: u64,
+    pub size: u64,
+    /// Cluster-based potential, including sparse holes.
+    pub recoverable_percent: u8,
+    /// Replacement zeros excluding sparse holes, uninitialized tails and slack.
+    pub lost_bytes: u64,
+    /// SHA-256 of the published bytes, including any replacement zeros.
+    pub sha256: String,
+}
+
+#[derive(Clone, Copy)]
+struct Potential {
+    percent: u8,
+    lost_bytes: u64,
+}
+
+impl Potential {
+    const FULL: Self = Self {
+        percent: 100,
+        lost_bytes: 0,
+    };
+}
+
+#[derive(Clone, Copy)]
+enum Policy {
+    Strict,
+    DeletedWithZeros,
 }
 
 fn bad(message: &'static str) -> io::Error {
@@ -366,7 +402,12 @@ impl<'a> Volume<'a> {
         Ok(format!("/{}", parts.join("/")))
     }
 
-    fn checked(&self, record: &Record, parts: Vec<&Attribute>) -> io::Result<Stream> {
+    fn checked(
+        &self,
+        record: &Record,
+        parts: Vec<&Attribute>,
+        policy: Policy,
+    ) -> io::Result<(Stream, Potential)> {
         if record.restricted
             || !self
                 .entries
@@ -374,7 +415,7 @@ impl<'a> Volume<'a> {
         {
             return Err(bad("protected file or inconsistent MFT allocation"));
         }
-        let data = Stream::decode(self.layout, parts, false)?;
+        let mut data = Stream::decode(self.layout, parts, false)?;
         if data.size > 1 << 40 {
             return Err(bad("NTFS export exceeds 1 TiB limit"));
         }
@@ -384,10 +425,21 @@ impl<'a> Volume<'a> {
         {
             return Err(bad("NTFS file overlaps allocation metadata"));
         }
-        if !data.allocated_as(&self.disk, &self.clusters, !record.deleted)? {
-            return Err(bad("NTFS clusters already reused or allocation mismatch"));
-        }
-        Ok(data)
+        let potential = match policy {
+            Policy::Strict => {
+                if !data.allocated_as(&self.disk, &self.clusters, !record.deleted)? {
+                    return Err(bad("NTFS clusters already reused or allocation mismatch"));
+                }
+                Potential::FULL
+            }
+            Policy::DeletedWithZeros => {
+                if !record.deleted {
+                    return Err(invalid("partial recovery requires a deleted NTFS stream"));
+                }
+                data.mask_reused(&self.disk, &self.clusters, self.layout.cluster)?
+            }
+        };
+        Ok((data, potential))
     }
 }
 
@@ -431,7 +483,17 @@ pub(crate) fn list_in(
             } else {
                 parts.iter().find(|a| a.vcn() == 0).map_or(0, |a| a.size())
             };
-            let recoverable = !directory && optional(v.checked(&record, parts))?.is_some();
+            let policy = if record.deleted {
+                Policy::DeletedWithZeros
+            } else {
+                Policy::Strict
+            };
+            let potential = if directory {
+                None
+            } else {
+                optional(v.checked(&record, parts, policy))?.map(|(_, p)| p)
+            };
+            let deleted = potential.filter(|_| record.deleted);
             visit(Entry {
                 id: number | (ordinal as u64) << 32,
                 path: if ordinal == 0 {
@@ -442,7 +504,9 @@ pub(crate) fn list_in(
                 deleted: record.deleted,
                 directory,
                 size,
-                recoverable,
+                recoverable: potential.is_some_and(|p| p.percent == 100),
+                recoverable_percent: deleted.map(|p| p.percent),
+                lost_bytes: deleted.map(|p| p.lost_bytes),
             });
         }
     }
@@ -469,6 +533,46 @@ pub(crate) fn recover_in(
     destination: &Path,
     cancel: &Cancel,
 ) -> io::Result<String> {
+    export(snapshot, base, id, destination, cancel, Policy::Strict).map(|r| r.sha256)
+}
+
+/// Export one deleted stream, filling reused clusters with zeros without reading them.
+/// Refuses streams with zero percent potential or partially reused compressed data.
+pub fn recover_partial(
+    image: &Path,
+    base: u64,
+    id: u64,
+    destination: &Path,
+    cancel: &Cancel,
+) -> io::Result<PartialReport> {
+    recover_partial_in(&Snapshot::open(image)?, base, id, destination, cancel)
+}
+
+pub(crate) fn recover_partial_in(
+    snapshot: &Snapshot,
+    base: u64,
+    id: u64,
+    destination: &Path,
+    cancel: &Cancel,
+) -> io::Result<PartialReport> {
+    export(
+        snapshot,
+        base,
+        id,
+        destination,
+        cancel,
+        Policy::DeletedWithZeros,
+    )
+}
+
+fn export(
+    snapshot: &Snapshot,
+    base: u64,
+    id: u64,
+    destination: &Path,
+    cancel: &Cancel,
+    policy: Policy,
+) -> io::Result<PartialReport> {
     let v = Volume::open(snapshot, base, cancel)?;
     let number = id & u32::MAX as u64;
     let ordinal = (id >> 32) as usize;
@@ -483,7 +587,10 @@ pub(crate) fn recover_in(
         .into_iter()
         .nth(ordinal)
         .ok_or_else(|| invalid("NTFS stream not found"))?;
-    let stream = v.checked(&record, parts)?;
+    let (stream, potential) = v.checked(&record, parts, policy)?;
+    if potential.percent == 0 {
+        return Err(bad("zero percent NTFS recovery potential"));
+    }
     let mut output = filesystem::stage(destination)?;
     let mut hash = Sha256::new();
     let mut buf = vec![0; stream.block_size()];
@@ -497,7 +604,13 @@ pub(crate) fn recover_in(
         pos += len as u64;
     }
     filesystem::publish(output, destination, snapshot, cancel)?;
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(PartialReport {
+        id,
+        size: stream.size,
+        recoverable_percent: potential.percent,
+        lost_bytes: potential.lost_bytes,
+        sha256: format!("{:x}", hash.finalize()),
+    })
 }
 
 /// Report maximal unallocated cluster runs in disk order. The callback receives

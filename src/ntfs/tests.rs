@@ -523,3 +523,268 @@ fn stream_and_file_labels_cannot_insert_new_lines_or_bidi_controls() -> io::Resu
     assert_eq!(labels, ["/a�b�.txt", "/a�b�.txt:x�y"]);
     Ok(())
 }
+
+#[test]
+fn deleted_sparse_export_zeros_only_reused_initialized_bytes() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("volume");
+    let out = dir.path().join("out");
+    let mut v = fixture();
+    // The last run maps backwards and only its first 164 bytes were initialized.
+    for lcn in [101, 91] {
+        v[BASE + MAP * SECTOR + lcn / 8] |= 1 << (lcn % 8);
+    }
+    fs::write(&image, &v)?;
+    let base = BASE as u64;
+    let rows = scan(&image)?;
+    let old = rows.iter().find(|e| e.id == 18).unwrap();
+    assert!(!old.recoverable);
+    assert_eq!(old.recoverable_percent, Some(50)); // free cluster and sparse hole
+    assert_eq!(old.lost_bytes, Some(512 + 164));
+    for id in [17, (1 << 32) | 17] {
+        let resident = rows.iter().find(|e| e.id == id).unwrap();
+        assert!(resident.recoverable);
+        assert_eq!(resident.recoverable_percent, Some(100));
+        assert_eq!(resident.lost_bytes, Some(0));
+    }
+    let cancel = Cancel::default();
+    assert!(recover(&image, base, 18, &out, &cancel).is_err());
+    assert!(filesystem::recover(&image, base, 18, &out, &cancel).is_err());
+    let report = recover_partial(&image, base, 18, &out, &cancel)?;
+    let mut expected = vec![0; 1970];
+    expected[512..1024].fill(102);
+    assert_eq!(report.id, 18);
+    assert_eq!(report.size, 1970);
+    assert_eq!(report.recoverable_percent, 50);
+    assert_eq!(report.lost_bytes, 676);
+    assert_eq!(report.sha256, format!("{:x}", Sha256::digest(&expected)));
+    assert!(recover_partial(&image, base, 18, &out, &cancel).is_err());
+    assert_eq!(fs::read(&out)?, expected);
+    cancel.cancel();
+    assert!(recover_partial(&image, base, 18, &dir.path().join("cancel"), &cancel).is_err());
+    assert_eq!(fs::read(&image)?, v);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn partial_export_still_checks_records_and_rejects_unusable_streams() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("volume");
+    let out = dir.path().join("out");
+    let base = BASE as u64;
+    let mut v = fixture();
+    let cancel = Cancel::default();
+    v[at(0, 56 + 72 + 24) + 2] |= 2; // deleted record 17 marked allocated
+    let compressed = mapped(1, 16, 5000, 5000, &[0x11, 1, 103, 0x01, 15, 0]);
+    for (data, all_reused) in [
+        (mapped(0, 2, 1019, 1019, &[0x11, 2, 93, 0]), true),
+        (mapped(0, 2, 1019, 1019, &[0x11, 2, 71, 0]), false), // overlaps $Bitmap
+        (mapped(0, 2, 1019, 1019, &[0x11, 1, 91, 0]), false), // incomplete runlist
+        (compressed, false),
+    ] {
+        install(&mut v, record(18, 0, 0, vec![name(5, "deleted"), data]));
+        fs::write(&image, &v)?;
+        let rows = scan(&image)?;
+        assert!(rows.iter().any(|e| e.id == 18 && !e.recoverable));
+        for id in [16, 17, 18, 19, 20, 21, u64::MAX] {
+            if let Some(row) = rows.iter().find(|e| e.id == id) {
+                let known = all_reused && id == 18;
+                assert_eq!(row.recoverable_percent, known.then_some(0));
+                assert_eq!(row.lost_bytes, known.then_some(1019));
+            }
+            assert!(recover_partial(&image, base, id, &out, &cancel).is_err());
+        }
+    }
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn deleted_export_never_reads_reused_spans_across_bitmap_pages() -> io::Result<()> {
+    // Eleven clusters starting at 0x1fffb cross a 16 KiB bitmap page.
+    // Both ends are unaligned. The simulated device fails on any reused read.
+    const FIRST: usize = 0x1fffb;
+    const N: usize = 11;
+    struct Device(Vec<u8>);
+    impl Device {
+        fn used(&self, lcn: usize) -> bool {
+            self.0[lcn / 8] & (1 << (lcn % 8)) != 0
+        }
+    }
+    impl crate::source::ImageSource for Device {
+        fn read_chunk(&self, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
+            let start = offset as usize / SECTOR;
+            let end = (offset as usize + dst.len()).div_ceil(SECTOR);
+            assert!(start >= FIRST && end <= FIRST + N);
+            assert!(!(start..end).any(|lcn| self.used(lcn)));
+            dst.fill(42);
+            Ok(dst.len())
+        }
+    }
+    let layout = Layout {
+        cluster: SECTOR as u64,
+        clusters: (FIRST + N) as u64,
+        record: 65536,
+        mft: 4,
+        mirror: 120,
+    };
+    let stream = |raw| {
+        Stream::decode(
+            layout,
+            vec![&Attribute {
+                ty: DATA,
+                name: Vec::new(),
+                instance: 0,
+                owner: 18,
+                flags: 0,
+                raw,
+            }],
+            false,
+        )
+    };
+    let size = (N * SECTOR) as u64;
+    let cancel = Cancel::default();
+    let mut dev = Device(vec![0; 16385]);
+    for byte in 0..=u8::MAX {
+        dev.0[16383] = byte;
+        dev.0[16384] = byte.rotate_left(4);
+        let disk = View::new(&dev, 0, layout.clusters * layout.cluster, &cancel)?;
+        let bitmap = Bitmap::new(stream(resident(DATA, "", &dev.0))?, layout.clusters)?;
+        let mut data = stream(mapped(
+            0,
+            N as u64,
+            size,
+            size,
+            &[0x31, N as u8, 0xfb, 0xff, 1, 0],
+        ))?;
+        let p = data.mask_reused(&disk, &bitmap, layout.cluster)?;
+        let mut result = vec![0; size as usize];
+        data.read(&disk, 0, &mut result)?;
+        let mut lost = 0;
+        for (i, chunk) in result.as_chunks::<SECTOR>().0.iter().enumerate() {
+            let used = dev.used(FIRST + i);
+            lost += u64::from(used);
+            assert_eq!(chunk, &[if used { 0 } else { 42 }; SECTOR]);
+        }
+        assert_eq!(p.lost_bytes, lost * layout.cluster);
+        assert_eq!(p.percent, ((N as u64 - lost) * 100 / N as u64) as u8);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires mkntfs, ntfscp and ntfsundelete from NTFS-3G on PATH"]
+fn ntfs_3g_partial_undelete() -> io::Result<()> {
+    const CLUSTER: usize = 4096;
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("ntfs.img");
+    let input = dir.path().join("input");
+    let mut bytes = [vec![b'A'; CLUSTER], vec![b'B'; CLUSTER], vec![b'C'; 123]].concat();
+    fs::File::create(&image)?.set_len(32 << 20)?;
+    fs::write(&input, &bytes)?;
+    assert!(
+        Command::new("mkntfs")
+            .args(["-FQ", "-c", "4096"])
+            .arg(&image)
+            .status()?
+            .success()
+    );
+    assert!(
+        Command::new("ntfscp")
+            .arg(&image)
+            .arg(&input)
+            .arg("/OLD.BIN")
+            .status()?
+            .success()
+    );
+    let cancel = Cancel::default();
+    let mut entry = None;
+    list(&image, 0, &cancel, |e| {
+        if e.path == "/OLD.BIN" {
+            entry = Some(e)
+        }
+    })?;
+    let id = entry.unwrap().id;
+    let mut raw = fs::read(&image)?;
+    {
+        // Simulate deletion and immediate reuse of just the middle cluster.
+        let s = Snapshot::open(&image)?;
+        let v = Volume::open(&s, 0, &cancel)?;
+        let data = Stream::decode(v.layout, v.record(id)?.select(DATA), false)?;
+        let start = |stream: &Stream| {
+            let at = stream.first_byte().unwrap();
+            assert!(stream.covers_prefix(at, stream.size));
+            at as usize
+        };
+        let record = start(&v.mft) + id as usize * v.layout.record as usize;
+        raw[record + 22] &= !1;
+        raw[start(v.entries.stream()) + id as usize / 8] &= !(1 << (id % 8));
+        let offset = start(&data);
+        for lcn in [offset / CLUSTER, offset / CLUSTER + 2] {
+            raw[start(v.clusters.stream()) + lcn / 8] &= !(1 << (lcn % 8));
+        }
+        raw[offset + CLUSTER..offset + 2 * CLUSTER].fill(b'R');
+    }
+    fs::write(&image, &raw)?;
+    let listing = Command::new("ntfsundelete").arg(&image).output()?;
+    assert!(listing.status.success());
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.contains("OLD.BIN") && line.contains("66%")),
+        "{listing}"
+    );
+    assert!(
+        Command::new("ntfsundelete")
+            .current_dir(dir.path())
+            .args([
+                "-q",
+                "-u",
+                "-i",
+                &id.to_string(),
+                "-o",
+                "safe.bin",
+                "-b",
+                "0"
+            ])
+            .arg(&image)
+            .status()?
+            .success()
+    );
+    let out = dir.path().join("result");
+    let report = recover_partial(&image, 0, id, &out, &cancel)?;
+    assert_eq!(report.recoverable_percent, 66);
+    assert_eq!(report.lost_bytes, CLUSTER as u64);
+    bytes[CLUSTER..2 * CLUSTER].fill(0);
+    assert_eq!(fs::read(&out)?, bytes);
+    // NTFS-3G keeps slack on partially recovered files.
+    assert_eq!(
+        &fs::read(dir.path().join("safe.bin"))?[..bytes.len()],
+        &bytes
+    );
+    if let Some(exe) = std::env::var_os("RESCUE_TESTDISK") {
+        assert!(
+            Command::new(exe)
+                .current_dir(dir.path())
+                .args([
+                    "/log",
+                    "/cmd",
+                    "ntfs.img",
+                    "partition_none,advanced,undelete,allundelete"
+                ])
+                .status()?
+                .success()
+        );
+        // The pinned C build reads allocated bytes and preserves cluster slack.
+        // Compare its surviving spans only and document the deliberate differences.
+        let c = fs::read(dir.path().join("OLD.BIN"))?;
+        assert_eq!(c.len(), CLUSTER * 3);
+        assert_eq!(&c[..CLUSTER], &bytes[..CLUSTER]);
+        assert!(c[CLUSTER..2 * CLUSTER].iter().all(|&b| b == b'R'));
+        assert_eq!(&c[2 * CLUSTER..bytes.len()], &bytes[2 * CLUSTER..]);
+    }
+    assert_eq!(fs::read(&image)?, raw);
+    Ok(())
+}

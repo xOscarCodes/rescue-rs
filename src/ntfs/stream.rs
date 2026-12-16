@@ -1,5 +1,5 @@
 //! NTFS mapping pairs describe virtual runs with signed, relative LCNs.
-use super::{Layout, bad, le16, le64, record::Attribute};
+use super::{Layout, Potential, bad, le16, le64, record::Attribute};
 use crate::View;
 use std::{
     cell::{Cell, RefCell},
@@ -10,6 +10,7 @@ const COMPRESSED: u16 = 1;
 const SPARSE: u16 = 0x8000;
 const MAX_RUNS: usize = 131_072;
 
+#[derive(Clone, Copy)]
 struct Run {
     start: u64,
     end: u64,
@@ -19,7 +20,7 @@ struct Run {
 pub(super) struct Stream {
     resident: Option<Vec<u8>>,
     runs: Vec<Run>,
-    // Sorted physical cluster ranges, used to exclude volume metadata.
+    // Original physical cluster ranges, used to exclude metadata before masking.
     occupied: Vec<(u64, u64)>,
     pub size: u64,
     initialized: u64,
@@ -206,6 +207,67 @@ impl Stream {
         Ok(true)
     }
 
+    // Replace allocated spans in the logical read plan before any data read.
+    // TestDisk's calc_percentage counts virtual clusters, including sparse holes.
+    // Actual loss only covers initialized logical bytes inside the reused spans.
+    pub fn mask_reused(
+        &mut self,
+        disk: &View<'_>,
+        bitmap: &Bitmap,
+        cluster: u64,
+    ) -> io::Result<Potential> {
+        if self.unit != 0 {
+            // A compressed cluster can encode many logical clusters. Substituting
+            // a hole here could change the interpretation of the whole unit.
+            if !self.allocated_as(disk, bitmap, false)? {
+                return Err(bad("reused NTFS compression unit"));
+            }
+            return Ok(Potential::FULL);
+        }
+        let mut runs = Vec::with_capacity(self.runs.len());
+        let mut append = |run| {
+            if runs.len() >= MAX_RUNS {
+                return Err(bad("excessive NTFS allocation fragmentation"));
+            }
+            runs.push(run);
+            Ok(())
+        };
+        let mut reused = 0;
+        let mut lost_bytes = 0;
+        for &run in &self.runs {
+            let Some(offset) = run.physical else {
+                append(run)?;
+                continue;
+            };
+            let first = offset / cluster;
+            let len = (run.end - run.start) / cluster;
+            bitmap.spans(disk, first, len, |from, to, allocated| {
+                let start = run.start + (from - first) * cluster;
+                let end = run.start + (to - first) * cluster;
+                if allocated {
+                    reused += to - from;
+                    lost_bytes += end.min(self.initialized).saturating_sub(start);
+                }
+                append(Run {
+                    start,
+                    end,
+                    physical: (!allocated).then_some(from * cluster),
+                })
+            })?;
+        }
+        if reused == 0 {
+            return Ok(Potential::FULL);
+        }
+        // One cluster occupies at least 512 bytes, so multiplying this
+        // volume-bounded count by 100 cannot overflow.
+        let total = runs.last().unwrap().end / cluster;
+        self.runs = runs;
+        Ok(Potential {
+            percent: ((total - reused) * 100 / total) as u8,
+            lost_bytes,
+        })
+    }
+
     fn run(&self, pos: u64) -> io::Result<&Run> {
         self.runs
             .get(self.runs.partition_point(|r| r.end <= pos))
@@ -302,11 +364,75 @@ impl Bitmap {
     }
 
     pub fn check(&self, disk: &View<'_>, start: u64, len: u64, used: bool) -> io::Result<bool> {
+        self.pages(disk, start, len, |base, bytes| {
+            let expected = if used { u8::MAX } else { 0 };
+            let left = start.saturating_sub(base);
+            let right = (base + bytes.len() as u64 * 8).saturating_sub(start + len);
+            if bytes.len() == 1 {
+                let mask = (255u8 << left) & (255u8 >> right);
+                Ok((bytes[0] ^ expected) & mask == 0)
+            } else {
+                Ok((bytes[0] ^ expected) >> left == 0
+                    && (bytes[bytes.len() - 1] ^ expected) << right == 0
+                    && bytes[1..bytes.len() - 1].iter().all(|&b| b == expected))
+            }
+        })
+    }
+
+    // Emit maximal ranges [from, to) of equal bits, including across page boundaries.
+    fn spans(
+        &self,
+        disk: &View<'_>,
+        start: u64,
+        len: u64,
+        mut visit: impl FnMut(u64, u64, bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let end = start + len;
+        let mut first = start;
+        let mut state = None;
+        self.pages(disk, start, len, |mut base, bytes| {
+            for &byte in bytes {
+                let mut bit = start.saturating_sub(base);
+                let limit = (end - base).min(8);
+                while bit < limit {
+                    let used = byte & (1 << bit) != 0;
+                    if let Some(prev) = state
+                        && prev != used
+                    {
+                        visit(first, base + bit, prev)?;
+                        first = base + bit;
+                    }
+                    state = Some(used);
+                    let same = if used { byte } else { !byte };
+                    bit += (same >> bit).trailing_ones() as u64;
+                }
+                base += 8;
+            }
+            Ok(true)
+        })?;
+        if let Some(used) = state {
+            visit(first, end, used)?;
+        }
+        Ok(())
+    }
+
+    // The callback receives the first bit offset and all whole bytes touching
+    // the requested range in this page. Return false for an early mismatch.
+    fn pages(
+        &self,
+        disk: &View<'_>,
+        start: u64,
+        len: u64,
+        mut visit: impl FnMut(u64, &[u8]) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         const PAGE: u64 = 16384;
         let end = start + len;
         let mut byte = start / 8;
         let mut page = self.page.borrow_mut();
         while byte < end.div_ceil(8) {
+            if disk.cancelled() {
+                return Err(io::Error::other("cancelled"));
+            }
             let at = byte / PAGE * PAGE;
             if page.0 != at {
                 let n = PAGE.min(self.stream.size.saturating_sub(at)) as usize;
@@ -327,19 +453,8 @@ impl Bitmap {
                 return Err(io::Error::other("NTFS bitmap checking budget exceeded"));
             }
             self.work.set(work);
-            let expected = if used { u8::MAX } else { 0 };
             let bytes = &page.1[(byte - at) as usize..(next - at) as usize];
-            let left = start.saturating_sub(byte * 8);
-            let right = (next * 8).saturating_sub(end);
-            if bytes.len() == 1 {
-                let mask = (255u8 << left) & (255u8 >> right);
-                if (bytes[0] ^ expected) & mask != 0 {
-                    return Ok(false);
-                }
-            } else if (bytes[0] ^ expected) >> left != 0
-                || (bytes[bytes.len() - 1] ^ expected) << right != 0
-                || bytes[1..bytes.len() - 1].iter().any(|&b| b != expected)
-            {
+            if !visit(byte * 8, bytes)? {
                 return Ok(false);
             }
             byte = next;
