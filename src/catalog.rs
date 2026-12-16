@@ -128,6 +128,9 @@ fn build(extended: bool) -> Registry {
             structured: true,
         });
     }
+    if extended {
+        sigs.extend(boundaries::extra())
+    }
     (list, sigs)
 }
 pub(crate) fn list(extended: bool) -> Vec<Format> {
@@ -165,6 +168,20 @@ pub(crate) fn signatures(opts: &Options) -> io::Result<Vec<Signature>> {
     Ok(sigs)
 }
 pub(crate) fn probe(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
+    if boundaries::supplemental(s) {
+        return boundaries::measure(s, v, None);
+    }
+    let result = initial(s, v)?;
+    if result
+        .as_ref()
+        .is_some_and(|e| e.integrity == Integrity::Estimated)
+    {
+        boundaries::measure(s, v, result)
+    } else {
+        Ok(result)
+    }
+}
+fn initial(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
     if variants::handles(s) {
         return variants::probe(s, v);
     }

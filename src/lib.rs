@@ -16,6 +16,7 @@ pub mod ai;
 mod archive;
 pub mod assembly;
 pub mod boot;
+mod boundaries;
 mod catalog;
 mod custom;
 pub mod disk;

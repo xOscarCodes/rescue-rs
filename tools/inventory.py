@@ -32,11 +32,15 @@ EXTRA_KEYS = set("aac jp2 qoi rtf".split())
 # either a structural extent or an estimate. Review these when changing probes.
 MIXED = set("ecryptfs exe fasttxt gpg lz orf pct plist r3d rpm tib txt xfs".split())
 ESTIMATED_VARIANTS = set("dat drw mb pst qbb".split())
-# Additional readers in src/boundaries.rs run before older dispatch groups.
+# Additional readers in src/boundaries.rs refine older dispatch groups.
 # Add keys to the appropriate set, e.g. set("foo bar".split()). Keep CLI
 # structured true for boundary-only probes and false for mixed probes here.
 BOUNDARY_PROBES = set()
-MIXED_PROBES = set()
+MIXED_PROBES = set("""
+    apple binvox cp it kdbx mat plist xar reg ibd myi sparseimage vmdk hds cow xfs
+    3dm acb asl csh db dcm dsstore dta dvi sav tz wks xcf x3f nd2 pct orf rw2 r3d
+    pyc prc exe
+""".split())
 STRUCTURAL = {
     "archive": "ace axx bac bz2 class jks jsonlz4 lzh lzo torrent",
     "remain": "bvr che crw dad dv fits hdf idx indd mdat mig mlv mxf nk2 pdb snag spf vault",
@@ -374,6 +378,11 @@ One-byte built-in patterns and selected weak signatures only match on 512-byte
 boundaries relative to the scan range. See the [scanner](../src/engine.rs).
 
 ### Additional variants
+
+The extended scanner also checks 12 additional [CPython cache signatures](bytecode.md)
+and reports them only after parsing a complete code object. See [archive](archive-more.md),
+[image](image-ends.md), [document](document-ends.md) and [volume](volume-ends.md)
+notes for the additional structural checks on mixed families.
 
 [Additional variants](../src/variants.rs) use {sum(map(len, variants.values()))} extended triggers under
 {key_list(variants)}. In particular, `drw` uses the Pro/ENGINEER

@@ -17,7 +17,7 @@ rescue scan disk.img --extended --formats txt,fasttxt
 | Scan mode | Boundary only | Mixed | Estimate only | Total keys |
 | --- | ---: | ---: | ---: | ---: |
 | Default | 178 | 0 | 0 | 178 |
-| With `--extended` | 181 | 18 | 147 | 346 |
+| With `--extended` | 181 | 50 | 115 | 346 |
 
 - **Boundary** uses format evidence such as a fixed size, length, record sequence, footer or checksum. Valid lengths can describe damaged content. A record walk can end at a valid prefix or join adjacent streams.
 - **Mixed** uses a boundary for some variants and estimates others. Built-in estimates require `--extended`. Check the `integrity` of each finding. The CLI’s `structured` flag is true for 186 keys in the extended catalog and cannot distinguish every mixed case.
@@ -45,9 +45,9 @@ Upstream enables a different set by default. Its opt-in recovery hints map to
 
 ### Upstream end checks
 
-For 140 of the 147 estimate-only keys, PhotoRec’s registered
+For 109 of the 115 estimate-only keys, PhotoRec’s registered
 headers assign neither a data check nor a final file check. Some still
-set minimum sizes. For `bfa`, `dovecot`, `fh5`, `fp7`, `rw2`, `snz`, `win`, PhotoRec assigns checks
+set minimum sizes. For `bfa`, `dovecot`, `fh5`, `fp7`, `snz`, `win`, PhotoRec assigns checks
 that can validate a prefix, impose bounds or stop on a heuristic.
 The [callback inventory](callbacks.md) compares the evidence for each header,
 including mixed families and variants sharing the same C source.
@@ -81,6 +81,11 @@ One-byte built-in patterns and selected weak signatures only match on 512-byte
 boundaries relative to the scan range. See the [scanner](../src/engine.rs).
 
 ### Additional variants
+
+The extended scanner also checks 12 additional [CPython cache signatures](bytecode.md)
+and reports them only after parsing a complete code object. See [archive](archive-more.md),
+[image](image-ends.md), [document](document-ends.md) and [volume](volume-ends.md)
+notes for the additional structural checks on mixed families.
 
 [Additional variants](../src/variants.rs) use 39 extended triggers under
 `dat`, `drw`, `m2ts`, `mb`, `mp4`, `mpg`, `ogg`, `pcx`, `png`, `pnm`, `pst`, `qbb`, `riff`, `ts`, `zip`. In particular, `drw` uses the Pro/ENGINEER
@@ -144,14 +149,14 @@ separate Rescue key without its own upstream hint.
 | Key | Mode | End | PhotoRec ID (rows) | Family |
 | --- | --- | --- | --- | --- |
 | `1cd` | Default | [Boundary](translated.md) | `1cd` (1) | Russian Finance 1C:Enterprise 8 |
-| `3dm` | Extended | [Estimate](technical.md) | `3dm` (1) | Rhino / openNURBS |
+| `3dm` | Extended | [Mixed](../src/boundaries.rs) | `3dm` (1) | Rhino / openNURBS |
 | `3ds` | Default | [Boundary](translated.md) | `3ds` (1) | 3d Studio |
 | `7z` | Default | [Boundary](../src/formats/mod.rs) | `7z` (1) | 7-Zip archive |
 | `a` | Default | [Boundary](translated.md) | `a` (1) | Unix Archive/Debian package |
 | `aac` | Default | [Boundary](media.md) | — | AAC audio in ADTS frames |
 | `ab` | Default | [Boundary](translated.md) | `addressbook` (1) | MAC Address Book |
 | `abr` | Default | [Boundary](translated.md) | `abr` (1) | Adobe Brush |
-| `acb` | Extended | [Estimate](../src/headers.rs) | `acb` (1) | Adobe Color Book |
+| `acb` | Extended | [Mixed](../src/boundaries.rs) | `acb` (1) | Adobe Color Book |
 | `accdb` | Extended | [Estimate](../src/headers.rs) | `accdb` (1) | Microsoft Access database |
 | `ace` | Default | [Boundary](archive.md) | `ace` (1) | ACE archive |
 | `ado` | Extended | [Estimate](technical.md) | `ado` (1) | Adobe Duotone Options |
@@ -164,12 +169,12 @@ separate Rescue key without its own upstream hint.
 | `amr` | Default | [Boundary](media.md) | `amr` (1) | AMR and AMR-WB speech |
 | `apa` | Extended | [Estimate](../src/headers.rs) | `apa` (1) | APA Style Helper |
 | `ape` | Default | [Boundary](media.md) | `ape` (1) | Monkey's Audio |
-| `apple` | Extended | [Estimate](../src/headers.rs) | `apple` (1) | AppleSingle/AppleDouble |
+| `apple` | Extended | [Mixed](../src/boundaries.rs) | `apple` (1) | AppleSingle/AppleDouble |
 | `ari` | Extended | [Estimate](technical.md) | `ari` (1) | ARRI Raw Video |
 | `arj` | Default | [Boundary](translated.md) | `arj` (1) | ARJ archive |
 | `aseprite` | Default | [Boundary](translated.md) | `aseprite` (1) | LibreSprite/Aseprite .ase/.aseprite Files. |
 | `asf` | Default | [Boundary](media.md) | `asf` (1) | Advanced Systems Format (WMV, WMA) |
-| `asl` | Extended | [Estimate](../src/headers.rs) | `asl` (1) | Adobe Layer Style |
+| `asl` | Extended | [Mixed](../src/boundaries.rs) | `asl` (1) | Adobe Layer Style |
 | `asm` | Default | [Boundary](translated.md) | `asm` (1) | Pro/ENGINEER Assembly |
 | `atd` | Extended | [Estimate](../src/headers.rs) | `atd` (1) | Agelong Tree Database/Abs0luteDatabase |
 | `au` | Default | [Boundary](../src/extra.rs) | `au` (1) | Sun/NeXT audio |
@@ -180,7 +185,7 @@ separate Rescue key without its own upstream hint.
 | `bfa` | Extended | [Estimate](archive.md) | `bfa` (1) | Blowfish Advanced CS |
 | `bim` | Extended | [Estimate](../src/headers.rs) | `bim` (1) | Broadcast Interface Module |
 | `bin` | Default | [Boundary](translated.md) | `bin` (1) | DINO |
-| `binvox` | Extended | [Estimate](../src/headers.rs) | `binvox` (1) | Binvox Voxel File |
+| `binvox` | Extended | [Mixed](../src/boundaries.rs) | `binvox` (1) | Binvox Voxel File |
 | `bkf` | Default | [Boundary](translated.md) | `bkf` (1) | MS Backup file |
 | `blend` | Default | [Boundary](translated.md) | `blend` (1) | blender |
 | `bmp` | Default | [Boundary](../src/formats/mod.rs) | `bmp` (1) | Windows bitmap |
@@ -198,20 +203,20 @@ separate Rescue key without its own upstream hint.
 | `class` | Default | [Boundary](archive.md) | `class` (1) | Java Class |
 | `clip` | Default | [Boundary](translated.md) | `clip` (1) | Clip Studio Paint |
 | `comicdoc` | Extended | [Estimate](../src/headers.rs) | `cm` (1) | Comic Life |
-| `cow` | Extended | [Estimate](technical.md) | `cow` (3) | Qemu Image |
-| `cp` | Extended | [Estimate](../src/headers.rs) | `compress` (1) | MS compress file (SZDD) |
+| `cow` | Extended | [Mixed](../src/boundaries.rs) | `cow` (3) | Qemu Image |
+| `cp` | Extended | [Mixed](../src/boundaries.rs) | `compress` (1) | MS compress file (SZDD) |
 | `cpi` | Extended | [Estimate](../src/headers.rs) | `cpi` (1) | AVCHD Clip Information |
 | `crw` | Default | [Boundary](remain.md) | `crw` (2) | Canon Raw picture |
-| `csh` | Extended | [Estimate](../src/headers.rs) | `csh` (1) | Adobe Custom shapes |
+| `csh` | Extended | [Mixed](../src/boundaries.rs) | `csh` (1) | Adobe Custom shapes |
 | `cwk` | Default | [Boundary](translated.md) | `cwk` (1) | AppleWorks |
 | `d2s` | Default | [Boundary](translated.md) | `d2s` (1) | Diablo II |
 | `dad` | Default | [Boundary](remain.md) | `dad` (1) | Micae DVR |
 | `dar` | Extended | [Estimate](technical.md) | `dar` (1) | dar archive |
 | `dat` | Default | [Mixed](translated.md) | `dat` (4) | Internet Explorer cache, history and account data |
-| `db` | Extended | [Estimate](../src/headers.rs) | `DB` (1), `berkeley` (4) | DB and little-endian Berkeley DB |
+| `db` | Extended | [Mixed](../src/boundaries.rs) | `DB` (1), `berkeley` (4) | DB and little-endian Berkeley DB |
 | `dbf` | Extended | [Boundary](textvol.md) | `dbf` (1) | dBASE III |
 | `dbn` | Extended | [Estimate](technical.md) | `dbn` (1) | DriftBox |
-| `dcm` | Extended | [Estimate](../src/headers.rs) | `dcm` (1) | Digital Imaging and Communications in Medicine (DICOM) |
+| `dcm` | Extended | [Mixed](../src/boundaries.rs) | `dcm` (1) | Digital Imaging and Communications in Medicine (DICOM) |
 | `ddf` | Extended | [Estimate](technical.md) | `ddf` (3) | Didson Data File |
 | `dex` | Default | [Boundary](translated.md) | `dex` (1) | Dalvik |
 | `diskimage` | Extended | [Estimate](../src/headers.rs) | `dim` (1) | SunPCI Disk Image |
@@ -223,12 +228,12 @@ separate Rescue key without its own upstream hint.
 | `drw` | Default | [Mixed](translated.md) | `drw` (1), `drw2` (1) | Pro/ENGINEER and Designer drawings |
 | `ds2` | Extended | [Estimate](technical.md) | `ds2` (1) | Digital Speech Standard v2 |
 | `dss` | Extended | [Estimate](technical.md) | `dss` (1) | Digital Speech Standard |
-| `dsstore` | Extended | [Estimate](technical.md) | `ds_store` (1) | Apple Desktop Services Store |
+| `dsstore` | Extended | [Mixed](../src/boundaries.rs) | `ds_store` (1) | Apple Desktop Services Store |
 | `dst` | Default | [Boundary](translated.md) | `dst` (1) | Tajima |
-| `dta` | Extended | [Estimate](../src/headers.rs) | `dta` (2) | SPSS |
+| `dta` | Extended | [Mixed](../src/boundaries.rs) | `dta` (2) | SPSS |
 | `dump` | Extended | [Estimate](technical.md) | `dump` (2), `pgdump` (1) | Unix dump and PostgreSQL binary dump |
 | `dv` | Default | [Boundary](remain.md) | `dv` (1) | DIF Digital Video |
-| `dvi` | Extended | [Estimate](../src/headers.rs) | `dvi` (1) | TeX DVI |
+| `dvi` | Extended | [Mixed](../src/boundaries.rs) | `dvi` (1) | TeX DVI |
 | `dvr` | Extended | [Estimate](technical.md) | `dvr` (1) | RT60 |
 | `dwg` | Extended | [Estimate](../src/headers.rs) | `dwg` (9) | AutoCAD |
 | `dxf` | Default | [Boundary](translated.md) | `dxf` (4) | Drawing Interchange File |
@@ -240,7 +245,7 @@ separate Rescue key without its own upstream hint.
 | `ess` | Extended | [Estimate](../src/headers.rs) | `ess` (1) | Skyrim Savegame |
 | `evt` | Default | [Boundary](translated.md) | `evt` (1) | Windows Event Log |
 | `evtx` | Default | [Boundary](translated.md) | `evtx` (1) | Microsoft Event Log |
-| `exe` | Extended | [Mixed](archive.md) | `exe` (1) | MS Windows executable |
+| `exe` | Extended | [Mixed](../src/boundaries.rs) | `exe` (1) | MS Windows executable |
 | `exr` | Default | [Boundary](media.md) | `exr` (1) | OpenEXR scanline image |
 | `exs` | Extended | [Estimate](technical.md) | `exs` (1) | Apple Logic |
 | `ext2` | Extended | [Boundary](textvol.md) | `ext2_fs` (1) | ext2/3/4 volume image |
@@ -285,11 +290,11 @@ separate Rescue key without its own upstream hint.
 | `h5` | Default | [Boundary](translated.md) | `hdf5` (1) | Hierarchical Data Format 5 |
 | `hdf` | Default | [Boundary](remain.md) | `hdf` (1) | Hierarchical Data Format 4 |
 | `hdr` | Default | [Boundary](translated.md) | `hdr` (1) | InstallShield |
-| `hds` | Extended | [Estimate](technical.md) | `hds` (1) | Parallels disk image |
+| `hds` | Extended | [Mixed](../src/boundaries.rs) | `hds` (1) | Parallels disk image |
 | `hm` | Extended | [Estimate](../src/headers.rs) | `hm` (1) | HyperMesh, structural analysis software |
 | `hr9` | Default | [Boundary](translated.md) | `hr9` (1) | Heredis - Genealogy |
 | `http` | Extended | [Estimate](../src/headers.rs) | `http` (1) | HTTP Cache |
-| `ibd` | Extended | [Estimate](technical.md) | `ibd` (1) | InnoDB database file |
+| `ibd` | Extended | [Mixed](../src/boundaries.rs) | `ibd` (1) | InnoDB database file |
 | `icc` | Default | [Boundary](translated.md) | `icc` (1) | Color profiles |
 | `icns` | Default | [Boundary](media.md) | `icns` (1) | Apple icon family |
 | `ico` | Default | [Boundary](../src/extra.rs) | `ico` (9) | Windows icon |
@@ -299,7 +304,7 @@ separate Rescue key without its own upstream hint.
 | `indd` | Default | [Boundary](remain.md) | `indd` (1) | InDesign File |
 | `info` | Extended | [Estimate](../src/headers.rs) | `info` (1) | ZoomBrowser Thumbnail info |
 | `iso` | Default | [Boundary](translated.md) | `iso` (1) | ISO |
-| `it` | Extended | [Estimate](technical.md) | `it` (1) | Impulse Tracker |
+| `it` | Extended | [Mixed](../src/boundaries.rs) | `it` (1) | Impulse Tracker |
 | `itu` | Default | [Boundary](translated.md) | `itunes` (1) | iTunes |
 | `jks` | Default | [Boundary](archive.md) | `jks` (1) | Java Keystore |
 | `journal` | Default | [Boundary](translated.md) | `journal` (1) | Systemd journal |
@@ -307,7 +312,7 @@ separate Rescue key without its own upstream hint.
 | `jpg` | Default | [Boundary](../src/formats/mod.rs) | `jpg` (1) | JPEG image |
 | `jsonlz4` | Default | [Boundary](archive.md) | `jsonlz4` (1) | Mozilla bookmarks |
 | `kdb` | Extended | [Estimate](../src/headers.rs) | `kdb` (1) | KeePassX |
-| `kdbx` | Extended | [Estimate](../src/headers.rs) | `kdbx` (1) | KeePassX |
+| `kdbx` | Extended | [Mixed](../src/boundaries.rs) | `kdbx` (1) | KeePassX |
 | `key` | Default | [Boundary](translated.md) | `key` (1) | Synology AES key |
 | `ldf` | Extended | [Estimate](technical.md) | `ldf` (1) | Microsoft SQL Server Log Data File |
 | `lit` | Extended | [Estimate](../src/headers.rs) | `lit` (1) | Microsoft ITOL/ITLS |
@@ -320,7 +325,7 @@ separate Rescue key without its own upstream hint.
 | `lzh` | Default | [Boundary](archive.md) | `lzh` (11) | lzh/LArc archive |
 | `lzo` | Default | [Boundary](archive.md) | `lzo` (1) | lzo archive |
 | `m2ts` | Default | [Boundary](media.md) | `m2ts` (4) | Timestamped MPEG transport stream |
-| `mat` | Extended | [Estimate](technical.md) | `mat` (1) | Matlab |
+| `mat` | Extended | [Mixed](../src/boundaries.rs) | `mat` (1) | Matlab |
 | `max` | Extended | [Estimate](../src/headers.rs) | `max` (1) | PaperPort |
 | `maxis` | Extended | [Estimate](technical.md) | `maxis` (1) | Maxis games (ie. The Sims) |
 | `mb` | Default | [Mixed](translated.md) | `mb` (3) | Maya and Maya Personal Learning Edition |
@@ -345,9 +350,9 @@ separate Rescue key without its own upstream hint.
 | `msa` | Extended | [Boundary](translated.md) | `msa` (2) | Mensura |
 | `mus` | Default | [Boundary](translated.md) | `mus` (1) | Finale Music Score |
 | `mxf` | Default | [Boundary](remain.md) | `mxf` (1) | Material Exchange Format |
-| `myi` | Extended | [Estimate](technical.md) | `mysql` (2) | MySQL (myi/frm) |
+| `myi` | Extended | [Mixed](../src/boundaries.rs) | `mysql` (2) | MySQL (myi/frm) |
 | `myo` | Default | [Boundary](translated.md) | `myo` (1) | Mind Your Own Business |
-| `nd2` | Extended | [Estimate](technical.md) | `nd2` (1) | NIS-Elements |
+| `nd2` | Extended | [Mixed](../src/boundaries.rs) | `nd2` (1) | NIS-Elements |
 | `nds` | Extended | [Estimate](technical.md) | `nds` (1) | Nintendo DS Game ROM Image |
 | `nes` | Extended | [Boundary](translated.md) | `nes` (1) | Nintendo Entertainment System ROM image |
 | `njx` | Default | [Boundary](translated.md) | `njx` (1) | NJStar Document |
@@ -356,26 +361,26 @@ separate Rescue key without its own upstream hint.
 | `oci` | Default | [Boundary](translated.md) | `oci` (1) | OpenCanvas Image |
 | `ogg` | Default | [Boundary](../src/extra.rs) | `ogg` (1) | Ogg single-stream audio/video |
 | `one` | Default | [Boundary](translated.md) | `one` (1) | Microsoft OneNote |
-| `orf` | Extended | [Mixed](remain.md) | `orf` (2) | Olympus Raw Format picture |
+| `orf` | Extended | [Mixed](../src/boundaries.rs) | `orf` (2) | Olympus Raw Format picture |
 | `pa` | Default | [Boundary](translated.md) | `pa` (1) | PowerArchiver |
 | `paf` | Extended | [Estimate](../src/headers.rs) | `paf` (1) | Personal Ancestral File |
 | `pap` | Extended | [Estimate](../src/headers.rs) | `pap` (1) | Papyrus word file |
 | `par2` | Default | [Boundary](translated.md) | `par2` (1) | parchive |
 | `pcap` | Default | [Boundary](translated.md) | `pcap` (2) | tcpdump capture file |
 | `pcb` | Extended | [Estimate](../src/headers.rs) | `pcb` (1) | PCB Wizard |
-| `pct` | Extended | [Mixed](remain.md) | `pct` (1) | Macintosh Picture |
+| `pct` | Extended | [Mixed](../src/boundaries.rs) | `pct` (1) | Macintosh Picture |
 | `pcx` | Default | [Boundary](media.md) | `pcx` (1) | PC Paintbrush image |
 | `pdb` | Default | [Boundary](remain.md) | `pdb` (1) | Protein Data Bank data |
 | `pdf` | Default | [Boundary](../src/formats/mod.rs) | `pdf` (1) | Portable Document Format |
 | `pds` | Extended | [Estimate](../src/headers.rs) | `pds` (1) | Reson - Sonar Data |
 | `pf` | Default | [Boundary](translated.md) | `pf` (1) | Windows prefetch file |
 | `pfx` | Default | [Boundary](translated.md) | `pfx` (1) | PKCS#12 keys |
-| `plist` | Extended | [Mixed](archive.md) | `plist` (1) | Apple binary property list |
+| `plist` | Extended | [Mixed](../src/boundaries.rs) | `plist` (1) | Apple binary property list |
 | `plr` | Default | [Boundary](translated.md) | `plr` (1) | Terraria Player File |
 | `plt` | Extended | [Estimate](../src/headers.rs) | `plt` (1) | Gerber Graphix Advantage |
 | `png` | Default | [Boundary](../src/formats/mod.rs) | `png` (3) | PNG, JNG and MNG images |
 | `pnm` | Default | [Boundary](media.md) | `pnm` (6) | Binary and ASCII Netpbm images |
-| `prc` | Extended | [Estimate](archive.md) | `prc` (1) | PalmOS application |
+| `prc` | Extended | [Mixed](../src/boundaries.rs) | `prc` (1) | PalmOS application |
 | `prd` | Extended | [Estimate](technical.md) | `prd` (1) | Paessler PRTG |
 | `prt` | Default | [Boundary](translated.md) | `prt` (1) | Pro/ENGINEER Model |
 | `ps` | Default | [Boundary](translated.md) | `ps` (1) | PostScript or Encapsulated PostScript document |
@@ -386,7 +391,7 @@ separate Rescue key without its own upstream hint.
 | `pst` | Default | [Mixed](translated.md) | `pst` (3) | Outlook PST, DBX and WAB |
 | `ptb` | Extended | [Estimate](technical.md) | `ptb` (1) | PowerTab |
 | `ptf` | Extended | [Estimate](../src/headers.rs) | `ptf` (1) | Pro Tools session File |
-| `pyc` | Extended | [Estimate](archive.md) | `pyc` (14) | Python Compiled Script |
+| `pyc` | Extended | [Mixed](../src/boundaries.rs) | `pyc` (14) | Python Compiled Script |
 | `pzf` | Default | [Boundary](translated.md) | `pzf` (1) | GraphPrism 4 |
 | `pzh` | Extended | [Estimate](technical.md) | `pzh` (1) | Presto |
 | `qbb` | Default | [Mixed](translated.md) | `qbb` (4) | QuickBooks QBB, QBMB and QBW |
@@ -394,13 +399,13 @@ separate Rescue key without its own upstream hint.
 | `qkt` | Extended | [Estimate](../src/headers.rs) | `qkt` (1) | Apple QuickTake 100 |
 | `qoi` | Default | [Boundary](../src/extra.rs) | — | Quite OK Image |
 | `qxd` | Extended | [Estimate](../src/headers.rs) | `qxd` (3) | QuarkXpress Document |
-| `r3d` | Extended | [Mixed](remain.md) | `r3d` (2) | RED r3d camera |
+| `r3d` | Extended | [Mixed](../src/boundaries.rs) | `r3d` (2) | RED r3d camera |
 | `ra` | Default | [Boundary](translated.md) | `ra` (1) | Real Audio |
 | `raf` | Default | [Boundary](media.md) | `raf` (1) | Fujifilm raw image |
 | `rar` | Default | [Boundary](translated.md) | `rar` (2) | Rar archive |
 | `raw` | Extended | [Estimate](../src/headers.rs) | `raw` (1) | Contax picture RAW |
 | `rdc` | Extended | [Estimate](../src/headers.rs) | `rdc` (1) | Rollei picture |
-| `reg` | Extended | [Estimate](technical.md) | `reg` (2) | Windows Registry |
+| `reg` | Extended | [Mixed](../src/boundaries.rs) | `reg` (2) | Windows Registry |
 | `res` | Extended | [Estimate](../src/headers.rs) | `res` (1) | Microsoft Visual Studio Resource file |
 | `rfp` | Extended | [Estimate](../src/headers.rs) | `rfp` (1) | RoboForm |
 | `riff` | Default | [Boundary](../src/formats/mod.rs) | `riff` (2) | RIFF media and RIFX After Effects projects |
@@ -409,9 +414,9 @@ separate Rescue key without its own upstream hint.
 | `rpm` | Extended | [Mixed](archive.md) | `rpm` (1) | RPM package |
 | `rtf` | Default | [Boundary](media.md) | — | Rich Text Format |
 | `rvl` | Extended | [Estimate](technical.md) | `rvl` (1) | Revelation password |
-| `rw2` | Extended | [Estimate](remain.md) | `rw2` (1) | Panasonic/Leica RAW |
+| `rw2` | Extended | [Mixed](../src/boundaries.rs) | `rw2` (1) | Panasonic/Leica RAW |
 | `rx2` | Default | [Boundary](translated.md) | `rx2` (1) | Zotope RX 2, Audio Repair Software file |
-| `sav` | Extended | [Estimate](../src/headers.rs) | `spss` (1) | SPSS (Statistical Package for the Social Sciences) saved data |
+| `sav` | Extended | [Mixed](../src/boundaries.rs) | `spss` (1) | SPSS (Statistical Package for the Social Sciences) saved data |
 | `save` | Extended | [Estimate](../src/headers.rs) | `save` (1) | Assassin's Creed II |
 | `sdsk` | Extended | [Estimate](../src/headers.rs) | `sdsk` (1) | SafeHouse virtual disk |
 | `sdw` | Extended | [Estimate](../src/headers.rs) | `sdw` (1) | Microsoft Jet DB / Sage Simply Accounting database |
@@ -426,7 +431,7 @@ separate Rescue key without its own upstream hint.
 | `snag` | Default | [Boundary](remain.md) | `snag` (1) | Snagit |
 | `snz` | Extended | [Estimate](textvol.md) | `snz` (2) | Olfaction SeeNez odorama |
 | `sp3` | Default | [Boundary](translated.md) | `sp3` (2) | Sisporto SP3/SPM |
-| `sparseimage` | Extended | [Estimate](../src/headers.rs) | `filevault` (1) | Filevault |
+| `sparseimage` | Extended | [Mixed](../src/boundaries.rs) | `filevault` (1) | Filevault |
 | `spe` | Default | [Boundary](translated.md) | `spe` (1) | WinSpec bitmap image |
 | `spf` | Default | [Boundary](remain.md) | `spf` (1) | ShadowProtect |
 | `sqlite` | Default | [Boundary](../src/formats/mod.rs) | `sqlite` (1) | SQLite database |
@@ -447,7 +452,7 @@ separate Rescue key without its own upstream hint.
 | `ts` | Default | [Boundary](media.md) | `ts` (2) | MPEG transport stream |
 | `ttf` | Default | [Boundary](translated.md) | `ttf` (1) | TrueType Font |
 | `txt` | Extended | [Mixed](textvol.md) | `txt` (167) | Prose, source code, scripts and mail |
-| `tz` | Extended | [Estimate](../src/headers.rs) | `tz` (2) | Timezone info |
+| `tz` | Extended | [Mixed](../src/boundaries.rs) | `tz` (2) | Timezone info |
 | `v2i` | Extended | [Estimate](technical.md) | `v2i` (1) | v2i backup |
 | `vault` | Default | [Boundary](remain.md) | `vault` (1) | McAfee Anti-Theft/FileVault |
 | `vdi` | Default | [Boundary](translated.md) | `vdi` (1) | Virtual desktop infrastructure 1.1 |
@@ -455,7 +460,7 @@ separate Rescue key without its own upstream hint.
 | `veg` | Default | [Boundary](translated.md) | `veg` (1) | Sony Vegas |
 | `vfb` | Default | [Boundary](translated.md) | `vfb` (1) | FontLab |
 | `vib` | Extended | [Estimate](../src/headers.rs) | `vib` (1) | Veeam Incremental Backup |
-| `vmdk` | Extended | [Estimate](technical.md) | `vmdk` (4) | VMWare |
+| `vmdk` | Extended | [Mixed](../src/boundaries.rs) | `vmdk` (4) | VMWare |
 | `vmg` | Default | [Boundary](translated.md) | `vmg` (1) | Nokia Text Message |
 | `wad` | Default | [Boundary](translated.md) | `wad` (2) | Doom |
 | `wallet` | Extended | [Estimate](../src/headers.rs) | `wallet` (3) | Armory and multibit wallets |
@@ -463,7 +468,7 @@ separate Rescue key without its own upstream hint.
 | `wee` | Default | [Boundary](translated.md) | `wee` (1) | weecast |
 | `wim` | Default | [Boundary](translated.md) | `wim` (1) | Windows imaging (WIM) image |
 | `win` | Extended | [Estimate](remain.md) | `win` (1) | Opera preferences |
-| `wks` | Extended | [Estimate](../src/headers.rs) | `wks` (2) | Lotus 1-2-3 |
+| `wks` | Extended | [Mixed](../src/boundaries.rs) | `wks` (2) | Lotus 1-2-3 |
 | `wld` | Extended | [Estimate](technical.md) | `wld` (1) | Terraria world |
 | `wmf` | Default | [Boundary](translated.md) | `wmf` (2) | Microsoft Windows Metafile |
 | `wnk` | Extended | [Estimate](../src/headers.rs) | `wnk` (1) | Wink |
@@ -472,13 +477,13 @@ separate Rescue key without its own upstream hint.
 | `wpd` | Default | [Boundary](translated.md) | `wpd` (1) | Corel Documents |
 | `wtv` | Default | [Boundary](translated.md) | `wtv` (1) | Windows Media Center TV |
 | `wv` | Default | [Boundary](media.md) | `wv` (1) | WavPack audio |
-| `x3f` | Extended | [Estimate](technical.md) | `x3f` (1) | Sigma/Foveon X3 raw picture |
+| `x3f` | Extended | [Mixed](../src/boundaries.rs) | `x3f` (1) | Sigma/Foveon X3 raw picture |
 | `x3i` | Extended | [Estimate](../src/headers.rs) | `x3i` (1) | Sigma/Foveon X3 raw picture |
 | `x4a` | Default | [Boundary](technical.md) | `x4a` (1) | Yamaha-YSFC |
-| `xar` | Extended | [Estimate](archive.md) | `xar` (1) | xar archive |
-| `xcf` | Extended | [Estimate](technical.md) | `xcf` (3) | Gimp XCF File |
+| `xar` | Extended | [Mixed](../src/boundaries.rs) | `xar` (1) | xar archive |
+| `xcf` | Extended | [Mixed](../src/boundaries.rs) | `xcf` (3) | Gimp XCF File |
 | `xfi` | Extended | [Estimate](../src/headers.rs) | `xfi` (1) | XFI Electronic Fuel Injection Systems |
-| `xfs` | Extended | [Mixed](technical.md) | `xfs` (7) | XFS metadata |
+| `xfs` | Extended | [Mixed](../src/boundaries.rs) | `xfs` (7) | XFS metadata |
 | `xm` | Default | [Boundary](technical.md) | `xm` (1) | FastTrackerII Extended Module |
 | `xml` | Extended | [Estimate](textvol.md) | `xml` (1) | Symantec GETRS encrypted container |
 | `xpt` | Default | [Boundary](translated.md) | `xpt` (1) | Mozilla XPCOM Type Library |

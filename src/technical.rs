@@ -167,7 +167,7 @@ fn classify<'a>(key: &'a str, b: &[u8]) -> Option<(&'a str, u64)> {
             let flags = be32(38 + 16)?;
             match be16(24)? {
                 0 if flags != 0 => 0xc078,
-                8 if flags == 0 || flags & 0x20 != 0 => 0xc078,
+                8 if flags == 0 || flags == 0x15 || flags & 0x20 != 0 => 0xc078,
                 _ => return None,
             }
         }

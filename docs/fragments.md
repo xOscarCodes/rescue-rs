@@ -2,6 +2,8 @@
 
 Use fragment search on a **stable image** if unrelated blocks interrupt a file or later blocks appear out of order. Prefer the allocation chain from filesystem metadata when it survives. A successful carve cannot establish who owned each sector.
 
+If you already know the exact ranges, [assemble them directly](guide.md#assemble-known-ranges). This also works when the pieces fall outside the automatic search windows.
+
 Try a dry scan before writing to a new directory on another drive.
 
 ```sh

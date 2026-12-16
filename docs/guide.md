@@ -79,10 +79,23 @@ Replace `42` with the exact decimal `id` from a successful listing of the same u
 | --- | --- | --- |
 | [FAT and exFAT](fatvol.md) | Nested paths, long names, live chains and some deleted entries | Deleted classic FAT files depend on a contiguous free run. Some exFAT deletions retain fragmented chains. |
 | [NTFS](ntfs.md) | Resident and fragmented data, named streams, sparse and supported LZNT1 data | Each ID selects one stream. Requires readable MFT and allocation metadata. No EFS decryption. |
-| [ext2/3/4](ext.md) | Direct and indirect blocks, extents, inline files and surviving deleted inodes | Unlink often clears sizes or mappings. No journal replay or encrypted subtree recovery. |
-| [HFS+ and HFSX](hfs.md) | Live catalog entries, data and resource forks, overflow extents | No deleted catalog entries, hard-link resolution, journal replay or decompression. |
+| [ext2/3/4](ext.md) | Direct and indirect blocks, extents, inline files and surviving deleted inodes | Unlink often clears sizes or mappings. No encrypted subtree recovery. |
+| [HFS+ and HFSX](hfs.md) | Live catalog entries, data and resource forks, overflow extents | No deleted catalog entries, hard-link resolution or decompression. |
 
 `recoverable` means metadata checks found a way to read the file. Export can still fail, and free blocks can contain newer data or zeros. These commands export individual files without restoring a directory tree, permissions or timestamps. If listing fails, discard partial results. If the needed record is gone, try carving.
+
+### Replay a journal on a copy
+
+After an unclean shutdown, the catalog or allocation map can be missing committed updates. Ordinary browsing and carving use the image as it stands. Save any records of interest first because replay can apply a deletion. For a supported internal [ext3/4](extjournal.md) or [HFS+/HFSX](hfsjournal.md) journal, reserve space for a new raw copy of the **entire logical image** on another drive.
+
+```sh
+rescue --json replay-journal disk.img --offset 1048576 -o /mnt/recovery/replayed.img
+rescue fs-list /mnt/recovery/replayed.img --offset 1048576
+```
+
+Use the same volume offset on both images, or zero for a standalone volume. Select record IDs from the new listing when recovering from the copy. Keep the original for comparison. Replay cannot replace a filesystem consistency check or restore overwritten data. External journals are unsupported.
+
+The JSON report identifies the `filesystem` and counts applied transactions and blocks. On ext, `incomplete_tail` indicates that Rescue discarded an uncommitted transaction. On HFS, `unchecked_blocks` counts applied blocks without payload checksums. The Rust entry point is `rescue::filesystem::replay_journal(image, destination, offset, cancel)`.
 
 ### Older FAT root commands
 
@@ -115,17 +128,47 @@ Workers search overlapping chunks in parallel. The library validates candidates 
 
 Repeated parser reads share a budget of 16 times the selected length plus 64 MiB. A damaged ZIP with many entries or a scan with `--embedded` can trigger repeated checks of the same data. A budget error stops the scan and leaves the results incomplete. Retry without `--embedded`, select only the families you need with `--formats`, or scan smaller ranges with `--offset` and `--length`. Allow overlap for files that cross range boundaries.
 
-### Search free space or try a fragment join
+### Search free space or join scattered fragments
 
 ```sh
-rescue scan disk.img --offset 1048576 --length 67108864 --unallocated --formats jpg,png
+rescue scan disk.img --offset 1048576 --length 67108864 --unallocated --formats jpg,png --fragments --fragment-block-size 4096
 rescue recover disk.img --offset 1048576 --length 67108864 --unallocated --formats jpg,png --fragments --fragment-block-size 4096 -o /mnt/recovery/free-photos
 rescue verify /mnt/recovery/free-photos
 ```
 
 `--unallocated` reads allocation metadata from the volume starting at `--offset` on the filesystems above. Use the volume length to bound the search. Each free run is scanned separately. Allocated cluster slack and files spanning separate runs are excluded. Progress includes skipped regions. Subtract `skipped_allocated` from `scanned` to count bytes searched. If the map is unreadable or suspect, repeat without this option.
 
-`--fragments` can also be used alone. It tries one forward gap of 1–64 blocks for selected JPEG, PNG, gzip, ZIP and Ogg variants. Use a power of two from 512 (default) through 65536 bytes. The extra work can be substantial, so repeat the dry scan with the intended options to estimate output. Multiple passing joins are rejected. See [fragment search](fragments.md) for parser limits, evidence and counters. Joined files include `.fragmented` and the manifest records both absolute source ranges in copy order.
+`--fragments` also works without `--unallocated`. For selected JPEG, PNG, gzip, ZIP and Ogg variants, Rescue can join up to 128 runs, including later pieces that appear out of order. The signature must be in the earliest run on disk. Choose the allocation unit if known, a power of two from 512 (default) through 65,536 bytes. Each jump spans at most 64 units. The search narrows for complex layouts and can miss valid joins.
+
+Try a dry scan with the intended options because decoder checks can be expensive. Review `fragment_ambiguous` for multiple passing layouts and `fragment_limited` for exhausted work budgets. Joined files include `.fragmented` and the manifest records all absolute ranges in copy order. See [fragment search](fragments.md) for format-specific limits.
+
+### Assemble known ranges
+
+Use `assemble` when you already know which bytes belong to one file. It can join distant or unaligned ranges and handle a header split across runs. You supply every range, including the exact length of the last piece. Exclude trailing cluster padding.
+
+Save a JSON array as `runs.json`. Each `offset` is an absolute byte position in the logical image and `size` is a byte count. You can also extract the `fragments` array from one fragmented finding. The CLI accepts a regular map file up to 8 MiB with 1–65,536 nonempty, disjoint ranges inside the image.
+
+```json
+[
+  {"offset": 1000, "size": 2},
+  {"offset": 10, "size": 16},
+  {"offset": 40, "size": 8}
+]
+```
+
+In the [test image](../tests/assembly.rs), the listed order reconstructs a 26-byte QOI file. Replace the ranges and format with yours. Choose a fresh output path for each attempt.
+
+```sh
+rescue --json assemble disk.img --map runs.json --format qoi -o /mnt/recovery/pixel.qoi
+rescue --json assemble disk.img --map runs.json --sha256 "$KNOWN_SHA256" --reorder -o /mnt/recovery/matched.bin
+```
+
+* `--format` takes one built-in [format key](formats.md). The parser must recognize the header and an exact structural or checksum boundary at the end of the assembled bytes. Even a passing structure can contain unrelated data.
+* Set `KNOWN_SHA256` to the independently recorded 64-digit hexadecimal SHA-256 of the original file. Supply both checks to require both to pass.
+* By default Rescue copies in array order. If only the order is uncertain, `--reorder` tests permutations of up to eight ranges against the supplied evidence. It requires a unique order, even when two orders yield identical bytes. Eight ranges mean up to 40,320 orders. A shared 512 MiB work budget can stop the search before it finishes. No match, ambiguity or budget exhaustion leaves the destination unpublished.
+* With no evidence, use `--raw` alone for an unverified export in listed order. It cannot be combined with reordering or either check.
+
+Keep the JSON report alongside the output. It includes the chosen `fragments`, `orders_checked`, `bytes` and computed `sha256`. Only a successful comparison with a supplied digest sets `digest_matched` to true. This single-file operation creates no recovery manifest. In Rust, use `rescue::assembly::assemble(image, destination, fragments, checks, cancel)`. Passing `rescue::assembly::Checks::default()` selects unverified ordered export.
 
 ### Check format coverage
 
@@ -164,7 +207,7 @@ rescue --json recover disk.img --threads 4 --max-output-bytes 8589934592 -o /mnt
 
 Interactive progress goes to stderr in human mode. In JSON mode, scan and recovery emit one object per line on stdout. Each has an `event` and `data`. A `found` event contains a finding, with null filename and hash during dry scans. A `progress` event or final `summary` contains counters including `scanned`, `total`, `files`, `bytes`, `elapsed_ms` and `cancelled`. The range starts at `range_offset`. During copies, `in_flight_bytes` tracks the temporary file separately from committed bytes. A long format check can delay an update. Use `--quiet` to suppress progress.
 
-`deleted` and `fs-list` emit one JSON object per entry and can produce no lines. Acquisition emits progress and a final summary on success. Other JSON commands emit a single value. Check exit status even if stdout contains results. Success returns 0, runtime or verification failure 1, argument parsing failure 2 and cooperative cancellation 130. Use Ctrl-C to request cancellation of acquisition, a scan or recovery.
+`deleted` and `fs-list` emit one JSON object per entry and can produce no lines. Acquisition emits progress and a final summary on success. Other JSON commands emit a single value. Check exit status even if stdout contains results. Success returns 0, runtime or verification failure 1, argument parsing failure 2 and cooperative cancellation 130. Use Ctrl-C to request cancellation during acquisition, scanning, recovery, assembly or journal replay.
 
 ## Optional local classifier
 
