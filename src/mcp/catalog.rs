@@ -66,15 +66,16 @@ fn classify(arg: &clap::Arg) -> Kind {
         return Kind::Flag;
     }
     match arg.get_id().as_str() {
-        "image" | "source" | "ai_model" | "signature_file" => Kind::Input,
+        "backup" | "image" | "source" | "ai_model" | "signature_file" => Kind::Input,
         "dir" | "samples" => Kind::Dir,
         "output" => Kind::Output,
         "map" => Kind::Map,
         "scheme" => Kind::Scheme,
-        "formats" => Kind::Names,
-        "volumes" | "ext_group" | "ext_inode" => Kind::Numbers,
+        "formats" | "mbr_type" => Kind::Names,
+        "volumes" | "logical" | "ext_group" | "ext_inode" => Kind::Numbers,
         "path" | "sha256" | "format" => Kind::Text,
-        "offset"
+        "active"
+        | "offset"
         | "length"
         | "sector_size"
         | "threads"
@@ -111,7 +112,7 @@ pub(super) fn build(writes: bool) -> Tools {
             let mut spec = match kind {
                 Kind::Flag => json!({"type":"boolean"}),
                 Kind::Number => num(),
-                Kind::Numbers => json!({"type":"array","items":num(),"minItems":1,"maxItems":128}),
+                Kind::Numbers => json!({"type":"array","items":num(),"minItems":1,"maxItems":515}),
                 Kind::Names => {
                     json!({"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":512})
                 }
@@ -256,7 +257,7 @@ impl Tool {
                     roots.resolve(text(v)?, mode, resume)?.into()
                 }
                 Kind::Number => number(v)?.to_string().into(),
-                Kind::Numbers => array(v, 128)?
+                Kind::Numbers => array(v, 515)?
                     .iter()
                     .map(|n| number(n).map(|i| i.to_string()))
                     .collect::<Result<Vec<_>, _>>()?
@@ -268,7 +269,7 @@ impl Tool {
                         .map(text)
                         .collect::<Result<Vec<_>, _>>()?;
                     if names.iter().any(|s| s.contains(',')) {
-                        return Err("one format per item".into());
+                        return Err("one value per item".into());
                     }
                     names.join(",").into()
                 }

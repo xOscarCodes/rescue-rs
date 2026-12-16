@@ -173,7 +173,7 @@ impl Job {
             Some("summary") => state.summary = bounded_field(entry["data"].take())?,
             Some("found") => state.push(entry["data"].take())?,
             _ if self.op == "rescue_formats" => state.push_all(entry)?,
-            _ if self.op == "rescue_inspect" => {
+            _ if matches!(self.op.as_str(), "rescue_inspect" | "rescue_load_backup") => {
                 let report = entry
                     .as_object_mut()
                     .ok_or_else(|| io::Error::other("invalid disk layout"))?;

@@ -156,6 +156,26 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
+    /// Save the current partition table to a new TestDisk backup.log.
+    SaveBackup(SaveDisk),
+    /// Save TestDisk header.log records, including 128 KiB of each volume.
+    SaveHeaders(SaveDisk),
+    /// List partition sets from a TestDisk backup log.
+    BackupIndex {
+        #[arg(long)]
+        backup: PathBuf,
+    },
+    /// Compare a saved partition set with the current image without changing it.
+    LoadBackup {
+        image: PathBuf,
+        #[arg(long)]
+        backup: PathBuf,
+        /// One-based set number from backup-index.
+        #[arg(long, default_value_t = 1)]
+        entry: usize,
+        #[arg(long, default_value_t = 512)]
+        sector_size: u32,
+    },
     /// Build a partition table on a new image copy from selected volume starts.
     ///
     /// Check offsets with inspect --deep. Bootloader code is not restored.
@@ -163,9 +183,18 @@ enum Command {
         image: PathBuf,
         #[arg(long, value_enum)]
         scheme: Scheme,
-        /// Comma-separated absolute byte offsets (up to 4 for MBR or 128 for GPT).
+        /// Comma-separated absolute byte offsets of all selected volumes.
         #[arg(long, value_delimiter = ',', required = true)]
         volumes: Vec<u64>,
+        /// MBR volumes to place in a logical partition chain, by byte offset.
+        #[arg(long, value_delimiter = ',')]
+        logical: Vec<u64>,
+        /// Byte offset of one active MBR primary partition.
+        #[arg(long)]
+        active: Option<u64>,
+        /// Override an MBR partition type. Use OFFSET:HEX, comma-separated.
+        #[arg(long, value_delimiter = ',')]
+        mbr_type: Vec<String>,
         /// Logical sector size in bytes.
         #[arg(long, default_value_t = 512)]
         sector_size: u32,
@@ -325,6 +354,15 @@ struct Volume {
     /// Volume start in bytes.
     #[arg(long, default_value_t = 0)]
     offset: u64,
+}
+
+#[derive(Args)]
+struct SaveDisk {
+    image: PathBuf,
+    #[arg(long, default_value_t = 512)]
+    sector_size: u32,
+    #[command(flatten)]
+    dst: Destination,
 }
 
 #[derive(Args)]
@@ -542,6 +580,82 @@ fn search(
     }
 }
 
+fn show_layout(out: &mut impl Write, json: bool, l: disk::Layout) -> io::Result<()> {
+    if json {
+        line(out, &l)?;
+    } else {
+        writeln!(
+            out,
+            "{}  {} bytes  {} bytes/sector",
+            l.scheme, l.size, l.sector_size
+        )?;
+        writeln!(out, "Offset\tBytes\tKind\tFilesystem\tSource\tName")?;
+        for p in l.partitions {
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{}\t{}\t{:?}",
+                p.offset,
+                p.size,
+                p.kind,
+                p.filesystem.as_deref().unwrap_or("-"),
+                p.source,
+                p.name
+            )?;
+        }
+        for w in l.warnings {
+            writeln!(out, "Warning: {w}")?;
+        }
+    }
+
+    Ok(())
+}
+
+fn mbr_selection(
+    volumes: &[u64],
+    logical: &[u64],
+    active: Option<u64>,
+    types: &[String],
+) -> io::Result<Vec<disk::MbrPartition>> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let starts = volumes.iter().copied().collect::<BTreeSet<_>>();
+    let chain = logical.iter().copied().collect::<BTreeSet<_>>();
+    if starts.len() != volumes.len()
+        || chain.len() != logical.len()
+        || !chain.is_subset(&starts)
+        || active.is_some_and(|p| !starts.contains(&p) || chain.contains(&p))
+    {
+        return Err(io::Error::other(
+            "use distinct volume offsets, logical offsets from that selection and an active primary only",
+        ));
+    }
+    let mut kinds = BTreeMap::new();
+    for pair in types {
+        let bad =
+            || io::Error::other("expected an MBR type as decimal byte offset:hexadecimal type");
+        let (start, hex) = pair.split_once(':').ok_or_else(bad)?;
+        let start = start.parse::<u64>().map_err(|_| bad())?;
+        let hex = hex.strip_prefix("0x").unwrap_or(hex);
+        if hex.len() > 2 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(bad());
+        }
+        let kind = u8::from_str_radix(hex, 16).map_err(|_| bad())?;
+        if !starts.contains(&start) || kinds.insert(start, kind).is_some() {
+            return Err(io::Error::other(
+                "each type override must name a unique selected volume",
+            ));
+        }
+    }
+    Ok(volumes
+        .iter()
+        .map(|&offset| disk::MbrPartition {
+            offset,
+            logical: chain.contains(&offset),
+            active: Some(offset) == active,
+            kind: kinds.get(&offset).copied(),
+        })
+        .collect())
+}
+
 fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
     use Command::*;
     let Cli {
@@ -718,33 +832,33 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             sector_size,
             deep,
         } => {
-            let l = disk::inspect(&image, sector_size, deep, cancel)?;
-            if json {
-                line(out, &l)?;
-            } else {
-                writeln!(
-                    out,
-                    "{}  {} bytes  {} bytes/sector",
-                    l.scheme, l.size, l.sector_size
-                )?;
-                writeln!(out, "Offset\tBytes\tKind\tFilesystem\tSource\tName")?;
-                for p in l.partitions {
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}\t{}\t{}\t{:?}",
-                        p.offset,
-                        p.size,
-                        p.kind,
-                        p.filesystem.as_deref().unwrap_or("-"),
-                        p.source,
-                        p.name
-                    )?;
-                }
-                for w in l.warnings {
-                    writeln!(out, "Warning: {w}")?;
-                }
+            show_layout(out, json, disk::inspect(&image, sector_size, deep, cancel)?)?;
+        }
+        SaveBackup(d) => digest(
+            out,
+            json,
+            disk::save_backup(&d.image, &d.dst.output, d.sector_size, cancel)?,
+        )?,
+        SaveHeaders(d) => digest(
+            out,
+            json,
+            disk::save_headers(&d.image, &d.dst.output, d.sector_size, cancel)?,
+        )?,
+        BackupIndex { backup } => {
+            for item in disk::backup_index(&backup, cancel)? {
+                report(out, json, &item)?;
             }
         }
+        LoadBackup {
+            image,
+            backup,
+            sector_size,
+            entry,
+        } => show_layout(
+            out,
+            json,
+            disk::load_backup(&image, &backup, sector_size, entry, cancel)?,
+        )?,
         ReplayJournal { volume: v, dst } => {
             let report = filesystem::replay_journal(&v.image, &dst.output, v.offset, cancel)?;
             if json {
@@ -802,18 +916,39 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             image,
             scheme,
             volumes,
+            logical,
+            active,
+            mbr_type,
             sector_size,
             dst,
         } => {
-            let (table, name) = match scheme {
-                Scheme::Gpt => (disk::Table::Gpt, "GPT"),
-                Scheme::Mbr => (disk::Table::Mbr, "MBR"),
+            let name = match scheme {
+                Scheme::Gpt => {
+                    if !logical.is_empty() || active.is_some() || !mbr_type.is_empty() {
+                        return Err(io::Error::other(
+                            "logical, active and mbr-type require --scheme mbr",
+                        ));
+                    }
+                    disk::rebuild(
+                        &image,
+                        &dst.output,
+                        sector_size,
+                        disk::Table::Gpt,
+                        &volumes,
+                        cancel,
+                    )?;
+                    "GPT"
+                }
+                Scheme::Mbr => {
+                    let selection = mbr_selection(&volumes, &logical, active, &mbr_type)?;
+                    disk::rebuild_mbr(&image, &dst.output, sector_size, &selection, cancel)?;
+                    "MBR"
+                }
             };
-            disk::rebuild(&image, &dst.output, sector_size, table, &volumes, cancel)?;
             if json {
                 line(
                     out,
-                    &json!({"rebuilt":true,"scheme":name,"volumes":volumes}),
+                    &json!({"rebuilt":true,"scheme":name,"volumes":volumes,"logical":logical,"active":active,"mbr_type":mbr_type}),
                 )?;
             } else {
                 writeln!(
