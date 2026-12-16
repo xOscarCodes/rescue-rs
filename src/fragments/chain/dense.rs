@@ -5,15 +5,23 @@
 //! mapping must give the same value on each side of the join.
 use super::*;
 
-// At most 10P5 = 30,240 entries on either side, even with physical slack.
-const SLOTS: usize = 10;
+// For n trailing units choose the widest pool with at most 10! orders
+// and at most 10P5 = 30,240 orders per half. Short records can cover the
+// entire cache (64 on either side of each position, excluding the prefix).
+const POOL: [usize; 11] = [0, 128, 129, 130, 45, 22, 15, 11, 10, 10, 10];
+const MAX_UNITS: usize = POOL.len() - 1;
 
 #[derive(Default, Clone, Copy)]
 struct Half {
     crc: u32,
-    used: u16,
-    // Four bits per physical slot, in logical order.
-    order: u64,
+    len: u8,
+    order: [u8; MAX_UNITS / 2],
+}
+
+impl Half {
+    fn slots(&self) -> &[u8] {
+        &self.order[..self.len as usize]
+    }
 }
 
 fn enumerate(
@@ -27,15 +35,13 @@ fn enumerate(
         return visit(s, half);
     };
     for (i, &weight) in row.iter().enumerate() {
-        let bit = 1 << i;
-        if half.used & bit == 0
-            && let Some(crc) = weight
+        if let Some(crc) = weight
+            && !half.slots().contains(&(i as u8))
         {
-            let next = Half {
-                crc: half.crc ^ crc,
-                used: half.used | bit,
-                order: (half.order << 4) | i as u64,
-            };
+            let mut next = half;
+            next.crc ^= crc;
+            next.order[half.len as usize] = i as u8;
+            next.len += 1;
             enumerate(s, rest, next, visit)?;
             if s.ambiguous {
                 break;
@@ -46,18 +52,19 @@ fn enumerate(
 }
 
 // Reserve the verified prefix, including any runs accepted in prior records.
-// Keep the ten closest available units, trying the forward side first on ties.
-fn neighbors(s: &Search<'_>, path: &Path, first: u64) -> Vec<u64> {
-    let start = path.tail().offset + (first - path.split);
+// Prefer nearer units, trying the forward side first on ties. Include the
+// maximum forward displacement of the last slot as well as the first.
+fn neighbors(s: &Search<'_>, path: &Path, start: u64, count: usize) -> Vec<u64> {
     let anchor = start - s.block;
-    let mut offsets = Vec::with_capacity(SLOTS);
-    for n in 1..=SLOTS as u64 {
+    let mut offsets = Vec::with_capacity(POOL[count]);
+    for n in 1..=MAX_GAP_BLOCKS + count as u64 {
         let distance = n * s.block;
         for offset in [anchor.checked_add(distance), anchor.checked_sub(distance)]
             .into_iter()
             .flatten()
         {
             if offset >= s.source.len()
+                || offset < start.saturating_sub(MAX_GAP_BLOCKS * s.block)
                 || (path.tail().offset..start).contains(&offset)
                 || path.runs[..path.runs.len() - 1]
                     .iter()
@@ -66,7 +73,7 @@ fn neighbors(s: &Search<'_>, path: &Path, first: u64) -> Vec<u64> {
                 continue;
             }
             offsets.push(offset);
-            if offsets.len() == SLOTS {
+            if offsets.len() == POOL[count] {
                 return offsets;
             }
         }
@@ -81,20 +88,21 @@ fn mapping(
     path: &Path,
     first: u64,
     offsets: &[u64],
-    count: usize,
-    order: u64,
+    order: impl Iterator<Item = u8>,
 ) -> Option<Path> {
     let mut joined = path.clone();
-    for i in 0..count {
+    for (i, slot) in order.enumerate() {
         let split = first + i as u64 * s.block;
         if split > joined.len() {
             return None;
         }
-        let slot = (order >> (4 * (count - 1 - i))) & 15;
         let offset = offsets[slot as usize];
         let next = joined.tail().offset + (split - joined.split);
         if offset != next {
-            // The entire neighborhood spans at most 20 allocation units.
+            // Opposite edges of the cache can be more than one jump apart.
+            if offset.abs_diff(next) > MAX_GAP_BLOCKS * s.block {
+                return None;
+            }
             let delta = i128::from(offset) - i128::from(next);
             joined.jump(s, split, delta as i64)?;
         }
@@ -102,10 +110,25 @@ fn mapping(
     (joined.runs.len() > path.runs.len()).then_some(joined)
 }
 
+// Replace the narrower multi-jump enumeration only when the checksum
+// covers every possible split. Keep the ordinary walk for a split header,
+// a split trailer or a ZIP directory starting on its own block.
+pub(super) fn covers(stage: &Stage, first: u64, block: u64) -> bool {
+    let splits = stage.last - first + 1;
+    (2..=3).contains(&splits)
+        && stage.root + splits as usize <= MAX_RUNS
+        && stage.table.as_ref().is_some_and(|table| {
+            table.first == first * block
+                && table.check.end >= stage.last * block
+                && table.check.end + table.check.crc.size() > stage.last * block
+        })
+}
+
 pub(super) fn search(
     s: &mut Search<'_>,
     stage: &mut Stage,
     path: &Path,
+    depth: Option<u64>,
     pending: &mut VecDeque<(Path, Window)>,
 ) -> io::Result<()> {
     let Some(table) = &stage.table else {
@@ -116,7 +139,7 @@ pub(super) fn search(
     let check = table.check;
     let trailer = check.crc.size();
     let count = (check.end + trailer - first).div_ceil(b) as usize;
-    if !(MAX_DEPTH as usize + 1..=SLOTS).contains(&count) || stage.root + count > MAX_RUNS {
+    if !(1..=MAX_UNITS).contains(&count) || stage.root + count > MAX_RUNS {
         return Ok(());
     }
     let last_start = first + (count as u64 - 1) * b;
@@ -124,35 +147,38 @@ pub(super) fn search(
     let Some(last_bytes) = check.end.checked_sub(last_start) else {
         return Ok(());
     };
-    let offsets = neighbors(s, path, first);
+    let start = path.tail().offset + (first - path.split);
+    s.spend((2 * MAX_GAP_BLOCKS + count as u64) * stage.root as u64)?;
+    let offsets = neighbors(s, path, start, count);
     if offsets.len() < count {
         return Ok(());
     }
 
     // One precomputed CRC contribution per logical row and physical slot.
     // A partial unit can be used only at the end of a record.
+    s.spend(96 * (count * offsets.len()) as u64)?;
     let mut weights = vec![vec![None; offsets.len()]; count];
     for (i, &offset) in offsets.iter().enumerate() {
         let idx = ((offset - table.base) / b) as usize;
         let available = s.source.len() - offset;
-        let full = if available >= b {
-            let crc = table.prefix[idx + 1] ^ shift(table.prefix[idx], b);
+        // The right edge of the cache may have only a partial CRC.
+        let full = (available >= b && idx + 1 < table.prefix.len())
+            .then(|| table.prefix[idx + 1] ^ shift(table.prefix[idx], b));
+        if let Some(crc) = full {
             for (row, weights) in weights[..count - 1].iter_mut().enumerate() {
                 let end = first + (row as u64 + 1) * b;
                 weights[i] = Some(shift(crc, check.end - end));
             }
-            crc
+        }
+        let tail = if last_bytes == b {
+            full
         } else {
-            0
+            Some(table.tail[idx])
         };
         if available >= last_bytes + trailer
+            && let Some(crc) = tail
             && let Some(expected) = check.crc.expected(s, offset + last_bytes)?
         {
-            let crc = if last_bytes == b {
-                full
-            } else {
-                table.tail[idx]
-            };
             weights[count - 1][i] = Some(crc ^ expected);
         }
     }
@@ -177,11 +203,14 @@ pub(super) fn search(
             // Charge even the rejected pairs. Repeated disk blocks can
             // produce large collision sets before the disjointness check.
             s.spend(96)?;
-            if prefix.used & suffix.used != 0 {
+            if prefix.slots().iter().any(|i| suffix.slots().contains(i)) {
                 continue;
             }
-            let order = (prefix.order << (4 * right.len())) | suffix.order;
-            if let Some(joined) = mapping(s, path, first, &offsets, count, order) {
+            s.spend((stage.root * count) as u64)?;
+            let order = prefix.slots().iter().chain(suffix.slots()).copied();
+            if let Some(joined) = mapping(s, path, first, &offsets, order)
+                && depth.is_none_or(|n| joined.runs.len() == stage.root + n as usize)
+            {
                 stage.test(s, &joined, pending)?;
                 if s.ambiguous {
                     break;
@@ -198,9 +227,22 @@ mod tests {
     use crate::Cancel;
 
     #[test]
+    fn pools_stay_within_the_order_limits() {
+        for (count, &slots) in POOL.iter().enumerate().skip(1) {
+            assert!(slots <= u8::MAX as usize);
+            let orders = |n| (slots - n + 1..=slots).product::<usize>();
+            assert!(orders(count) <= 3_628_800);
+            assert!(orders(count.div_ceil(2)) <= 30_240);
+            if count <= 3 {
+                assert!(slots as u64 >= 2 * MAX_GAP_BLOCKS + count as u64 - 1);
+            }
+        }
+    }
+
+    #[test]
     fn half_orders_share_the_search_budget_and_stop_on_cancellation() -> io::Result<()> {
         let file = tempfile::tempfile()?;
-        let rows = vec![vec![Some(0); SLOTS]; SLOTS / 2];
+        let rows = vec![vec![Some(0); MAX_UNITS]; MAX_UNITS / 2];
         for stop in [false, true] {
             let cancel = Cancel::default();
             let raw = View::new(&file, 0, 0, &cancel)?;
@@ -208,7 +250,7 @@ mod tests {
             let mut search = Search::new("png", &raw, 0, 512, 0, &budget)?;
             let mut visited = 0;
             let err = enumerate(&mut search, &rows, Half::default(), &mut |_, half| {
-                assert_eq!(half.used.count_ones(), 5);
+                assert_eq!(half.slots().len(), 5);
                 visited += 1;
                 if stop {
                     cancel.cancel();

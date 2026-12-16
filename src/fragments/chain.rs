@@ -515,12 +515,15 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
         // a repaired page may be followed by another damaged page.
         let start = if pages || s.key == "jpg" { 1 } else { 2 };
         let depth_limit = if s.key == "jpg" { 1 } else { MAX_DEPTH };
+        let wide = dense::covers(&stage, first, b);
         for depth in start..=depth_limit.min(splits).min((MAX_RUNS - root) as u64) {
             stage.width = radius(splits, blocks, depth, attempts) as i64;
             if jpeg && stage.width == 0 {
                 return limited();
             }
-            if stage.width > 0 {
+            if wide && depth > 1 {
+                dense::search(s, &mut stage, &path, Some(depth), &mut pending)?;
+            } else if stage.width > 0 {
                 stage.explore(s, &mut path, first, depth, &mut pending)?;
             }
             // A compressed gzip member has no declared input length.
@@ -543,8 +546,8 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
         if stage.jpeg_overflow {
             incomplete.get_or_insert(root + 1);
         }
-        if !stage.advanced && stage.table.is_some() {
-            dense::search(s, &mut stage, &path, &mut pending)?;
+        if !wide && !stage.advanced && stage.table.is_some() {
+            dense::search(s, &mut stage, &path, None, &mut pending)?;
             if s.ambiguous {
                 return Ok(());
             }
