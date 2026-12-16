@@ -1,0 +1,128 @@
+//! Read-only recovery from raw, seekable disk images.
+#![forbid(unsafe_code)]
+use serde::{Deserialize, Serialize};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+mod source;
+pub use source::View;
+pub mod ai;
+mod catalog;
+pub mod disk;
+mod engine;
+mod formats;
+mod output;
+pub use engine::run;
+pub use output::{Verification, verify};
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub offset: u64,
+    pub length: Option<u64>,
+    pub threads: usize,
+    pub chunk_size: usize,
+    pub max_file_size: u64,
+    pub max_files: u64,
+    pub max_output_bytes: u64,
+    pub formats: Vec<String>,
+    pub embedded: bool,
+    pub partial: bool,
+    pub extended: bool,
+    pub ai_model: Option<PathBuf>,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            length: None,
+            threads: std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(8),
+            chunk_size: 2 * 1024 * 1024,
+            max_file_size: 1024 * 1024 * 1024,
+            max_files: 100_000,
+            max_output_bytes: u64::MAX,
+            formats: vec![],
+            embedded: false,
+            partial: false,
+            extended: false,
+            ai_model: None,
+        }
+    }
+}
+#[derive(Clone, Default, Debug)]
+pub struct Cancel(Arc<AtomicBool>);
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed)
+    }
+    pub fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum Integrity {
+    Checksum,
+    Structural,
+    Partial,
+    Estimated,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Finding {
+    pub offset: u64,
+    pub size: u64,
+    pub extension: String,
+    pub integrity: Integrity,
+    pub filename: Option<String>,
+    pub sha256: Option<String>,
+    pub prediction: Option<ai::Prediction>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Stats {
+    pub total: u64,
+    pub scanned: u64,
+    pub candidates: u64,
+    pub rejected: u64,
+    pub files: u64,
+    pub bytes: u64,
+    pub elapsed_ms: u64,
+    pub cancelled: bool,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+pub enum Event {
+    Progress(Stats),
+    Found(Finding),
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Format {
+    pub extension: String,
+    pub description: String,
+    pub structured: bool,
+}
+pub fn supported_formats(extended: bool) -> Vec<Format> {
+    catalog::list(extended)
+}
+pub(crate) fn invalid(s: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, s.into())
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Signature {
+    pub key: String,
+    pub offset: usize,
+    pub magic: Vec<u8>,
+    pub structured: bool,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct Extent {
+    pub size: u64,
+    pub extension: String,
+    pub integrity: Integrity,
+}

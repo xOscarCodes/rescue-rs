@@ -1,0 +1,36 @@
+[package]
+name = "rescue-rs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+description = "Read-only disk image analysis and file recovery inspired by TestDisk and PhotoRec"
+default-run = "rescue"
+
+[lib]
+name = "rescue"
+
+[[bin]]
+name = "rescue"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["dep:clap", "dep:ctrlc", "dep:indicatif"]
+
+[dependencies]
+aho-corasick = "1"
+memchr = "2"
+crc32fast = "1"
+flate2 = "1"
+sha2 = "0.10"
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+rayon = "1"
+tempfile = "3"
+clap = {version="4",features=["derive"],optional=true}
+ctrlc = {version="3",optional=true}
+indicatif = {version="0.18", optional=true}
+
+[profile.release]
+strip = true
