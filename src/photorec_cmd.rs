@@ -46,8 +46,17 @@ impl Command {
         };
         self.options.offset = p.offset;
         self.options.length = Some(p.size);
-        if let Some(selection) = &self.options.ext_selection {
-            let (groups, inodes) = selection.targets();
+        // An unrestricted ext scan can still use the primary superblock
+        // for its allocation unit. Reading group zero does not select it.
+        let infer_ext = self.options.mode_ext2
+            && self.block_size.is_none()
+            && matches!(p.filesystem.as_deref(), Some("ext2" | "ext3" | "ext4"));
+        if self.options.ext_selection.is_some() || infer_ext {
+            let (groups, inodes) = self
+                .options
+                .ext_selection
+                .as_ref()
+                .map_or((&[0u64][..], &[][..]), ExtSelection::targets);
             let ranges = crate::ext::target_ranges_in(
                 &crate::source::Snapshot::open(image)?,
                 p.offset,
@@ -157,6 +166,7 @@ fn options(words: &mut &[&str], opts: &mut Options) -> io::Result<()> {
         match option {
             "keep_corrupted_file" => opts.partial = true,
             "keep_corrupted_file_no" => opts.partial = false,
+            "mode_ext2" => opts.mode_ext2 = true,
             "paranoid_bf" => opts.fragments = true,
             "paranoid" => opts.fragments = false,
             _ => break,
@@ -223,6 +233,7 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
             "fileopt" => fileopt(&mut words, &mut enabled, custom)?,
             "options" => options(&mut words, &mut cmd.options)?,
             "ext2_group" | "ext2_inode" => {
+                cmd.options.mode_ext2 = true;
                 let Some((&value, rest)) = words.split_first() else {
                     return Err(invalid(format!("missing PhotoRec {word} number")));
                 };
@@ -309,6 +320,7 @@ mod tests {
     #[test]
     fn selectors_follow_registration_defaults_and_order() {
         let defaults = parse("search").unwrap().options;
+        assert!(!defaults.mode_ext2);
         assert_eq!(defaults.formats.len(), 330);
         assert!(!defaults.formats.contains(&"ts".into()));
         assert!(defaults.formats.contains(&"mp4".into()));
@@ -370,12 +382,13 @@ mod tests {
         let cmd = parse("partition_gpt,3,ext2_group,8,wholespace,ext2_group,0,ext2_group,8,search")
             .unwrap();
         assert_eq!(cmd.partition, Some(3));
+        assert!(cmd.options.mode_ext2);
         assert_eq!(
             cmd.options.ext_selection,
             Some(ExtSelection::Groups(vec![0, 8]))
         );
         let cmd = parse("ext2_inode,11,ext2_inode,1,freespace,search").unwrap();
-        assert!(cmd.options.unallocated);
+        assert!(cmd.options.unallocated && cmd.options.mode_ext2);
         assert_eq!(
             cmd.options.ext_selection,
             Some(ExtSelection::Inodes(vec![1, 11]))

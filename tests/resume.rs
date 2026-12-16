@@ -152,6 +152,10 @@ fn reject_changed_source_options_existing_and_nested_destinations() -> io::Resul
             ..options()
         },
         Options {
+            mode_ext2: true,
+            ..options()
+        },
+        Options {
             embedded: true,
             ..options()
         },

@@ -35,7 +35,12 @@ fn compare(reference: bool) {
     }
 }
 
-fn compare_files(bytes: &[u8], script: &str, expected: Vec<&[u8]>, reference: bool) {
+fn compare_files(
+    bytes: &[u8],
+    script: &str,
+    expected: Vec<&[u8]>,
+    reference: bool,
+) -> Vec<rescue::Fragment> {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path();
     let src = base.join("fixture.img");
@@ -47,8 +52,10 @@ fn compare_files(bytes: &[u8], script: &str, expected: Vec<&[u8]>, reference: bo
         .unwrap();
     let out = base.join("rust");
     let mut files = vec![];
+    let mut fragments = vec![];
     run(&src, Some(&out), &opts, &cancel, |e| {
         if let Event::Found(f) = e {
+            fragments.extend(f.fragments);
             files.push(fs::read(out.join(f.filename.unwrap())).unwrap());
         }
     })
@@ -101,6 +108,7 @@ fn compare_files(bytes: &[u8], script: &str, expected: Vec<&[u8]>, reference: bo
         }
     }
     assert_eq!(fs::read(src).unwrap(), bytes);
+    fragments
 }
 
 #[test]
@@ -332,4 +340,124 @@ fn cli_resumes_only_the_same_ext_selection_within_the_chosen_slot() {
     fs::write(&path, &bytes).unwrap();
     assert!(!recover(2, "overrun", &[]).status.success());
     assert!(!root.join("overrun").exists());
+}
+
+// Preserve the known-good one-pixel PNG. Put the joins inside one long,
+// CRC-protected text chunk, before IDAT and its independently checked data.
+fn indirect_png(size: usize) -> Vec<u8> {
+    let original = &fixture()[4096..4165];
+    let mut png = original[..33].to_vec();
+    let text = [b"Comment\0".as_slice(), &vec![b'x'; size]].concat();
+    png.extend((text.len() as u32).to_be_bytes());
+    png.extend(b"tEXt");
+    png.extend(text);
+    png.extend(crc32fast::hash(&png[37..]).to_be_bytes());
+    png.extend(&original[33..]);
+    png
+}
+
+fn compare_indirect(reference: bool) {
+    let png = indirect_png(23 * 1024);
+    for (options, count) in [
+        ("options,mode_ext2,blocksize,1024", 1),
+        ("ext2_group,1", 2),
+        ("ext2_inode,17", 3),
+    ] {
+        let mut bytes = ext_cmd::volume();
+        let pos = ext_cmd::GROUP + 8192;
+        let mut physical = png.clone();
+        // Single indirect at block 12. Also test a double-indirect pattern
+        // followed immediately by another pointer block.
+        for &(at, stride) in [(12, 1u32), (18, 257), (18, 1)][..count].iter().rev() {
+            let mut pointers = vec![0; 1024];
+            for i in 0..6 {
+                pointers[4 * i..4 * i + 4]
+                    .copy_from_slice(&(300 + stride * i as u32).to_le_bytes());
+            }
+            physical.splice(at * 1024..at * 1024, pointers);
+        }
+        bytes[pos..pos + physical.len()].copy_from_slice(&physical);
+        let script =
+            format!("partition_none,fileopt,everything,disable,png,enable,{options},search");
+        compare_files(&bytes, &script, vec![&png], reference);
+    }
+}
+
+#[test]
+fn script_recovers_indirect_blocks() {
+    compare_indirect(false);
+}
+
+#[test]
+#[ignore = "requires a trusted pinned PhotoRec build in REFERENCE_BIN"]
+fn compare_photorec_indirect_blocks() {
+    compare_indirect(true);
+}
+
+#[test]
+#[ignore = "requires mke2fs and a trusted pinned PhotoRec build in REFERENCE_BIN"]
+fn compare_indirect_real_ext2() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    fs::create_dir(&tree).unwrap();
+    // 12 direct blocks plus a full 256-pointer single indirect table,
+    // followed by the double-indirect table and its first child.
+    let png = indirect_png(300 * 1024);
+    fs::write(tree.join("picture.png"), &png).unwrap();
+    let status = Command::new("mke2fs")
+        .current_dir(dir.path())
+        .args([
+            "-q",
+            "-t",
+            "ext2",
+            "-b",
+            "1024",
+            "-d",
+            "tree",
+            "volume.img",
+            "8192",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let image = fs::read(dir.path().join("volume.img")).unwrap();
+    let script = "partition_none,fileopt,everything,disable,png,enable,options,mode_ext2,blocksize,1024,search";
+    let runs = compare_files(&image, script, vec![&png], true);
+    assert_eq!(runs.len(), 3);
+    assert_eq!(runs[0].size, 12 * 1024);
+    assert_eq!(runs[1].size, 256 * 1024);
+    assert_eq!(runs[1].offset, runs[0].offset + runs[0].size + 1024);
+    assert_eq!(runs[2].offset, runs[1].offset + runs[1].size + 2048);
+}
+
+#[test]
+fn indirect_scan_infers_grid_but_never_crosses_a_selected_group_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("volume.img");
+    let png = indirect_png(23 * 1024);
+    let mut bytes = ext_cmd::volume();
+    let at = 1024 + ext_cmd::GROUP - 13 * 1024;
+    let mut physical = png.clone();
+    let mut block = vec![0; 1024];
+    block[..4].copy_from_slice(&257u32.to_le_bytes());
+    physical.splice(12 * 1024..12 * 1024, block);
+    bytes[at..at + physical.len()].copy_from_slice(&physical);
+    fs::write(&src, bytes).unwrap();
+    let cancel = Cancel::default();
+    for (scope, files) in [
+        ("ext2_group,0", 0),
+        ("ext2_group,0,ext2_group,2", 0),
+        ("options,mode_ext2,paranoid", 1),
+        ("ext2_inode,1,ext2_inode,17", 1),
+    ] {
+        let script = format!("partition_none,fileopt,everything,disable,png,enable,{scope},search");
+        let opts = photorec_cmd::parse(&script)
+            .unwrap()
+            .resolve(&src, 512, &cancel)
+            .unwrap();
+        assert!(opts.mode_ext2 && !opts.fragments);
+        assert_eq!(opts.alignment, Some(1024));
+        let stats = run(&src, None, &opts, &cancel, |_| {}).unwrap();
+        assert_eq!((stats.files, stats.fragmented), (files, files), "{scope}");
+    }
 }

@@ -190,14 +190,21 @@ pub(crate) fn search(
     let allowance = (*remaining).min(CANDIDATE_WORK);
     let budget = AtomicU64::new(allowance);
     let mut s = Search::new(key, source, header, block, max, &budget)?;
-    let result = s.spend(1024).and_then(|()| match key {
-        "jpg" => jpeg::search(&mut s),
-        "png" | "ogg" => pages::search(&mut s),
-        "gz" => archives::gzip(&mut s),
-        "zip" => archives::zip(&mut s),
-        _ => Ok(()),
-    });
-    let result = result.and_then(|()| {
+    let result = s.spend(1024).and_then(|()| {
+        if opts.mode_ext2 {
+            chain::indirect::search(&mut s)?;
+        }
+        // A validated indirect layout takes precedence over brute force.
+        if !opts.fragments || s.found.is_some() {
+            return Ok(());
+        }
+        match key {
+            "jpg" => jpeg::search(&mut s),
+            "png" | "ogg" => pages::search(&mut s),
+            "gz" => archives::gzip(&mut s),
+            "zip" => archives::zip(&mut s),
+            _ => Ok(()),
+        }?;
         if s.found.is_none() && s.max > 2 * block && (key != "jpg" || !s.keep_original) {
             chain::search(&mut s)?;
         }

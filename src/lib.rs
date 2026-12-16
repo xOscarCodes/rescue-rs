@@ -89,6 +89,9 @@ pub struct Options {
     pub unallocated: bool,
     /// Try bounded, format-validated recovery across multiple physical runs.
     pub fragments: bool,
+    /// Try skipping ext2/3 indirect blocks in format-validated candidates.
+    /// Uses `fragment_block_size` independently of general fragment search.
+    pub mode_ext2: bool,
     /// Allocation unit for fragment boundaries and jumps.
     pub fragment_block_size: u64,
     pub ai_model: Option<PathBuf>,
@@ -115,6 +118,7 @@ impl Default for Options {
             extended: false,
             unallocated: false,
             fragments: false,
+            mode_ext2: false,
             fragment_block_size: 512,
             ai_model: None,
             signature_file: None,

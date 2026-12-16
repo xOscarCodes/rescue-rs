@@ -404,19 +404,26 @@ pub(super) fn window(s: &Search<'_>) -> io::Result<Option<chain::Window>> {
     }))
 }
 
+/// A bad DEFLATE stream cannot be fixed by skipping a block beyond the
+/// failing input or its trailer. The unmapped view only locates the fault.
+pub(super) fn gzip_frontier(s: &mut Search<'_>, v: &View<'_>, start: u64) -> io::Result<u64> {
+    let (stream, stop) = inflate(s, v, start, v.len().min(s.max))?;
+    if let Some(stream) = stream
+        && !v.runs().is_empty()
+        && stream.end + 8 <= v.len()
+    {
+        let trailer = read::<8>(v, stream.end)?;
+        if le32(&trailer) == u64::from(stream.crc) && le32(&trailer[4..]) == stream.expanded {
+            s.spend(stream.expanded)?;
+            s.validate(v, Some(stream.end + 8))?;
+        }
+    }
+    Ok(stop + 8)
+}
+
 pub(super) fn validate(s: &mut Search<'_>, v: &View<'_>, w: &chain::Window) -> io::Result<()> {
     if s.key == "gz" {
-        let (Some(stream), _) = inflate(s, v, w.lo, v.len())? else {
-            return Ok(());
-        };
-        let size = stream.end + 8;
-        if size <= v.len() {
-            let trailer = read::<8>(v, stream.end)?;
-            if le32(&trailer) == u64::from(stream.crc) && le32(&trailer[4..]) == stream.expanded {
-                s.spend(stream.expanded)?;
-                s.validate(v, Some(size))?;
-            }
-        }
+        gzip_frontier(s, v, w.lo)?;
     } else {
         let end = w.hi - 1;
         if end + 46 + 22 > v.len() {

@@ -5,6 +5,7 @@ use super::*;
 use std::collections::VecDeque;
 
 mod dense;
+pub(super) mod indirect;
 
 #[derive(Clone, Copy)]
 pub(super) enum Trailer {

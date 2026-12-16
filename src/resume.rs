@@ -49,6 +49,10 @@ impl Header {
                 model,
             ),
         )?;
+        // Preserve fingerprints of conventional scans from earlier builds.
+        if opts.mode_ext2 {
+            serde_json::to_writer(&mut strategy, &("mode_ext2", opts.fragment_block_size))?;
+        }
         for sig in signatures {
             serde_json::to_writer(
                 &mut strategy,

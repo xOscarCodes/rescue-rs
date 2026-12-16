@@ -130,7 +130,7 @@ impl Scanner {
                 "alignment must be a power of two from 512 to 65536 bytes",
             ));
         }
-        if opts.fragments && !fragments::valid_block(opts.fragment_block_size) {
+        if (opts.fragments || opts.mode_ext2) && !fragments::valid_block(opts.fragment_block_size) {
             return Err(invalid(
                 "fragment block size must be a power of two from 512 to 65536",
             ));
@@ -570,7 +570,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                     Ok(v) => (v.filter(|e| (minimum..=limit).contains(&e.size)), false),
                 };
                 let mut runs = Vec::new();
-                if self.opts.fragments
+                if (self.opts.fragments || self.opts.mode_ext2)
                     && !variants::handles(sig)
                     && fragments::eligible(&sig.key, extent.is_some())
                 {
@@ -861,7 +861,7 @@ fn recover(
         event,
         stats: Stats {
             range_offset: opts.offset,
-            fragment_block_size: if opts.fragments {
+            fragment_block_size: if opts.fragments || opts.mode_ext2 {
                 opts.fragment_block_size
             } else {
                 0

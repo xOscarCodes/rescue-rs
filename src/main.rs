@@ -630,6 +630,7 @@ fn search(
         length: args.length,
         alignment: args.alignment,
         ext_selection: None,
+        mode_ext2: false,
         unallocated: args.unallocated,
         fragments: args.fragments,
         fragment_block_size: args.fragment_block_size,
@@ -746,7 +747,7 @@ fn search(
                 s.skipped_allocated
             )?;
         }
-        if opts.fragments {
+        if s.fragment_block_size != 0 {
             writeln!(
                 out,
                 "Fragment search ({} bytes/block): {} recovered, {} ambiguous, {} reached search limit",

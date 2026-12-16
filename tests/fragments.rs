@@ -51,21 +51,28 @@ fn png(extra: &[u8], width: u32) -> Vec<u8> {
 }
 
 fn jpeg() -> Vec<u8> {
-    // A 512×512 uniform gray image. Each of 4096 blocks encodes zero DC
+    gray_jpeg(512)
+}
+
+fn gray_jpeg(height: u16) -> Vec<u8> {
+    // A 512-pixel wide uniform gray image. Each block encodes zero DC
     // difference and immediate EOB. Every 32 blocks restart the predictor.
     let mut b = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
     b.extend([1; 64]);
-    b.extend([0xff, 0xc0, 0, 11, 8, 2, 0, 2, 0, 1, 1, 0x11, 0]);
+    b.extend([0xff, 0xc0, 0, 11, 8]);
+    b.extend(height.to_be_bytes());
+    b.extend([2, 0, 1, 1, 0x11, 0]);
     b.extend([0xff, 0xc4, 0, 38]);
     for id in [0, 16] {
         b.extend([id, 1]);
         b.extend([0; 16]);
     }
     b.extend([0xff, 0xdd, 0, 4, 0, 32, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0]);
-    for i in 0..128 {
+    let intervals = height / 4;
+    for i in 0..intervals {
         b.extend([0; 8]);
-        if i < 127 {
-            b.extend([0xff, 0xd0 + (i % 8)]);
+        if i + 1 < intervals {
+            b.extend([0xff, 0xd0 + (i % 8) as u8]);
         }
     }
     b.extend([0xff, 0xd9]);
@@ -1304,5 +1311,166 @@ fn dense_orders_handle_full_last_blocks_and_a_crc_on_its_own_block() -> io::Resu
         assert_eq!(stats.fragmented, 1, "{key} {stats:?}");
         assert_eq!(files[0].fragments, expected);
     }
+    Ok(())
+}
+
+fn indirect_block() -> Vec<u8> {
+    let mut block = vec![0; 512];
+    for n in 0..8 {
+        block[4 * n..4 * n + 4].copy_from_slice(&(23 + n as u32).to_le_bytes());
+    }
+    block
+}
+
+fn indirect_options(key: &str) -> Options {
+    Options {
+        fragments: false,
+        mode_ext2: true,
+        ..options(key)
+    }
+}
+
+#[test]
+fn indirect_recovers_validated_payloads_with_absolute_runs() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let block = indirect_block();
+    let data = noise(13_000);
+    for (i, (key, raw)) in [
+        ("png", png(&[], 13_000)),
+        ("ogg", ogg_pages(&[7000, 6000])),
+        ("gz", gzip(&data)),
+        ("zip", zip(&data, false)),
+        ("zip", zip(&data, true)),
+        ("jpg", gray_jpeg(4096)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = tmp.path().join(format!("indirect_{i}"));
+        let mut image = vec![0x55; 201];
+        // Deliberately put a second join away from the first.
+        image.extend(gap(&gap(&raw, 8192, &block), 6144, &block));
+        fs::write(&path, &image)?;
+        let opts = Options {
+            offset: 201,
+            max_file_size: raw.len() as u64,
+            max_output_bytes: raw.len() as u64,
+            ..indirect_options(key)
+        };
+        let (stats, hits) = scan(&path, Some(&dir), &opts)?;
+        assert_eq!(
+            (stats.files, stats.fragmented),
+            (1, 1),
+            "{key} {stats:?} {hits:?}"
+        );
+        assert_eq!(stats.fragment_block_size, 512);
+        assert_eq!(
+            hits[0].fragments,
+            [
+                Fragment {
+                    offset: 201,
+                    size: 6144
+                },
+                Fragment {
+                    offset: 201 + 6144 + 512,
+                    size: 2048
+                },
+                Fragment {
+                    offset: 201 + 8192 + 1024,
+                    size: raw.len() as u64 - 8192
+                },
+            ]
+        );
+        assert_eq!(fs::read(dir.join(hits[0].filename.as_ref().unwrap()))?, raw);
+        assert_eq!(fs::read(&path)?, image);
+        assert!(verify(&dir)?.ok());
+        let (_, dry) = scan(&path, None, &opts)?;
+        assert_eq!(hits[0].fragments, dry[0].fragments);
+        let short = Options {
+            length: Some((image.len() - 202) as u64),
+            ..opts.clone()
+        };
+        assert_eq!(scan(&path, None, &short)?.0.fragmented, 0, "{key}");
+        let small = Options {
+            max_file_size: opts.max_file_size - 1,
+            ..opts
+        };
+        assert_eq!(scan(&path, None, &small)?.0.fragmented, 0, "{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn indirect_requires_pointer_pattern_validation_and_unique_mapping() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let block = indirect_block();
+    let opts = indirect_options("png");
+    let raw = png(&noise(10_000), 8);
+    let mut bad = block.clone();
+    bad[9] = 11;
+    for image in [
+        gap(&raw, 11 * 512, &block),
+        gap(&raw, 12 * 512, &bad),
+        gap(&raw, 12 * 512, &[0; 512]),
+    ] {
+        fs::write(&path, image)?;
+        assert_eq!(scan(&path, None, &opts)?.0.files, 0);
+    }
+    // Data coincidentally resembling metadata must survive. Two adjacent
+    // identical copies offer two possible addresses for the same bytes.
+    let mut payload = noise(10_000);
+    payload[6144 - 41..6656 - 41].copy_from_slice(&block);
+    let raw = png(&payload, 8);
+    fs::write(&path, &raw)?;
+    let out = tmp.path().join("intact");
+    let (_, hits) = scan(&path, Some(&out), &opts)?;
+    assert!(hits[0].fragments.is_empty());
+    assert_eq!(fs::read(out.join(hits[0].filename.as_ref().unwrap()))?, raw);
+    fs::write(&path, gap(&raw, 6144, &block))?;
+    let (stats, _) = scan(&path, None, &opts)?;
+    assert_eq!((stats.files, stats.fragment_ambiguous), (0, 1));
+    // A custom estimate has no payload validator. Keep all physical bytes.
+    let sig = tmp.path().join("custom.sig");
+    fs::write(&sig, "rawx 0 \"indirect-test\"\n")?;
+    let data = [b"indirect-test".as_slice(), &noise(7000)].concat();
+    let image = gap(&data, 6144, &block);
+    fs::write(&path, &image)?;
+    let out = tmp.path().join("custom");
+    let opts = Options {
+        signature_file: Some(sig),
+        ..indirect_options("custom")
+    };
+    let (_, hits) = scan(&path, Some(&out), &opts)?;
+    assert_eq!(hits[0].integrity, Integrity::Estimated);
+    assert!(hits[0].fragments.is_empty());
+    assert_eq!(
+        fs::read(out.join(hits[0].filename.as_ref().unwrap()))?,
+        image
+    );
+    Ok(())
+}
+
+#[test]
+fn indirect_work_limit_and_optional_general_fragment_fallback() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let opts = indirect_options("png");
+    // More plausible first omissions than can fit in a complete frontier.
+    let png_data = png(&noise(150_000), 8);
+    fs::write(&path, gap(&png_data, 6144, &indirect_block().repeat(257)))?;
+    let (stats, _) = scan(&path, None, &opts)?;
+    assert_eq!((stats.files, stats.fragment_limited), (0, 1));
+
+    let bytes = gap(&png(&noise(9000), 8), 6144, &noise(512));
+    fs::write(&path, &bytes)?;
+    assert_eq!(scan(&path, None, &opts)?.0.files, 0);
+    let opts = rescue::photorec_cmd::parse(
+        "partition_none,fileopt,everything,disable,png,enable,options,mode_ext2,paranoid_bf,search",
+    )?
+    .resolve(&path, 512, &Cancel::default())?;
+    assert!(opts.mode_ext2 && opts.fragments);
+    assert_eq!(scan(&path, None, &opts)?.0.fragmented, 1);
     Ok(())
 }
