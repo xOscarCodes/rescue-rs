@@ -182,7 +182,15 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             return Err(invalid("max_output_bytes exceeded"));
         }
         let view = View::new(self.image, offset, extent.size, self.cancel)?;
-        let finding = self.output.publish(&view, offset, &extent)?;
+        let finding = self.output.publish(&view, offset, &extent, |done| {
+            if self.last_progress.elapsed() >= Duration::from_millis(200) {
+                self.last_progress = Instant::now();
+                let mut snapshot = self.stats.clone();
+                snapshot.elapsed_ms = self.start.elapsed().as_millis() as u64;
+                snapshot.in_flight_bytes = done;
+                (self.event)(Event::Progress(snapshot));
+            }
+        })?;
         if matches!(
             extent.integrity,
             Integrity::Checksum | Integrity::Structural
@@ -337,6 +345,7 @@ pub fn run(
         output: Output::new(output, opts)?,
         event,
         stats: Stats {
+            range_offset: opts.offset,
             total,
             ..Stats::default()
         },

@@ -91,6 +91,12 @@ pub struct Finding {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stats {
+    /// Absolute start of the selected byte range.
+    #[serde(default)]
+    pub range_offset: u64,
+    /// Bytes copied to the current temporary file, excluded from committed totals.
+    #[serde(default)]
+    pub in_flight_bytes: u64,
     pub total: u64,
     pub scanned: u64,
     pub candidates: u64,

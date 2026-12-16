@@ -18,9 +18,13 @@ fn name(offset: u64, ext: &str, integrity: Integrity) -> io::Result<String> {
     };
     Ok(format!("f{offset:016x}{suffix}.{ext}"))
 }
-pub(crate) fn copy_hash(
+pub(crate) fn copy_hash(reader: impl Read, writer: impl Write) -> io::Result<(String, u64)> {
+    copy_reporting(reader, writer, |_| {})
+}
+fn copy_reporting(
     mut reader: impl Read,
     mut writer: impl Write,
+    mut progress: impl FnMut(u64),
 ) -> io::Result<(String, u64)> {
     let mut hash = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
@@ -33,6 +37,7 @@ pub(crate) fn copy_hash(
         writer.write_all(&buf[..n])?;
         hash.update(&buf[..n]);
         size += n as u64;
+        progress(size);
     }
     Ok((format!("{:x}", hash.finalize()), size))
 }
@@ -68,7 +73,13 @@ impl Output {
         };
         Ok(Self { dest, model })
     }
-    pub fn publish(&mut self, v: &View<'_>, offset: u64, extent: &Extent) -> io::Result<Finding> {
+    pub fn publish(
+        &mut self,
+        v: &View<'_>,
+        offset: u64,
+        extent: &Extent,
+        progress: impl FnMut(u64),
+    ) -> io::Result<Finding> {
         if extent.size == 0 || extent.size > v.len() {
             return Err(invalid("invalid extent"));
         }
@@ -88,7 +99,7 @@ impl Output {
         if let Some((dir, manifest)) = &mut self.dest {
             let filename = name(offset, &extent.extension, extent.integrity)?;
             let mut tmp = tempfile::NamedTempFile::new_in(&*dir)?;
-            let (hash, size) = copy_hash(v.clone().take(extent.size), &mut tmp)?;
+            let (hash, size) = copy_reporting(v.clone().take(extent.size), &mut tmp, progress)?;
             if size != extent.size {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
@@ -225,7 +236,11 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
                 && s.files == result.checked
                 && s.bytes == bytes
                 && s.files.checked_add(s.rejected) == Some(s.candidates)
-                && max_end - first.unwrap_or(0) <= s.total;
+                && s.in_flight_bytes == 0
+                && first.is_none_or(|n| n >= s.range_offset)
+                && s.range_offset
+                    .checked_add(s.total)
+                    .is_some_and(|end| max_end <= end);
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
