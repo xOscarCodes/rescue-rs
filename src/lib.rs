@@ -62,7 +62,7 @@ mod translated;
 mod variants;
 pub use dfxml::dfxml;
 pub use engine::{resume_targeted, run, run_targeted};
-pub use identify::{Identification, identify, identify_tree};
+pub use identify::{FileLabel, Identification, IdentifyRequest, identify, identify_tree};
 pub use output::{Organization, Verification, organize, verify, verify_with_cancel};
 pub use remaining::{RemainingReport, remaining};
 

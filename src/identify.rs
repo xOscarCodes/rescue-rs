@@ -1,6 +1,10 @@
 //! Identify the file at byte zero, independently of its name and suffix.
 use crate::{Cancel, Integrity, Options, View, catalog, invalid, source::Snapshot};
 use serde::Serialize;
+mod batch;
+mod legacy;
+mod only;
+pub use batch::{FileLabel, IdentifyRequest};
 use std::{io, path::Path, sync::atomic::AtomicU64};
 
 /// A recognized file prefix. Compare the two lengths before assuming that the
@@ -70,6 +74,15 @@ impl<'a> Matcher<'a> {
     }
 
     fn classify(&self, v: &View<'_>, file_size: u64) -> io::Result<Option<Identification>> {
+        self.classify_as(v, file_size, false)
+    }
+
+    fn classify_as(
+        &self,
+        v: &View<'_>,
+        file_size: u64,
+        upstream_labels: bool,
+    ) -> io::Result<Option<Identification>> {
         let opts = self.opts;
         let mut header = vec![0; v.len().min(self.span.max(512) as u64) as usize];
         v.read_at(0, &mut header)?;
@@ -96,9 +109,6 @@ impl<'a> Matcher<'a> {
                         hit.extension = e.extension;
                         hit.size = e.size;
                         hit.integrity = e.integrity;
-                        if matches!(e.integrity, Integrity::Checksum | Integrity::Structural) {
-                            return Ok(Some(hit));
-                        }
                         if e.integrity == Integrity::Estimated && !opts.extended {
                             continue;
                         }
@@ -112,6 +122,20 @@ impl<'a> Matcher<'a> {
                     }
                     Err(e) => return Err(e),
                 }
+            }
+            if upstream_labels {
+                // Preserve the case and punctuation of the upstream label
+                // while keeping portable canonical selectors for recovery.
+                match (sig.key.as_str(), hit.extension.as_str()) {
+                    ("db", "db") if sig.offset == 0 => hit.extension = "DB".into(),
+                    ("cp", "cp") => hit.extension = "cp_".into(),
+                    ("dsstore", "dsstore") => hit.extension = "DS_Store".into(),
+                    ("myi", "myi") => hit.extension = "MYI".into(),
+                    _ => (),
+                }
+            }
+            if matches!(hit.integrity, Integrity::Checksum | Integrity::Structural) {
+                return Ok(Some(hit));
             }
             // A later parser can still supply a structural or checksum match.
             fallback.get_or_insert(hit);
@@ -129,6 +153,19 @@ pub fn identify_tree(
     cancel: &Cancel,
     mut visit: impl FnMut(&Path, Option<Identification>) -> io::Result<()>,
 ) -> io::Result<u64> {
+    cancel.check()?;
+    let matcher = Matcher::new(opts)?;
+    walk(dir, opts.max_files, cancel, |path, relative| {
+        visit(relative, matcher.file(path, cancel)?)
+    })
+}
+
+fn walk(
+    dir: &Path,
+    max_files: u64,
+    cancel: &Cancel,
+    mut visit: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<u64> {
     use crate::is_link as link;
     use std::fs;
     cancel.check()?;
@@ -136,7 +173,6 @@ pub fn identify_tree(
     if !root.is_dir() || link(&root) {
         return Err(invalid("expected an ordinary directory"));
     }
-    let matcher = Matcher::new(opts)?;
     let mut count = 0;
     let mut stack = vec![fs::read_dir(dir)?];
     while let Some(level) = stack.last_mut() {
@@ -156,13 +192,13 @@ pub fn identify_tree(
             }
             stack.push(fs::read_dir(&path)?);
         } else if meta.is_file() {
-            if count >= opts.max_files {
+            if count >= max_files {
                 return Err(invalid("file count limit exceeded"));
             }
             let relative = path
                 .strip_prefix(dir)
                 .map_err(|_| invalid("unexpected file location"))?;
-            visit(relative, matcher.file(&path, cancel)?)?;
+            visit(&path, relative)?;
             count += 1;
         }
     }

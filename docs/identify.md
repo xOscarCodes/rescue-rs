@@ -38,6 +38,49 @@ Only `formats`, `extended`, `signature_file`, `partial` and `max_file_size`
 apply. Identification creates no recovery directory and makes no changes
 to the input.
 
+## Use fidentify syntax
+
+```sh
+rescue fidentify --check --time first.jpg second.zip recovered/
+rescue fidentify /check +gif +ctg folder/
+rescue --json fidentify +mov +png -- ./+sample
+```
+
+Use up to 515 explicit file or directory arguments. The CLI accepts `/check`,
+`-check` and `--check`, and the corresponding forms of `--time`. Use `--`
+before paths that could be mistaken for selectors or options. Each `+HINT`
+uses the case-sensitive upstream spelling. For example `+DB` enables the
+signature at byte zero, while `+db` checks Berkeley DB at byte 12.
+`--hints gif,ctg` is equivalent to `+gif +ctg`. Omitting selectors enables
+the full built-in identification catalog. Unknown selectors fail before
+opening inputs. An empty command line never starts a directory scan.
+
+The same API is available through `rescue::IdentifyRequest::run` and MCP.
+Call `rescue_fidentify` with arguments such as
+`{"inputs":["@output/photos","cover.bin"],"hints":["jpg","png"],"time":true,"check":true}`.
+Each output record has a zero-based input number, a relative path and an
+`identification` object or null. Use the input number to distinguish
+identical names from separate trees. The file count limit covers all
+arguments together. Directory link handling matches `identify-tree`.
+
+Validation remains enabled. `--check` also shows the measured size for a
+recognized structural or checksum boundary. The [camera and filesystem
+checks](identify-only.md) can report a header without assigning a file end.
+Such a label has no integrity rating. No additional file type is enabled
+for carving by this command.
+
+With all selectors enabled, the upstream Dovecot header can win before a
+signature at a later offset. Its first 48 bytes are all zero. Without checks
+this label gives little evidence. With `--check` or `--time` the Dovecot
+reader requires the full zero run and two following bytes. On failure it
+reports unknown. Select a single family explicitly to test a later-offset
+header, or use `identify` to keep looking for other validated layouts.
+
+`--time` reads [embedded dates](metadata.md) using the same open file
+as identification. It preserves the recorded zone, uses `Z` for UTC and
+leaves unzoned dates unzoned. Upstream formats many dates in the host zone.
+Output sizes, time fields and accepted variants can differ.
+
 ## Identify a directory
 
 `rescue --json identify-tree recovered/ --extended` visits ordinary files recursively and emits a JSON object per file. The `path` field is relative to the selected folder. `identification` is null when no selected reader accepts the file. The catalog is compiled once for the traversal. The command skips links, Windows reparse points and non-regular files. It stops with an error if a directory would exceed 64 levels, a read fails or the next file exceeds the count limit (`--max-files`, default 100000).

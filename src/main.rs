@@ -174,6 +174,9 @@ enum Command {
         /// Select a partition table reader, or none to inspect a whole volume.
         #[arg(long, value_enum, default_value = "auto")]
         architecture: disk::Architecture,
+        /// Display inclusive first and last sectors alongside exact byte bounds.
+        #[arg(long)]
+        lba: bool,
         /// Display CHS with this many heads (1 to 255).
         #[arg(long)]
         heads: Option<u32>,
@@ -286,6 +289,27 @@ enum Command {
         sector_size: u32,
         #[command(flatten)]
         dst: Destination,
+    },
+    /// Identify regular files and directory trees using PhotoRec's +HINT selectors.
+    Fidentify {
+        /// Case-sensitive fidentify selectors. Omit to enable all families.
+        #[arg(long, value_delimiter = ',')]
+        hints: Vec<String>,
+        /// Report a measured file size when the validator can establish one.
+        #[arg(long)]
+        check: bool,
+        /// Include supported embedded dates with their original time zones.
+        #[arg(long)]
+        time: bool,
+        /// Maximum total number of files to inspect.
+        #[arg(long, default_value_t = 100_000)]
+        max_files: u64,
+        /// Maximum bytes to examine per file.
+        #[arg(long,default_value_t=Options::default().max_file_size)]
+        max_file_size: u64,
+        /// One or more regular files or directories.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
     },
     /// Identify one raw file from byte zero by its contents.
     Identify {
@@ -770,6 +794,10 @@ fn search(
 }
 
 fn show_layout(out: &mut impl Write, json: bool, l: disk::Layout) -> io::Result<()> {
+    show_table(out, json, l, false)
+}
+
+fn show_table(out: &mut impl Write, json: bool, l: disk::Layout, lba: bool) -> io::Result<()> {
     if json {
         line(out, &l)?;
     } else {
@@ -785,7 +813,9 @@ fn show_layout(out: &mut impl Write, json: bool, l: disk::Layout) -> io::Result<
                 g.cylinders, g.heads, g.sectors_per_track
             )?;
         }
-        let coordinates = if l.geometry.is_some() {
+        let coordinates = if lba {
+            "Start LBA\tEnd LBA\tSectors\t"
+        } else if l.geometry.is_some() {
             "Start CHS\tEnd CHS\t"
         } else {
             ""
@@ -801,7 +831,17 @@ fn show_layout(out: &mut impl Write, json: bool, l: disk::Layout) -> io::Result<
                 p.order.map_or_else(|| "-".into(), |s| s.to_string())
             )?;
             if let Some(range) = l.geometry.as_ref().and_then(|g| g.ranges.get(i)) {
-                write!(out, "{}\t{}\t", range.start, range.end)?;
+                if lba {
+                    write!(
+                        out,
+                        "{}\t{}\t{}\t",
+                        range.start_lba,
+                        range.end_lba,
+                        range.end_lba - range.start_lba + 1
+                    )?;
+                } else {
+                    write!(out, "{}\t{}\t", range.start, range.end)?;
+                }
             }
             writeln!(
                 out,
@@ -1319,15 +1359,16 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             image,
             sector_size,
             architecture,
+            lba,
             heads,
             sectors_per_track,
             deep,
         } => {
             let mut layout = disk::inspect_as(&image, sector_size, deep, architecture, cancel)?;
-            if heads.is_some() || sectors_per_track.is_some() {
+            if lba || heads.is_some() || sectors_per_track.is_some() {
                 layout.set_geometry(heads.unwrap_or(255), sectors_per_track.unwrap_or(63))?;
             }
-            show_layout(out, json, layout)?;
+            show_table(out, json, layout, lba)?;
         }
         ClearMbr(d) => action(
             out,
@@ -1472,6 +1513,59 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                     volumes.len()
                 )?;
             }
+        }
+        Fidentify {
+            hints,
+            check,
+            time,
+            max_files,
+            max_file_size,
+            inputs,
+        } => {
+            let request = rescue::IdentifyRequest {
+                hints,
+                check,
+                time,
+                max_files,
+                max_file_size,
+            };
+            request.run(&inputs, cancel, |index, relative, label| {
+                if json {
+                    let path = relative
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    return line(
+                        out,
+                        &json!({"input":index,"path":path,"identification":label}),
+                    );
+                }
+                let mut path = inputs[index].clone();
+                if path.is_dir() {
+                    path.push(relative);
+                }
+                let name = path.to_string_lossy();
+                let name = if name.chars().any(char::is_control) {
+                    std::borrow::Cow::Owned(format!("{path:?}"))
+                } else {
+                    name
+                };
+                let Some(label) = label else {
+                    return writeln!(out, "{name}: unknown");
+                };
+                write!(out, "{name}: {}", label.extension)?;
+                if let Some(n) = label.size {
+                    write!(out, " file_size={n}")?;
+                    if n != label.file_size {
+                        write!(out, " original={}", label.file_size)?;
+                    }
+                }
+                if let Some(stamp) = label.time {
+                    write!(out, " time={stamp}")?;
+                }
+                writeln!(out)
+            })?;
         }
         IdentifyTree {
             dir,
@@ -2035,6 +2129,44 @@ fn command_line(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     let Some(tail) = argv.get(first..) else {
         return argv;
     };
+    if let [single] = tail {
+        if matches!(single.to_str(), Some("/v" | "/version" | "-version")) {
+            argv[first] = "--version".into();
+            return argv;
+        }
+        if matches!(single.to_str(), Some("/h" | "/help" | "/?" | "-help")) {
+            argv[first] = "--help".into();
+            return argv;
+        }
+    }
+    if let [list, image] = tail
+        && matches!(list.to_str(), Some("-l" | "-lu" | "/list" | "-list"))
+    {
+        let sectors = list == "-lu";
+        let image = image.clone();
+        argv.truncate(first);
+        argv.push("inspect".into());
+        argv.push(if sectors {
+            "--lba".into()
+        } else {
+            "--heads=255".into()
+        });
+        argv.push("--".into());
+        argv.push(image);
+        return argv;
+    }
+    if tail.first().is_some_and(|t| t == "fidentify") {
+        for arg in argv.iter_mut().skip(first + 1) {
+            match arg.to_str() {
+                Some("--") => break,
+                Some("/check" | "-check") => *arg = "--check".into(),
+                Some("/time" | "-time") => *arg = "--time".into(),
+                Some(s) if s.starts_with('+') => *arg = format!("--hints={}", &s[1..]).into(),
+                _ => (),
+            }
+        }
+        return argv;
+    }
     if let [cmd, image, script] = tail
         && cmd == "/cmd"
     {

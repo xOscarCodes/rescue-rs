@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, ffi::OsString};
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Input,
+    Paths,
     Disk,
     Dir,
     Output,
@@ -77,7 +78,8 @@ fn classify(arg: &clap::Arg) -> Kind {
         "scheme" => Kind::Scheme,
         "architecture" => Kind::Architecture,
         "photorec_cmd" | "script" => Kind::Script,
-        "formats" | "mbr_type" => Kind::Names,
+        "formats" | "mbr_type" | "hints" => Kind::Names,
+        "inputs" => Kind::Paths,
         "volumes" | "logical" | "ext_group" | "ext_inode" => Kind::Numbers,
         "path" | "sha256" | "format" => Kind::Text,
         "active"
@@ -131,7 +133,7 @@ pub(super) fn build(writes: bool, devices: &[rescue::devices::Device]) -> Tools 
                 Kind::Flag => json!({"type":"boolean"}),
                 Kind::Number => num(),
                 Kind::Numbers => json!({"type":"array","items":num(),"minItems":1,"maxItems":515}),
-                Kind::Names => {
+                Kind::Names | Kind::Paths => {
                     json!({"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":515})
                 }
                 Kind::Script => json!({"type":"string","minLength":1,"maxLength":65536}),
@@ -150,7 +152,7 @@ pub(super) fn build(writes: bool, devices: &[rescue::devices::Device]) -> Tools 
                 Kind::Map => {
                     " Or pass an array of offset and size objects within the 1 MiB request limit. Use a relative JSON map file for large maps."
                 }
-                Kind::Dir | Kind::Input => {
+                Kind::Dir | Kind::Input | Kind::Paths => {
                     " Relative to the source root. Prefix @output/ to use previous outputs."
                 }
                 _ => "",
@@ -280,6 +282,14 @@ impl Tool {
                     let p = tmp.path().to_owned();
                     map = Some(tmp);
                     p.into()
+                }
+                Kind::Paths => {
+                    // Each validated path is a single absolute argument. Never
+                    // re-parse it as a +selector, flag, or comma-separated list.
+                    for item in array(v, 515)? {
+                        argv.push(roots.resolve(text(item)?, Mode::Input, false)?.into());
+                    }
+                    continue;
                 }
                 Kind::Input | Kind::Dir | Kind::Output | Kind::Map => {
                     let mode = match field.kind {

@@ -106,7 +106,7 @@ impl Roots {
         if relative.len() > 4096 {
             return Err("path too long".into());
         }
-        if relative.is_empty() && matches!(mode, Mode::List | Mode::Directory) {
+        if relative.is_empty() && matches!(mode, Mode::List | Mode::Directory | Mode::Input) {
             return Ok(root.to_owned());
         }
         let mut path = root.clone();
@@ -126,7 +126,9 @@ impl Roots {
             }
             let m = existing.map_err(|_| "missing or inaccessible path")?;
             if linked(&m)
-                || if last && matches!(mode, Mode::File) {
+                || if last && matches!(mode, Mode::Input) {
+                    !m.is_file() && !m.is_dir()
+                } else if last && matches!(mode, Mode::File) {
                     !m.is_file()
                 } else {
                     !m.is_dir()
@@ -189,6 +191,7 @@ impl Roots {
 
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
+    Input,
     File,
     Directory,
     List,

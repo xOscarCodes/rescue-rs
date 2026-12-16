@@ -59,6 +59,17 @@ fn inspect_hybrid(path: &Path) -> io::Result<()> {
 
 The reader limits an EBR chain to 512 sectors and the total layout to 4096 entries. It can reject inconsistent checksums, overlapping GPT or legacy entries and out-of-image ranges that C reports. BSD and Solaris VTOC are additional Rust choices. Geometry reporting does not emulate a disk resize, infer hardware geometry or alter table repair or backup operations.
 
+## TestDisk command-line aliases
+
+`rescue -l image.dd` and `rescue /list image.dd` display partition slots,
+CHS coordinates and byte extents using the default geometry. `rescue -lu image.dd`
+uses inclusive LBA endpoints and the number of sectors intersecting each byte
+range. These aliases accept one explicit image and never enumerate hardware.
+Use `rescue inspect image.dd --lba --sector-size 4096` for other sector sizes.
+The `--json` form includes the normal geometry ranges and their alignment flags.
+Use the exact byte extents to export an unaligned partition. The version aliases
+`/v` and `/version` report the installed Rescue version.
+
 ## Verification
 
 ```sh

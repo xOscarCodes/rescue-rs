@@ -35,6 +35,8 @@ async def test(executable, source, out, write):
 
         assert (await call("files"))["entries"][0]["name"] == "original.dd"
         assert (await call("formats", extended=True))["total_records"] == 347
+        assert available["rescue_fidentify"].annotations.readOnlyHint
+        await call("fidentify", expected=False, inputs=["original.dd", "../outside"])
         assert available["rescue_testdisk"].annotations.readOnlyHint
         assert ("rescue_testdisk_copy" in available) == write
         listing = await call("testdisk", image="original.dd", script="partition_none,analyse")
@@ -68,6 +70,10 @@ async def test(executable, source, out, write):
             assert updates == sorted(set(updates))
             check = await call("verify", dir="@output/rescued")
             assert check["records"][0]["completed"]
+            labels = await call("fidentify", inputs=["@output/rescued"], hints=["png", "jpg"], check=True)
+            typed = [r["identification"] for r in labels["records"] if r["identification"]]
+            assert sorted(t["extension"] for t in typed) == ["jpg", "png"]
+            assert all(t["size"] == t["file_size"] for t in typed)
             await call("recover", expected=False, image="original.dd", output="rescued")
             report = await call("dfxml", dir="@output/rescued", output="report.xml")
             assert report["records"][0]["files"] == 13

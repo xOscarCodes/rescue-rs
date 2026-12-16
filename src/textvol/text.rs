@@ -122,6 +122,9 @@ fn special(b: &[u8]) -> Option<&'static str> {
             return Some(ext);
         }
     }
+    // Shell detection uses the longer fasttxt header and requires text
+    // beyond that header. The generic shebang callback covers these five
+    // interpreters. Looking for "sh" anywhere also mislabels e.g. wish.
     if b.starts_with(b"#!") {
         let first = b[..b.len().min(512)].split(|&c| c == b'\n').next()?;
         for (language, ext) in [
@@ -130,7 +133,6 @@ fn special(b: &[u8]) -> Option<&'static str> {
             ("php", "php"),
             ("python", "py"),
             ("ruby", "rb"),
-            ("sh", "sh"),
         ] {
             if memmem::find(first, language.as_bytes()).is_some() {
                 return Some(ext);

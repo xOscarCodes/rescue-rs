@@ -478,3 +478,31 @@ fn photorec_ext_selection_applies_to_scan_and_recovery() {
     }
     assert_eq!(fs::read(source).unwrap(), bytes);
 }
+
+#[test]
+fn fidentify_explicit_inputs_cannot_escape_or_inject_options() {
+    let root = dirs();
+    let dir = root.path().join("src/folder");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("+gif"), b"A:\\DCIM\\").unwrap();
+    fs::write(root.path().join("src/--image"), b"unknown").unwrap();
+    let mut client = Client::start(root.path(), false);
+    let result = client.call(
+        "fidentify",
+        json!({"inputs":["--image","folder"],"check":true,"hints":["ctg"]}),
+        false,
+    );
+    assert_eq!(result["total_records"], 2);
+    assert!(result["records"][0]["identification"].is_null());
+    assert_eq!(result["records"][1]["identification"]["family"], "ctg");
+    assert_eq!(result["records"][1]["path"], "+gif");
+    assert_eq!(result["records"][1]["input"], 1);
+    for input in [
+        json!(["folder", "../out"]),
+        json!(["/etc"]),
+        json!([]),
+        json!("folder"),
+    ] {
+        client.call("fidentify", json!({"inputs":input}), true);
+    }
+}

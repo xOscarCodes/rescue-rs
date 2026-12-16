@@ -174,7 +174,7 @@ mod tests {
     fn indirect_pointer_sequences() {
         let test = |prefix: &[u32]| {
             let mut block = vec![0; 512];
-            for (dst, word) in block.chunks_exact_mut(4).zip(prefix) {
+            for (dst, word) in block.as_chunks_mut::<4>().0.iter_mut().zip(prefix) {
                 dst.copy_from_slice(&word.to_le_bytes());
             }
             indirect(&block)
