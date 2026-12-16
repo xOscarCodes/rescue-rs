@@ -1,0 +1,583 @@
+//! Restore one damaged volume boot record on a new whole-image copy.
+//! See docs/boot.md for the required evidence and the limits of these checks.
+use crate::{Cancel, View, invalid, source::Snapshot};
+use std::{
+    io::{self, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+// Every boot sector is at least 512 bytes. Record sizes are checked before use.
+fn le16(b: &[u8], i: usize) -> u64 {
+    u16::from_le_bytes(b[i..i + 2].try_into().unwrap()) as u64
+}
+fn le32(b: &[u8], i: usize) -> u64 {
+    u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as u64
+}
+fn le64(b: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Fat32,
+    Ntfs,
+    Exfat,
+}
+
+struct BootRecord {
+    kind: Kind,
+    // Volume-relative sector numbers.
+    at: u64,
+    other: u64,
+    bytes: Vec<u8>,
+}
+
+struct Volume<'a> {
+    disk: View<'a>,
+    sector: u64,
+    blocks: u64,
+    start: u64,
+}
+
+fn signed(b: &[u8]) -> bool {
+    (b[0] == 0xe9 || (b[0] == 0xeb && b[2] == 0x90)) && b[510..512] == [0x55, 0xaa]
+}
+
+impl Volume<'_> {
+    // A standalone partition image can retain its original offset. For an
+    // embedded partition require a nonzero stored offset to agree with base.
+    fn matches_offset(&self, offset: u64) -> bool {
+        self.start == 0 || offset == 0 || offset == self.start
+    }
+
+    // Check the reserved FAT entries and first root link against independent
+    // allocation data. A plausible boot sector from an old format is insufficient.
+    fn fat_head(
+        &self,
+        at: u64,
+        root: u64,
+        count: u64,
+        media: Option<u8>,
+    ) -> io::Result<Option<u64>> {
+        let mut hdr = [0; 8];
+        let mut entry = [0; 4];
+        self.disk.read_at(at * self.sector, &mut hdr)?;
+        self.disk.read_at(at * self.sector + 4 * root, &mut entry)?;
+        let next = if let Some(media) = media {
+            // FAT32 reserves the high nibble. Entry 1 also contains status bits.
+            if le32(&hdr, 0) & 0x0fff_ffff != (0x0fff_ff00 | u64::from(media))
+                || le32(&hdr, 4) & 0x03ff_ffff != 0x03ff_ffff
+            {
+                return Ok(None);
+            }
+            let next = le32(&entry, 0) & 0x0fff_ffff;
+            if (0x0fff_fff0..0x0fff_fff8).contains(&next) {
+                return Ok(None);
+            }
+            next
+        } else {
+            if le32(&hdr, 0) != 0xffff_fff8 || le32(&hdr, 4) != 0xffff_ffff {
+                return Ok(None);
+            }
+            le32(&entry, 0)
+        };
+        let eoc = if media.is_some() {
+            0x0fff_fff8
+        } else {
+            0xffff_ffff
+        };
+        Ok((next >= eoc || (next != root && (2..count + 2).contains(&next))).then_some(next))
+    }
+
+    // Return the sector of the opposite copy on success. Each backup must
+    // identify its own position, even if the primary header was completely lost.
+    fn fat32(&self, b: &[u8], at: u64) -> io::Result<Option<u64>> {
+        let spc = u64::from(b[13]);
+        let reserved = le16(b, 14);
+        let copies = u64::from(b[16]);
+        // mkfs.fat can use the 16-bit sector count for forced small FAT32.
+        // Exactly one total may be set, and it must cover this volume.
+        let total = match (le16(b, 19), le32(b, 32)) {
+            (0, full) => full,
+            (short, 0) => short,
+            _ => return Ok(None),
+        };
+        let size = le32(b, 36);
+        let flags = le16(b, 40);
+        let root = le32(b, 44);
+        let info = le16(b, 48);
+        let backup = le16(b, 50);
+        let heap = reserved + copies * size;
+        if !signed(b)
+            || matches!(&b[3..11], b"-FVE-FS-" | b"ReFS    " | b"NTFS    ")
+            || le16(b, 11) != self.sector
+            || !spc.is_power_of_two()
+            || !matches!(copies, 1 | 2)
+            || le16(b, 17) != 0
+            || !matches!(b[21], 0xf0 | 0xf8..=0xff)
+            || le16(b, 22) != 0
+            || !self.matches_offset(le32(b, 28))
+            || total != self.blocks
+            || heap >= self.blocks
+            || flags & !0x8f != 0
+            || le16(b, 42) != 0
+            || (info != 0xffff && info >= reserved)
+            || !(1..reserved).contains(&backup)
+            || backup == info
+            || (at != 0 && at != backup)
+        {
+            return Ok(None);
+        }
+        let count = (self.blocks - heap) / spc;
+        if count > 0x0fff_fff5
+            || (count + 2) * 4 > self.sector * size
+            || !(2..count + 2).contains(&root)
+            || root >= 0x0fff_fff0
+        {
+            return Ok(None);
+        }
+        let active = flags & 15;
+        if flags & 0x80 != 0 && active >= copies {
+            return Ok(None);
+        }
+        let mut first = None;
+        for index in 0..copies {
+            if flags & 0x80 != 0 && index != active {
+                continue;
+            }
+            let link = self.fat_head(reserved + index * size, root, count, Some(b[21]))?;
+            if link.is_none() || (first.is_some() && first != link) {
+                return Ok(None);
+            }
+            first = link;
+        }
+        Ok(Some(if at == 0 { backup } else { 0 }))
+    }
+
+    fn exfat(&self, b: &[u8]) -> io::Result<bool> {
+        let ss = self.sector as usize;
+        let fat = le32(b, 80);
+        let size = le32(b, 84);
+        let heap = le32(b, 88);
+        let count = le32(b, 92);
+        let root = le32(b, 96);
+        let offset = le64(b, 64);
+        // TexFAT needs a trustworthy live active-FAT bit. The backup's
+        // unchecked flags cannot establish which transaction was committed.
+        if &b[..11] != b"\xeb\x76\x90EXFAT   "
+            || b[11..64] != [0; 53]
+            || !self.matches_offset(offset)
+            || le64(b, 72) != self.blocks
+            || fat < 24
+            || fat + size > heap
+            || heap >= self.blocks
+            || size * self.sector < 4 * (count + 2)
+            || !(1..=0xffff_fff5).contains(&count)
+            || !(2..count + 2).contains(&root)
+            || le16(b, 104) != 0x100
+            || le16(b, 106) & !0x0e != 0
+            || u32::from(b[108]) != self.sector.trailing_zeros()
+            || b[109] > 25 - b[108]
+            || b[110] != 1
+            || !matches!(b[112], 0..=100 | 255)
+            || b[113..120] != [0; 7]
+            || le16(b, 510) != 0xaa55
+            || count != ((self.blocks - heap) >> b[109]).min(0xffff_fff5)
+            || b[10 * ss..11 * ss].iter().any(|&x| x != 0)
+            || (2..=9).any(|end| le32(b, end * ss - 4) != 0xaa55_0000)
+        {
+            return Ok(false);
+        }
+        let mut sum = 0u32;
+        for (i, &byte) in b[..11 * ss].iter().enumerate() {
+            // VolumeFlags and PercentInUse are allowed to change independently.
+            if !matches!(i, 106 | 107 | 112) {
+                sum = sum.rotate_right(1).wrapping_add(u32::from(byte));
+            }
+        }
+        if !b[11 * ss..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| *word == sum.to_le_bytes())
+        {
+            return Ok(false);
+        }
+        Ok(self.fat_head(fat, root, count, None)?.is_some())
+    }
+
+    fn ntfs(&self, b: &[u8]) -> io::Result<bool> {
+        let sectors = self.blocks - 1; // Last sector is outside the cluster array.
+        let mft = le64(b, 48);
+        let mirror = le64(b, 56);
+        if !signed(b)
+            || &b[3..11] != b"NTFS    "
+            || le16(b, 11) != self.sector
+            || b[14..21] != [0; 7]
+            || b[21] != 0xf8
+            || le16(b, 22) != 0
+            || !self.matches_offset(le32(b, 28))
+            || le32(b, 32) != 0
+            || le64(b, 40) != sectors
+            || b[65..68] != [0; 3]
+            || b[69..72] != [0; 3]
+        {
+            return Ok(false);
+        }
+        let checksum = le32(b, 80) as u32;
+        if checksum != 0
+            && checksum
+                != (0..80)
+                    .step_by(4)
+                    .fold(0u32, |sum, i| sum.wrapping_add(le32(b, i) as u32))
+        {
+            return Ok(false);
+        }
+        let spc = match b[13] {
+            n if n.is_power_of_two() => u64::from(n),
+            244..=255 => 1 << (256 - u32::from(b[13])),
+            _ => return Ok(false),
+        };
+        let cluster = self.sector * spc;
+        let units = sectors / spc;
+        let record_size = |code: u8| {
+            let bytes = match code {
+                1..=127 => cluster * u64::from(code),
+                240..=247 => 1 << (256 - u32::from(code)),
+                _ => return None,
+            };
+            ((self.sector..=65536).contains(&bytes) && bytes.is_power_of_two()).then_some(bytes)
+        };
+        let Some(size) = record_size(b[64]) else {
+            return Ok(false);
+        };
+        let need = size.div_ceil(cluster);
+        if cluster > 2 << 20
+            || record_size(b[68]).is_none()
+            || mft.abs_diff(mirror) < need
+            || [mft, mirror]
+                .iter()
+                .any(|&n| n == 0 || n >= units || units - n < need)
+        {
+            return Ok(false);
+        }
+        // Both locations should contain a protected copy of FILE record zero.
+        let mut r = vec![0; size as usize];
+        for n in [mft, mirror] {
+            self.disk.read_at(n * cluster, &mut r)?;
+            if !mft_record(&mut r, mft, need, units) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn copies(&self) -> io::Result<Vec<BootRecord>> {
+        let mut copies = Vec::new();
+        let ss = self.sector as usize;
+        let mut front = vec![0; self.blocks.min(32) as usize * ss];
+        self.disk.read_at(0, &mut front)?;
+        let named = le16(&front, 50);
+        let mut extra = vec![0; ss];
+        let mut check_fat = |at, sector: &[u8]| -> io::Result<()> {
+            if let Some(other) = self.fat32(sector, at)? {
+                copies.push(BootRecord {
+                    kind: Kind::Fat32,
+                    at,
+                    other,
+                    bytes: sector.to_vec(),
+                });
+            }
+            Ok(())
+        };
+        for (at, sector) in front.chunks_exact(ss).enumerate() {
+            check_fat(at as u64, sector)?;
+        }
+        if (32..self.blocks).contains(&named) && named != 0xffff {
+            self.disk.read_at(named * self.sector, &mut extra)?;
+            check_fat(named, &extra)?;
+        }
+        let last = self.blocks - 1;
+        self.disk.read_at(last * self.sector, &mut extra)?;
+        for (at, other, b) in [(0, last, &front[..ss]), (last, 0, &extra[..])] {
+            if self.ntfs(b)? {
+                copies.push(BootRecord {
+                    kind: Kind::Ntfs,
+                    at,
+                    other,
+                    bytes: b.to_vec(),
+                });
+            }
+        }
+        for (at, other, b) in [
+            (0, 12, &front[..12 * ss]),
+            (12, 0, &front[12 * ss..24 * ss]),
+        ] {
+            if self.exfat(b)? {
+                copies.push(BootRecord {
+                    kind: Kind::Exfat,
+                    at,
+                    other,
+                    bytes: b.to_vec(),
+                });
+            }
+        }
+        Ok(copies)
+    }
+}
+
+fn mft_record(r: &mut [u8], mft: u64, need: u64, units: u64) -> bool {
+    // The update sequence protects each 512-byte stride even on 4K media.
+    let usa = le16(r, 4) as usize;
+    let count = le16(r, 6) as usize;
+    let mut attr = le16(r, 20) as usize;
+    let used = le32(r, 24) as usize;
+    if &r[..4] != b"FILE"
+        || usa < 42
+        || !usa.is_multiple_of(2)
+        || count != 1 + r.len() / 512
+        || usa + count * 2 > 510
+        || attr < usa + count * 2
+        || !attr.is_multiple_of(8)
+        || le16(r, 22) & 3 != 1
+        || used > r.len()
+        || attr + 24 > used
+        || le32(r, 28) as usize != r.len()
+        || le64(r, 32) != 0
+        || (usa >= 48 && le32(r, 44) != 0)
+    {
+        return false;
+    }
+    let seq = le16(r, usa);
+    if !(1..0xffff).contains(&seq) {
+        return false;
+    }
+    for i in 1..count {
+        let tail = i * 512 - 2;
+        if le16(r, tail) != seq {
+            return false;
+        }
+        let saved = usa + 2 * i;
+        r.copy_within(saved..saved + 2, tail);
+    }
+
+    // Both copies of record zero must point back to the real $MFT. Checking
+    // FILE signatures alone would also accept swapped MFT and mirror pointers.
+    while attr + 24 <= used {
+        let ty = le32(r, attr);
+        let len = le32(r, attr + 4) as usize;
+        if matches!(ty, 0 | 0xffff_ffff) || len < 24 || len > used - attr || !len.is_multiple_of(8)
+        {
+            return false;
+        }
+        let a = &r[attr..attr + len];
+        if ty == 0x80 && a[9] == 0 {
+            if a[8] != 1 || len < 64 || le16(a, 12) != 0 || le64(a, 16) != 0 {
+                return false;
+            }
+            let p = le16(a, 32) as usize;
+            if !(64..len).contains(&p) {
+                return false;
+            }
+            let width = (a[p] & 15) as usize;
+            let delta = (a[p] >> 4) as usize;
+            let last = p + width + delta;
+            if !(1..=8).contains(&width)
+                || !(1..=8).contains(&delta)
+                || last + 1 >= len
+                || a[last] & 0x80 != 0
+            {
+                return false;
+            }
+            let number =
+                |field: &[u8]| field.iter().rev().fold(0u64, |n, &b| n << 8 | u64::from(b));
+            let clusters = number(&a[p + 1..=p + width]);
+            return (need..=units - mft).contains(&clusters)
+                && clusters - 1 <= le64(a, 24)
+                && number(&a[p + width + 1..=last]) == mft;
+        }
+        attr += len;
+    }
+    false
+}
+
+impl BootRecord {
+    fn name(&self) -> &'static str {
+        match self.kind {
+            Kind::Fat32 => "FAT32",
+            Kind::Exfat => "exFAT",
+            Kind::Ntfs => "NTFS",
+        }
+    }
+
+    fn replacement(&self, volume: &Volume<'_>) -> io::Result<Vec<u8>> {
+        let ss = volume.sector as usize;
+        let mut old = vec![0; self.bytes.len()];
+        volume.disk.read_at(self.other * volume.sector, &mut old)?;
+        let mut new = self.bytes.clone();
+        let header = &old[..ss];
+        let blank = header.iter().all(|&x| x == 0) || header.iter().all(|&x| x == 255);
+        if self.other == 0 {
+            // A wiped first sector can also belong to a partition table or
+            // another filesystem whose metadata starts farther into the disk.
+            let mut prefix = [0; 2048];
+            let mut next = [0; 8];
+            volume.disk.read_at(0, &mut prefix)?;
+            volume.disk.read_at(volume.sector, &mut next)?;
+            if &next == b"EFI PART"
+                || crate::disk::filesystem(&prefix).is_some_and(|(name, _)| name != self.name())
+            {
+                return Err(invalid(
+                    "another volume or partition table occupies the selected range",
+                ));
+            }
+        }
+        if !blank {
+            // Do not replace an unrelated boot sector with a stale backup.
+            // A changed OEM ID can indicate an encrypted or reformatted volume.
+            let (params, serial) = match self.kind {
+                Kind::Fat32 => (11..52, 67..71),
+                Kind::Ntfs => (11..72, 72..80),
+                Kind::Exfat => (64..106, 100..104),
+            };
+            let same_serial = header[serial.clone()] == new[serial.clone()];
+            let same_id = header[3..11] == new[3..11] && same_serial;
+            let same_params = header[params.clone()] == new[params];
+            let conflicting = crate::disk::filesystem(header)
+                .is_some_and(|(name, size)| name != self.name() || size != volume.disk.len());
+            // A signed primary may deliberately disable or relocate its
+            // backup. A second exFAT table may mean an active transaction.
+            let incompatible = signed(header)
+                && same_id
+                && match self.kind {
+                    Kind::Fat32 => le16(header, 50) != le16(&new, 50),
+                    Kind::Exfat => header[110] == 2,
+                    Kind::Ntfs => false,
+                };
+            if conflicting
+                || incompatible
+                || matches!(&header[3..11], b"-FVE-FS-" | b"ReFS    ")
+                || (!same_serial && header[serial].iter().any(|&n| n != 0))
+                || !(same_id || same_params)
+            {
+                return Err(invalid(
+                    "damaged boot sector has conflicting or insufficient volume evidence",
+                ));
+            }
+            // Preserve live, unchecked exFAT fields when they can be identified.
+            // In particular a stale backup must not clear a known dirty flag.
+            if self.kind == Kind::Exfat && self.other == 0 && same_id {
+                new[106] |= old[106] & 0x0e;
+                if matches!(old[112], 0..=100 | 255) {
+                    new[112] = old[112];
+                }
+            }
+        }
+        Ok(new)
+    }
+}
+
+/// Restore the primary or backup FAT32, NTFS or exFAT boot record in a new
+/// whole-image copy. `base` and `length` delimit one exact volume in bytes.
+/// `sector` is its logical sector size. Exactly one copy must validate.
+/// Returns a description with the absolute byte addresses of both copies.
+pub fn repair(
+    image: &Path,
+    destination: &Path,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let sector = u64::from(sector);
+    let source = Snapshot::open(image)?;
+    if !matches!(sector, 512 | 1024 | 2048 | 4096)
+        || !base.is_multiple_of(sector)
+        || !length.is_multiple_of(sector)
+        || length < 24 * sector
+        || base.checked_add(length).is_none_or(|end| end > source.size)
+    {
+        return Err(invalid(
+            "expected an aligned, in-bounds volume of at least 24 logical sectors",
+        ));
+    }
+    if destination.try_exists()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let volume = Volume {
+        disk: View::new(&source.file, base, length, cancel)?,
+        sector,
+        blocks: length / sector,
+        start: base / sector,
+    };
+    let copies = volume.copies()?;
+    let donor = match copies.as_slice() {
+        [] => {
+            return Err(invalid(
+                "no supported boot record validates against the selected volume and its metadata",
+            ));
+        }
+        [only] => only,
+        [a, b] if a.kind == b.kind && a.at == b.other && a.other == b.at => {
+            return Err(invalid(
+                "both boot records validate, refusing to choose between them",
+            ));
+        }
+        _ => return Err(invalid("conflicting volume boot records")),
+    };
+    let patch = donor.replacement(&volume)?;
+    let from = base + donor.at * sector;
+    let to = base + donor.other * sector;
+    source.check()?;
+
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut out = tempfile::NamedTempFile::new_in(parent)?;
+    let input = View::new(&source.file, 0, source.size, cancel)?;
+    let mut input = io::BufReader::with_capacity(256 * 1024, input);
+    if io::copy(&mut input, &mut out)? != source.size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    out.seek(SeekFrom::Start(to))?;
+    out.write_all(&patch)?;
+    out.as_file().sync_all()?;
+
+    let staged = Volume {
+        disk: View::new(out.as_file(), base, length, cancel)?,
+        ..volume
+    };
+    let verified = staged.copies()?;
+    if out.as_file().metadata()?.len() != source.size
+        || verified.len() != 2
+        || !verified.iter().any(|c| {
+            c.kind == donor.kind
+                && c.at == donor.at
+                && c.other == donor.other
+                && c.bytes == donor.bytes
+        })
+        || !verified.iter().any(|c| {
+            c.kind == donor.kind && c.at == donor.other && c.other == donor.at && c.bytes == patch
+        })
+    {
+        return Err(io::Error::other(
+            "repaired boot records failed read-back validation",
+        ));
+    }
+    source.check()?;
+    if cancel.cancelled() {
+        return Err(io::Error::other("cancelled"));
+    }
+    out.persist_noclobber(destination).map_err(|e| e.error)?;
+    let side = if donor.other == 0 {
+        "primary"
+    } else {
+        "backup"
+    };
+    Ok(format!(
+        "Restored {} {side} boot record at byte {to} from byte {from} ({} bytes)",
+        donor.name(),
+        patch.len()
+    ))
+}
