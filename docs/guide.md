@@ -43,7 +43,9 @@ Keep the same volume offset for both commands. Copy the absolute `entry` value f
 | `--max-file-size` | 1073741824 per candidate. Larger files may be missed or appear partial. |
 | `--max-files`, `--max-output-bytes` | 100000 files and the maximum unsigned 64-bit byte count. Exceeding either stops the run with an error, including during dry scans. Leave room for metadata and filesystem overhead. |
 
-Workers search overlapping chunks in parallel. The library validates candidates and writes files in source order. Scan buffers including overlap are capped at 256 MiB combined. Hit lists, parsers and other allocations use additional memory. If a chunk exceeds 65,536 signature hits, reduce `--chunk-size` or narrow `--formats`. Repeated parser reads have a shared budget of 16 times the selected length plus 64 MiB. A budget error means the scan is incomplete.
+Workers search overlapping chunks in parallel. The library validates candidates and writes files in source order. Scan buffers including overlap are capped at 256 MiB combined. Hit lists, parsers and other allocations use additional memory. If a chunk exceeds 65,536 signature hits, reduce `--chunk-size` or narrow `--formats`.
+
+Repeated parser reads share a budget of 16 times the selected length plus 64 MiB. A damaged ZIP with many entries or a scan with `--embedded` can trigger repeated checks of the same data. A budget error stops the scan and leaves the results incomplete. Retry without `--embedded`, select only the families you need with `--formats`, or scan smaller ranges with `--offset` and `--length`. Allow overlap for files that cross range boundaries.
 
 ### Use a custom signature
 
@@ -66,7 +68,7 @@ The output filename encodes the absolute offset in hexadecimal. Each line of `ma
 | `partial` | A structured candidate ended early. The filename includes `.partial`. |
 | `estimated` | A signature matched without a structured parser. The filename includes `.estimated`. |
 
-Partial and estimated extents stop by the next candidate or the selected limit. Estimates also stop at 16 MiB. False signatures can cut files short, and estimates may include unrelated data.
+Partial and estimated files stop at the next accepted start (including another partial or estimate), the selected range end or `--max-file-size`, whichever comes first. Estimates also stop at 16 MiB. Rejected signatures leave the boundary unchanged. A false positive can still cut a file short, and an estimate may include unrelated data.
 
 Run `rescue --json verify /mnt/recovery/photos`. Look for `completed: true` and zero `failed` and `extra`. Keep logs outside the recovery folder. Cancellation can leave valid saved files with a cancelled summary, and errors can leave no summary. Preserve these results and retry into a fresh folder. The manifest is unsigned. Protect it independently if tamper detection matters.
 

@@ -148,7 +148,8 @@ fn color_table(flags: u8) -> i64 {
 }
 
 pub(super) fn gif(v: &View<'_>) -> Probe {
-    let mut r = BufReader::new(v.clone());
+    // Bound speculative reads when many tiny GIFs are adjacent.
+    let mut r = BufReader::with_capacity(512, v.clone());
     let h = take::<13>(&mut r)?;
     require!(le16(&h[6..]) > 0 && le16(&h[8..]) > 0);
     r.seek_relative(color_table(h[10]))?;

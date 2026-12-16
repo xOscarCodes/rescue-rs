@@ -139,9 +139,7 @@ impl Scanner {
     }
 }
 
-// At most one undecided tail survives a chunk boundary. A partial or
-// signature-only recovery ends before the next candidate and never hides it.
-struct Pending {
+struct Candidate {
     offset: u64,
     minimum: u64,
     extent: Extent,
@@ -159,7 +157,8 @@ struct Recovery<'a, F> {
     last_progress: Instant,
     covered_until: u64,
     probe_bytes_left: AtomicU64,
-    pending: Option<Pending>,
+    // A partial or estimated tail waits for the next accepted start or its cap.
+    pending: Option<Candidate>,
 }
 
 impl<F: FnMut(Event)> Recovery<'_, F> {
@@ -215,12 +214,22 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         Ok(())
     }
 
-    fn candidate(&mut self, offset: u64, hits: &[Hit], scanner: &Scanner) -> io::Result<()> {
-        self.stats.candidates += 1;
-        if !self.opts.embedded && offset < self.covered_until {
-            self.stats.rejected += 1;
-            return Ok(());
+    fn flush_capped(&mut self, end: u64) -> io::Result<()> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.offset + p.extent.size <= end)
+        {
+            self.flush_pending(end)?;
         }
+        Ok(())
+    }
+
+    fn probe(&self, offset: u64, hits: &[Hit], scanner: &Scanner) -> io::Result<Option<Candidate>> {
+        if !self.opts.embedded && offset < self.covered_until {
+            return Ok(None);
+        }
+        let mut fallback = None;
         let limit = (self.end - offset).min(self.opts.max_file_size);
         let view = View::new(self.image, offset, limit, self.cancel)?
             .with_probe_budget(&self.probe_bytes_left);
@@ -240,8 +249,11 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             let integrity = if sig.structured {
                 match extra::probe(&sig.key, &view) {
                     Ok(Some(extent)) if (minimum..=limit).contains(&extent.size) => {
-                        self.pending = None;
-                        return self.publish(offset, extent);
+                        return Ok(Some(Candidate {
+                            offset,
+                            minimum,
+                            extent,
+                        }));
                     }
                     Ok(_) => continue,
                     Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
@@ -255,7 +267,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             } else {
                 Integrity::Estimated
             };
-            self.pending.get_or_insert_with(|| Pending {
+            fallback.get_or_insert_with(|| Candidate {
                 offset,
                 minimum,
                 extent: Extent {
@@ -272,10 +284,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 break;
             }
         }
-        if self.pending.is_none() {
-            self.stats.rejected += 1;
-        }
-        Ok(())
+        Ok(fallback)
     }
 
     fn consume(
@@ -291,21 +300,30 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 return Ok(());
             }
             let offset = start + group[0].0 as u64;
-            self.flush_pending(offset)?;
+            self.flush_capped(offset)?;
             if self.cancel.cancelled() {
                 return Ok(());
             }
-            self.candidate(offset, group, scanner)?;
+            let candidate = self.probe(offset, group, scanner)?;
+            if candidate.is_some() {
+                self.flush_pending(offset)?;
+                if self.cancel.cancelled() {
+                    return Ok(());
+                }
+            }
+            self.stats.candidates += 1;
+            match candidate {
+                None => self.stats.rejected += 1,
+                Some(c) => match c.extent.integrity {
+                    Integrity::Partial | Integrity::Estimated => self.pending = Some(c),
+                    Integrity::Checksum | Integrity::Structural => {
+                        self.publish(offset, c.extent)?
+                    }
+                },
+            }
             self.progress(false);
         }
-        let end = start + core as u64;
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.offset + p.extent.size <= end)
-        {
-            self.flush_pending(end)?;
-        }
+        self.flush_capped(start + core as u64)?;
         self.progress(false);
         Ok(())
     }

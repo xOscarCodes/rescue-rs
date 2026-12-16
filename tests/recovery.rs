@@ -109,6 +109,20 @@ fn adjacent_files_are_byte_exact_across_worker_and_chunk_counts() -> io::Result<
 }
 
 #[test]
+fn dense_adjacent_gifs_fit_the_probe_budget() -> io::Result<()> {
+    let mut image = tempfile::NamedTempFile::new()?;
+    image.write_all(&GIF.repeat(10_000))?;
+    let found = scan(image.path(), None, &Options::default())?;
+    assert_eq!(found.len(), 10_000);
+    for (i, file) in found.iter().enumerate() {
+        assert_eq!(file.offset, (i * GIF.len()) as u64);
+        assert_eq!(file.size, GIF.len() as u64);
+        assert_eq!(file.extension, "gif");
+    }
+    Ok(())
+}
+
+#[test]
 fn dry_scan_never_reads_past_the_selected_range() -> io::Result<()> {
     let mut image = tempfile::NamedTempFile::new()?;
     image.write_all(&[PNG, GIF].concat())?;
@@ -167,6 +181,8 @@ fn partial_is_opt_in_and_does_not_accept_bad_checksums() -> io::Result<()> {
     assert_eq!(offsets(&scan(&image, None, &options())?), [67]);
     let opts = Options {
         partial: true,
+        // Include ICO. The PNG dimensions at offset 17 match its magic but fail validation.
+        formats: vec![],
         ..options()
     };
     let dir = d.path().join("out");
@@ -374,7 +390,8 @@ fn extended_signature_with_offset_stops_at_the_next_file() -> io::Result<()> {
     let d = tempfile::tempdir()?;
     let image = d.path().join("source.img");
     let dir = d.path().join("out");
-    let mobi = [&[b'.'; 60][..], b"BOOKMOBIxyz"].concat();
+    // An invalid GIF inside the estimate cannot establish a new boundary.
+    let mobi = [&[b'.'; 60][..], b"BOOKMOBIGIF89a\0\0xyz"].concat();
     fs::write(&image, [&b".."[..], &mobi, GIF].concat())?;
     let mut opts = Options {
         formats: vec!["mobi".into(), "gif".into()],
@@ -384,7 +401,7 @@ fn extended_signature_with_offset_stops_at_the_next_file() -> io::Result<()> {
     assert!(run(&image, None, &opts, &Cancel::default(), |_| {}).is_err());
     opts.extended = true;
     let found = scan(&image, Some(&dir), &opts)?;
-    assert_eq!(offsets(&found), [2, 73]);
+    assert_eq!(offsets(&found), [2, 2 + mobi.len() as u64]);
     assert_eq!(found[0].integrity, Integrity::Estimated);
     assert_eq!(
         fs::read(dir.join("f0000000000000002.estimated.mobi"))?,
