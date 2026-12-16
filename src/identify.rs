@@ -150,16 +150,8 @@ pub fn identify_tree(
     cancel: &Cancel,
     mut visit: impl FnMut(&Path, Option<Identification>) -> io::Result<()>,
 ) -> io::Result<u64> {
+    use crate::is_link as link;
     use std::fs;
-    fn link(m: &fs::Metadata) -> bool {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            m.file_attributes() & 0x400 != 0
-        }
-        #[cfg(not(windows))]
-        m.is_symlink()
-    }
     cancel.check()?;
     let root = dir.symlink_metadata()?;
     if !root.is_dir() || link(&root) {

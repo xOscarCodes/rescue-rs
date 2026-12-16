@@ -148,18 +148,7 @@ fn directory(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-// Check each directory we reuse. On Windows, reject junctions and other
-// reparse points in addition to ordinary symbolic links.
-fn is_link(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return true;
-        }
-    }
-    meta.is_symlink()
-}
+use crate::is_link;
 
 fn check_dir(path: &Path) -> io::Result<()> {
     let meta = path.symlink_metadata()?;

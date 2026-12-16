@@ -214,7 +214,8 @@ impl Verification {
     }
 }
 fn regular(path: &Path) -> io::Result<File> {
-    if !fs::symlink_metadata(path)?.is_file() {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || is_link(&meta) {
         return Err(invalid("expected a regular file"));
     }
     File::open(path)
@@ -335,7 +336,7 @@ pub(crate) fn verify_entries(
         let correct = match fs::symlink_metadata(&path) {
             Ok(meta) => {
                 seen += 1;
-                if meta.is_file() && meta.len() == f.size {
+                if meta.is_file() && !is_link(&meta) && meta.len() == f.size {
                     let (hash, size) =
                         copy_reporting(regular(&path)?, io::sink(), |_| {}, Some(cancel))?;
                     size == f.size && f.sha256.as_deref() == Some(&hash)

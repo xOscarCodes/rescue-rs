@@ -9,6 +9,18 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+// Apply the same no-follow checks to implicit and user-supplied entries.
+// Some Windows junctions and cloud placeholders are not ordinary symlinks.
+pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
 mod source;
 pub use source::{ImageSource, View};
 pub mod acquire;

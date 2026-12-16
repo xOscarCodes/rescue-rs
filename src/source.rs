@@ -304,7 +304,9 @@ impl Snapshot {
             };
             let next = path.with_extension(format!("{prefix}{suffix}"));
             match next.symlink_metadata() {
-                Ok(m) if !m.is_file() => return Err(invalid("expected regular EWF segments")),
+                Ok(m) if !m.is_file() || crate::is_link(&m) => {
+                    return Err(invalid("expected regular EWF segments"));
+                }
                 Ok(_) => (),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => break,
                 Err(e) => return Err(e),

@@ -114,6 +114,9 @@ fn explicit_write_scope_and_no_shell_flags() {
         1
     );
     assert!(!root.join("out/copy").exists());
+    let tree = c.call("identify_tree", json!({"dir":"@source"}), false);
+    assert_eq!(tree["records"][0]["path"], "input");
+    assert_eq!(tree["total_records"], 1);
     c.call("scan", json!({"image":"input","output":"sneaky"}), true);
     c.call("scan", json!({"image":"input","threads":"-1"}), true);
     c.call("scan", json!({"image":"input","formats":["--help"]}), true);

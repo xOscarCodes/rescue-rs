@@ -92,7 +92,8 @@ pub fn train_with_cancel(samples: &Path, destination: &Path, cancel: &Cancel) ->
     for item in fs::read_dir(samples)? {
         cancel.check()?;
         let item = item?;
-        if !item.file_type()?.is_dir() {
+        let meta = item.path().symlink_metadata()?;
+        if !meta.is_dir() || is_link(&meta) {
             continue;
         }
         let label = item
@@ -109,7 +110,8 @@ pub fn train_with_cancel(samples: &Path, destination: &Path, cancel: &Cancel) ->
         for sample in fs::read_dir(item.path())? {
             cancel.check()?;
             let e = sample?;
-            if !e.file_type()?.is_file() {
+            let meta = e.path().symlink_metadata()?;
+            if !meta.is_file() || is_link(&meta) {
                 continue;
             }
             let x = features(File::open(e.path())?)?;

@@ -77,6 +77,8 @@ impl Roots {
                 self.output.as_ref(),
                 name.strip_prefix("@output/").unwrap_or(name),
             )
+        } else if name == "@source" {
+            (Some(&self.source), "")
         } else if name == "@output" {
             (self.output.as_ref(), "")
         } else if let Some(rest) = name.strip_prefix("@output/") {
@@ -88,7 +90,7 @@ impl Roots {
         if relative.len() > 4096 {
             return Err("path too long".into());
         }
-        if relative.is_empty() && matches!(mode, Mode::List) {
+        if relative.is_empty() && matches!(mode, Mode::List | Mode::Directory) {
             return Ok(root.to_owned());
         }
         let mut path = root.clone();
@@ -142,7 +144,10 @@ impl Roots {
             let Ok(label) = item.file_name().into_string() else {
                 continue;
             };
-            if !component(&label) || (name.is_empty() && label == "@output") {
+            if !component(&label)
+                || ((name.is_empty() || name == "@source")
+                    && matches!(label.as_str(), "@output" | "@source"))
+            {
                 continue;
             }
             let Ok(m) = item.path().symlink_metadata() else {
