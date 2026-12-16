@@ -37,7 +37,7 @@
         <button class="link lock" id="inspect" disabled>Inspect partitions</button>
         <button class="link lock" id="browse" disabled>Browse files</button>
         <button class="link lock" id="tools" aria-haspopup="dialog" disabled>Volume tools</button>
-        <button class="link lock" id="journal" disabled>Replay journal</button>
+        <button class="link lock" id="journal" aria-haspopup="dialog" disabled>Replay journal</button>
       </div>
       <select class="lock" id="range" aria-label="Scan range" hidden></select>
     </section>
@@ -347,22 +347,23 @@
     <button class="primary lock" id="toolSave" aria-describedby="copyHint" hidden>Save repaired copy…</button>
   </div>
 </dialog>
-<dialog id="replay" aria-labelledby="replay-title">
-  <h2 id="replay-title">Replay journal on a copy</h2>
+<dialog id="replay" aria-labelledby="replay-title" aria-describedby="replaySource">
+  <h2 id="replay-title" tabindex="-1" autofocus>Replay journal on a copy</h2>
   <p id="replaySource"></p>
   <div id="replayHelp">
-    <p>Apply committed changes from an internal ext3, ext4, HFS+ or HFSX journal. This can include deletions. The source stays unchanged.</p>
-    <strong>Allow space for a full raw disk copy.</strong>
-    <p>Choose a new filename on a separate drive. The copy includes all partitions, even if you selected only one.</p>
+    <p>Replay applies committed changes, including deletions, to a new copy. Keep the original images stable. Rescue opens them read-only.</p>
+    <label><input type="checkbox" class="lock" id="externalJournal" aria-describedby="journalHelp">Use an external ext3 or ext4 journal</label>
+    <p id="journalHelp" aria-live="polite"></p>
+    <p id="replayCopyHint"><strong>Save the entire raw disk, including all partitions.</strong> Choose a new filename on a separate drive with enough space.</p>
   </div>
   <progress id="replayProgress" aria-label="Journal replay" hidden></progress>
   <p id="replayStatus" role="status"></p>
-  <p id="replayWarning" hidden></p>
+  <p class="loss" id="replayWarning" role="alert" hidden></p>
   <div class="notice" role="alert" hidden></div>
   <div class="row footer">
     <button class="outline lock dismiss">Close</button>
     <button class="outline" id="stopReplay" hidden>Cancel replay</button>
-    <button class="primary lock" id="saveCopy">Save as…</button>
+    <button class="primary lock" id="saveCopy" aria-describedby="journalHelp replayCopyHint">Save as…</button>
   </div>
 </dialog>
 <dialog id="verification" aria-labelledby="verified-title">

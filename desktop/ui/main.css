@@ -153,8 +153,18 @@ dialog .row h2, .row label { margin: 0 }
   #fileList { height: 45vh }
 }
 
-#replaySource { background: #edf7f4; border-radius: 8px; padding: 11px }
-#replayWarning { color: #855103; background: #fdf1d9; border-radius: 8px; padding: 11px }
+#replay { width: min(550px, 95vw); max-height: 92vh; overflow: auto }
+#replay p { max-height: none; overflow: visible }
+#replaySource { background: #edf7f4; border-radius: 8px; padding: 11px; color: #245c53 }
+#replayHelp label { font-weight: 600; margin: 16px 0 6px }
+#journalHelp { margin-top: 0 }
+#replayCopyHint strong { color: #172e33 }
+#replayStatus:empty { display: none }
+#replay .primary { width: auto; min-width: 112px }
+@media (max-height: 680px) {
+  #replay { padding: 16px 20px }
+  #replay h2 { margin-bottom: 10px }
+}
 #treeProgress, #replayProgress, #toolProgress { background: linear-gradient(90deg, #dbede8, var(--teal), #dbede8) 0 0 / 200% 100%; animation: replay 1.7s linear infinite }
 #treeProgress::-webkit-progress-bar, #replayProgress::-webkit-progress-bar, #toolProgress::-webkit-progress-bar { background: transparent }
 @keyframes replay { to { background-position: -200% 0 } }

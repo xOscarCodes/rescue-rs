@@ -81,12 +81,16 @@ Save to a separate drive with room for the **entire uncompressed disk**, includi
 
 ## Replay a journal on a copy
 
-After an unclean shutdown, replay can make committed changes visible, including deletions. Keep the original for comparison. Replay supports internal [ext3 and ext4](../docs/extjournal.md) and [HFS+ and HFSX](../docs/hfsjournal.md) journals.
+After an unclean shutdown, replay can make committed changes visible, including deletions. Keep the original for comparison. Rescue reads [ext3 and ext4](../docs/extjournal.md) journals and internal [HFS+ and HFSX](../docs/hfsjournal.md) journals.
 
 1. Choose a stable raw image or the first segment of a supported EWF set. For a partitioned disk, use **Inspect partitions** and select the volume in the range menu. Leave **Whole image** selected for a standalone volume.
-2. Choose **Replay journal** and check the source and volume. Allow enough space on a separate drive for **the entire uncompressed disk**, including all other partitions. Choose **Save as…** and a new filename. The scan destination folder is independent of this operation.
-3. **Cancel replay** stops the worker before publication. On success, review the output path, transaction and block counts. An incomplete ext transaction is skipped. HFS blocks without payload checksums can contain undetected damage. Replay does not verify filesystem consistency.
-4. The original stays selected. Choose the new raw image as the source and select the same partition to browse or recover from the copy.
+2. Choose **Replay journal** and check the source and volume. For an internal journal, use **Save as…**. For a separate ext3 or ext4 log, select **Use an external ext3 or ext4 journal** and then **Choose journal…**. Pick the matching raw journal image first.
+3. Choose a new filename on a separate drive with space for **the entire uncompressed disk**, including all other partitions. The scan destination folder is independent of this operation. Dismissing either picker discards the selections for this attempt. Use **Cancel replay** to request a stop before publication.
+4. Review the output path, transaction and block counts. An incomplete ext transaction is skipped. HFS blocks without payload checksums can contain undetected damage. Replay does not verify filesystem consistency. The original stays selected. Open the new raw image in Rescue and select the same partition to browse or recover from the copy.
+
+For an [external journal](../docs/extjournal.md#use-a-separate-journal-image), use the complete raw, single-user `journal_dev` volume from the **same snapshot** as the filesystem. Keep both images stable. Rescue opens both read-only. An older log can match the UUID and contain obsolete changes.
+
+**Do not mount the copy, reattach the journal or replay the same log on the copy.** The copy retains the journal reference and the external log stays unchanged. Inspect the copy read-only in Rescue.
 
 ## Narrow a scan
 
