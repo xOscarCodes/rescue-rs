@@ -7,6 +7,9 @@ use std::io;
 #[cfg(test)]
 mod tests;
 mod text;
+pub(crate) fn upstream_text_extension(magic: &[u8]) -> Option<&'static str> {
+    text::upstream_text_extension(magic)
+}
 mod xml;
 
 type Probe = io::Result<Option<Extent>>;

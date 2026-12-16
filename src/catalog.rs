@@ -250,6 +250,7 @@ pub(crate) fn upstream_suffix(sig: &Signature, extension: &mut String) {
         ("db", "db") if sig.offset == 0 => *extension = "DB".into(),
         ("cp", "cp") => *extension = "cp_".into(),
         ("dsstore", "dsstore") => *extension = "DS_Store".into(),
+        ("fasttxt", "seenezsst") => *extension = "SeeNezSST".into(),
         ("myi", "myi") => *extension = "MYI".into(),
         _ => (),
     }

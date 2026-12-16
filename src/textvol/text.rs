@@ -101,6 +101,16 @@ const HEADERS: &[(&[u8], &str)] = &[
     (b"@<TRIPOS>MOLECULE", "mol2"),
 ];
 
+pub(super) fn upstream_text_extension(magic: &[u8]) -> Option<&'static str> {
+    let ext = HEADERS.iter().find(|(m, _)| *m == magic)?.1;
+    Some(match ext {
+        "seenezsst" => "SeeNezSST",
+        "ini" => "Desktop.ini",
+        "js" => "sessionstore.js",
+        ext => ext,
+    })
+}
+
 fn text_byte(c: u8) -> bool {
     matches!(c, 8..=10 | 13 | 32..=126 | 128..=252)
 }

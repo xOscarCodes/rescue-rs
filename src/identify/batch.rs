@@ -1,6 +1,7 @@
 //! Identify files and directories using case-sensitive PhotoRec selectors.
 //! An identification-only header is never a carve or evidence of a file end.
 mod raw;
+mod registration;
 use super::*;
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -228,6 +229,7 @@ impl IdentifyRequest {
         if self.check {
             label = raw::checked(view, &self.hints, file_size, label)?;
         }
+        label = registration::refine(view, &self.hints, self.check || self.time, file_size, label)?;
         let Some(mut label) = label else {
             return Ok(None);
         };

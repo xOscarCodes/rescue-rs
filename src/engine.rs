@@ -804,6 +804,16 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         }
                     }
                 }
+                if self.opts.photorec_compat
+                    && !blocks
+                    && sig.key == "fasttxt"
+                    && extent
+                        .as_ref()
+                        .is_some_and(|hit| hit.integrity == Integrity::Estimated && hit.size < 10)
+                {
+                    // data_check_txt drops runs that stop in the first ten bytes.
+                    extent = None;
+                }
                 let compatibility_reader =
                     self.opts.photorec_compat && extent.is_none() && !fragment_search && !blocks;
                 if compatibility_reader {

@@ -4,6 +4,7 @@
 //! The regular compatibility reader runs after the structured reader declines
 //! a hit. PhotoRec's explicit paranoid_no mode has separate block readers.
 pub(crate) mod paranoid_no;
+mod permissive;
 use crate::{Extent, Integrity, Signature, View};
 use std::io;
 
@@ -198,6 +199,9 @@ pub(crate) fn tar_header(h: &[u8]) -> bool {
 
 pub(crate) fn probe(sig: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
     let key = sig.key.as_str();
+    if sig.structured && permissive::handles(key) {
+        return permissive::probe(sig, v);
+    }
     if !sig.structured
         || sig.offset != (if key == "tar" { 257 } else { 0 })
         || !matches!(
@@ -261,6 +265,7 @@ pub(crate) fn probe(sig: &Signature, v: &View<'_>) -> io::Result<Option<Extent>>
         }
         ("fasttxt", b"@<TRIPOS>MOLECULE") => ("mol2", r.text(false)?),
         ("fasttxt", XML) => ("xml", len),
+        ("fasttxt", magic) => return permissive::text(magic, &mut r),
         ("vault", b"SafeBootEncVol1\0\x01\x01") => (key, r.vault()?),
         _ => return Ok(None),
     };
