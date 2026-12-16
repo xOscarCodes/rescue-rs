@@ -877,3 +877,282 @@ fn resuming_a_fragmented_file_preserves_gap_hits_and_nested_coverage() -> io::Re
     }
     Ok(())
 }
+
+#[test]
+fn recover_when_the_header_occupies_the_last_physical_block() -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let random = noise(2917);
+    let redundant = noise(1800).repeat(4);
+    for (i, (key, raw)) in [
+        ("png", png(&[], 600)),
+        ("png", png(&[], 8201)),
+        ("ogg", ogg()),
+        ("gz", gzip(&random)),
+        ("zip", zip(&random, false)),
+        ("zip", zip(&random, true)),
+        ("gz", gzip(&redundant)),
+        ("zip", zip(&redundant, true)),
+        ("jpg", jpeg()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dst = tmp.path().join(i.to_string());
+        let head = raw.len().div_ceil(512) - 1;
+        let (image, mut expected) = scatter(&raw, &[(0, head), (1, 0)], 512);
+        // The header is in the very last sector, off the image and range grids.
+        let disk = [&[7; 121][..], &image, &[9; 512]].concat();
+        fs::write(&path, &disk)?;
+        for r in &mut expected {
+            r.offset += 121;
+        }
+        let opts = Options {
+            offset: 90,
+            length: Some(31 + image.len() as u64),
+            max_file_size: raw.len() as u64,
+            max_output_bytes: raw.len() as u64,
+            ..options(key)
+        };
+        let (stats, hits) = scan(&path, Some(&dst), &opts)?;
+        assert_eq!(
+            (stats.files, stats.fragmented),
+            (1, 1),
+            "{key} {i} {stats:?} {hits:?}"
+        );
+        let found = &hits[0];
+        assert_eq!(found.fragments, expected);
+        assert_eq!(found.offset, expected[0].offset);
+        assert_eq!(found.size, raw.len() as u64);
+        assert_eq!(
+            found.sha256.as_deref(),
+            Some(format!("{:x}", Sha256::digest(&raw)).as_str())
+        );
+        assert_eq!(fs::read(dst.join(found.filename.as_ref().unwrap()))?, raw);
+        assert!(verify(&dst)?.ok());
+        assert_eq!(fs::read(&path)?, disk);
+        let (_, dry) = scan(
+            &path,
+            None,
+            &Options {
+                threads: 1,
+                chunk_size: 65536,
+                ..opts.clone()
+            },
+        )?;
+        assert_eq!(dry[0].fragments, expected);
+        for shorter in [
+            Options {
+                offset: 122,
+                length: Some(image.len() as u64 - 1),
+                ..opts.clone()
+            },
+            Options {
+                length: Some(30 + image.len() as u64),
+                ..opts.clone()
+            },
+            Options {
+                max_file_size: raw.len() as u64 - 1,
+                ..opts
+            },
+        ] {
+            assert_eq!(scan(&path, None, &shorter)?.0.fragmented, 0, "{key} {i}");
+        }
+        // A valid tail on both sides of the signature must never be resolved
+        // by the direction tried first, even with identical output hashes.
+        let mut ambiguous = image;
+        ambiguous.extend([0x77; 512]);
+        ambiguous.extend(&raw[512..]);
+        fs::write(&path, &ambiguous)?;
+        let (stats, files) = scan(&path, None, &options(key))?;
+        assert_eq!(stats.fragment_ambiguous, 1, "{key} {i} {stats:?} {files:?}");
+        assert!(files.is_empty(), "{key} {i} {files:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn multiple_jumps_cross_the_header_in_both_directions() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let random = noise(2917);
+    let redundant = noise(1800).repeat(4);
+    for (i, (key, raw)) in [
+        ("png", png(&[], 3255)),
+        ("ogg", ogg()),
+        ("gz", gzip(&random)),
+        ("zip", zip(&random, false)),
+        ("zip", zip(&random, true)),
+        ("gz", gzip(&redundant)),
+        ("zip", zip(&redundant, true)),
+        ("jpg", jpeg()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let starts: &[(usize, usize)] = if raw.len() > 2500 {
+            &[(0, 5), (1, 3), (2, 6), (4, 0)]
+        } else {
+            &[(0, 2), (1, 0), (2, 3)]
+        };
+        let (image, mut expected) = scatter(&raw, starts, 512);
+        fs::write(&path, [&[1; 89][..], &image].concat())?;
+        for r in &mut expected {
+            r.offset += 89;
+        }
+        let opts = Options {
+            offset: 23,
+            max_file_size: raw.len() as u64,
+            ..options(key)
+        };
+        let dst = tmp.path().join(i.to_string());
+        let (stats, files) = scan(&path, Some(&dst), &opts)?;
+        assert_eq!(stats.fragmented, 1, "{key} {i} {stats:?} {files:?}");
+        assert_eq!(files[0].fragments, expected);
+        assert_eq!(
+            fs::read(dst.join(files[0].filename.as_ref().unwrap()))?,
+            raw
+        );
+        assert!(verify(&dst)?.ok());
+    }
+    Ok(())
+}
+
+#[test]
+fn early_runs_obey_the_jump_radius_and_the_selected_free_extent() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let raw = png(&[], 695);
+    for distance in [64, 65] {
+        let (image, _) = scatter(&raw, &[(0, distance - 1), (1, 0)], 512);
+        fs::write(&path, image)?;
+        let (stats, _) = scan(&path, None, &options("png"))?;
+        assert_eq!(stats.fragmented, u64::from(distance == 64));
+    }
+
+    // FAT12 data starts at sector 3. Initially the two free pieces are
+    // separated by an allocated cluster at sector 5.
+    let mut disk = vec![0; 12 * 512];
+    disk[11..24].copy_from_slice(&[0, 2, 1, 1, 0, 1, 16, 0, 12, 0, 0xf8, 1, 0]);
+    disk[510..512].copy_from_slice(&[0x55, 0xaa]);
+    disk[512..520].copy_from_slice(&[0xf8, 255, 255, 255, 15, 0, 255, 15]);
+    disk[6 * 512..7 * 512].copy_from_slice(&raw[..512]);
+    disk[4 * 512..4 * 512 + raw.len() - 512].copy_from_slice(&raw[512..]);
+    fs::write(&path, &disk)?;
+    assert_eq!(scan(&path, None, &options("png"))?.0.fragmented, 1);
+    let opts = Options {
+        unallocated: true,
+        ..options("png")
+    };
+    assert!(scan(&path, None, &opts)?.1.is_empty());
+    disk[518..520].fill(0);
+    fs::write(&path, &disk)?;
+    let dst = tmp.path().join("recovered");
+    let (stats, hits) = scan(&path, Some(&dst), &opts)?;
+    assert_eq!((stats.fragmented, stats.skipped_allocated), (1, 4 * 512));
+    assert_eq!(hits[0].fragments[1].offset, 4 * 512);
+    assert!(verify(&dst)?.ok());
+    let output = tmp.path().join("remaining");
+    let report = rescue::remaining(&path, &dst, &output, &Cancel::default())?;
+    assert_eq!(report.carved_bytes, raw.len() as u64);
+    assert_eq!(fs::read(output)?, vec![0; 8 * 512 - raw.len()]);
+    // Allocating the sector containing the tail also rules out the join.
+    disk[516] = 255;
+    disk[517] = 255;
+    fs::write(&path, disk)?;
+    assert!(scan(&path, None, &opts)?.1.is_empty());
+    Ok(())
+}
+
+#[test]
+fn earlier_and_later_runs_survive_replay_verification_and_export() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let nested = png(&[], 8);
+    let mut extra = noise(2120);
+    extra[1070..1070 + nested.len()].copy_from_slice(&nested);
+    let raw = png(&extra, 8);
+    let (mut image, mut expected) = scatter(&raw, &[(0, 4), (1, 0), (2, 6), (3, 1)], 512);
+    // Ordinary files both before and after the fragmented header remain
+    // eligible, whereas the nested file in block six is suppressed.
+    for offset in [3 * 512, 5 * 512] {
+        image[offset..offset + nested.len()].copy_from_slice(&nested);
+    }
+    fs::write(&path, [&[3; 512][..], &image].concat())?;
+    for r in &mut expected {
+        r.offset += 512;
+    }
+    let opts = Options {
+        offset: 512,
+        ..options("png")
+    };
+    let old = tmp.path().join("old");
+    let out = tmp.path().join("out");
+    let cancel = Cancel::default();
+    let stats = run(&path, Some(&old), &opts, &cancel, |e| {
+        if matches!(e, Event::Found(ref f) if !f.fragments.is_empty()) {
+            cancel.cancel();
+        }
+    })?;
+    assert!(
+        stats.cancelled && stats.files == 2 && stats.fragmented == 1,
+        "{stats:?}"
+    );
+    let mut files = vec![];
+    let cancel = Cancel::default();
+    let resumed = Options {
+        threads: 1,
+        chunk_size: 65536,
+        ..opts
+    };
+    let stats = rescue::resume_targeted(&path, &old, &out, &resumed, &[], &[], &cancel, |e| {
+        if let Event::Found(f) = e {
+            files.push(f);
+        }
+    })?;
+    assert_eq!((stats.files, stats.fragmented), (3, 1));
+    assert_eq!(files[1].fragments, expected);
+    assert_eq!(
+        fs::read(out.join(files[1].filename.as_ref().unwrap()))?,
+        raw
+    );
+    assert!(verify(&out)?.ok());
+    let report = tmp.path().join("report.xml");
+    assert_eq!(rescue::dfxml(&out, &report, &cancel)?, 3);
+    let xml = fs::read_to_string(report)?;
+    let mut logical = 0;
+    let mut rows = xml.as_str();
+    for run in &expected {
+        let row = format!(
+            "file_offset=\"{logical}\" img_offset=\"{}\" len=\"{}\"",
+            run.offset, run.size
+        );
+        rows = rows
+            .split_once(&row)
+            .expect("missing ordered DFXML byte run")
+            .1;
+        logical += run.size;
+    }
+    let left = tmp.path().join("remaining");
+    let report = rescue::remaining(&path, &out, &left, &cancel)?;
+    assert_eq!(report.carved_bytes, (raw.len() + nested.len() * 2) as u64);
+    assert_eq!(
+        fs::read(left)?,
+        vec![0x55; image.len() - report.carved_bytes as usize]
+    );
+
+    // An otherwise aligned and nonoverlapping early run outside the
+    // selected range must fail verification and both exports.
+    files[1].fragments[1].offset = 0;
+    let mut bytes = Vec::new();
+    for f in files {
+        serde_json::to_writer(&mut bytes, &f)?;
+        bytes.push(b'\n');
+    }
+    fs::write(out.join("manifest.jsonl"), bytes)?;
+    assert!(!verify(&out)?.ok());
+    assert!(rescue::dfxml(&out, &tmp.path().join("invalid.xml"), &cancel).is_err());
+    assert!(rescue::remaining(&path, &out, &tmp.path().join("invalid"), &cancel).is_err());
+    Ok(())
+}

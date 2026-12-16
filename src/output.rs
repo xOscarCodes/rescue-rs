@@ -113,9 +113,12 @@ impl Output {
         extent: &Extent,
         progress: impl FnMut(u64),
     ) -> io::Result<Finding> {
+        let fragments = v.absolute_runs();
         if extent.size == 0
             || extent.size > v.len()
-            || (!v.runs().is_empty() && extent.size != v.len())
+            || fragments
+                .first()
+                .is_some_and(|r| r.offset != offset || extent.size != v.len())
         {
             return Err(invalid("invalid extent"));
         }
@@ -124,14 +127,7 @@ impl Output {
             size: extent.size,
             extension: extent.extension.clone(),
             integrity: extent.integrity,
-            fragments: v
-                .runs()
-                .iter()
-                .map(|r| Fragment {
-                    offset: offset + r.offset,
-                    size: r.size,
-                })
-                .collect(),
+            fragments,
             sha256: None,
             filename: None,
             prediction: self
@@ -258,7 +254,7 @@ pub(crate) fn verify_entries(
     let mut lines = BufReader::new(regular(&dir.join("manifest.jsonl"))?);
     let mut line = Vec::new();
     let mut last = None;
-    let mut first = None;
+    let mut min_start = u64::MAX;
     let mut max_end = 0u64;
     let mut bytes = 0u64;
     let mut seen = 0u64;
@@ -293,7 +289,7 @@ pub(crate) fn verify_entries(
         if last.is_some_and(|o| f.offset <= o) || f.size == 0 {
             return Err(invalid("inconsistent manifest entry"));
         }
-        first.get_or_insert(f.offset);
+        min_start = min_start.min(f.offset);
         let end = |offset: u64, size: u64| {
             offset
                 .checked_add(size)
@@ -309,8 +305,8 @@ pub(crate) fn verify_entries(
                 let mut max = 0;
                 for (i, run) in runs.iter().enumerate() {
                     let stop = end(run.offset, run.size)?;
+                    min_start = min_start.min(run.offset);
                     if run.size == 0
-                        || run.offset < f.offset
                         || runs[..i]
                             .iter()
                             .any(|p| p.offset < stop && p.offset + p.size > run.offset)
@@ -403,7 +399,7 @@ pub(crate) fn verify_entries(
                 && s.bytes == bytes
                 && s.files.checked_add(s.rejected) == Some(s.candidates)
                 && s.in_flight_bytes == 0
-                && first.is_none_or(|n| n >= s.range_offset)
+                && min_start >= s.range_offset
                 && s.range_offset
                     .checked_add(s.total)
                     .is_some_and(|end| max_end <= end);

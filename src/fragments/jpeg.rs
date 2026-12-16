@@ -381,7 +381,13 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
         Err(Error::Io(e)) => return Err(e),
         Err(Error::Syntax) => s.keep_original = log.is_empty(),
     }
-    let near = r.pos.saturating_sub(1).min(s.max - 1) / s.block;
+    // At physical EOF the next byte can be in an earlier allocation unit.
+    let stop = if r.pos == s.image.len() {
+        r.pos
+    } else {
+        r.pos.saturating_sub(1)
+    };
+    let near = stop.min(s.max - 1) / s.block;
     let first = near.saturating_sub(LOOKBACK - 1).max(1);
     for i in (first..=near).rev() {
         let split = i * s.block;
@@ -389,7 +395,10 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             break;
         }
         let cp = log.iter().rev().find(|st| st.pos <= split).copied();
-        for skip in s.skips(split) {
+        if split > s.image.len() {
+            continue;
+        }
+        for skip in s.jumps(split) {
             let v = s.mapped(Gap { split, skip })?;
             match replay(s, &v, split, &h, cp) {
                 Ok(end) => {

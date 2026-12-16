@@ -10,7 +10,7 @@ enum Kind {
     Ogg,
     Stored {
         crc: u32,
-        skip: u64,
+        skip: i64,
         size: u64,
         expansion: u64,
     },
@@ -77,11 +77,46 @@ impl Record {
         if first + u64::from(trailer == 0) > self.end || self.end + trailer > s.max {
             return Ok(());
         }
+        if !matches!(self.kind, Kind::Stored { skip, .. } if skip > 0) {
+            use chain::{Check, Trailer};
+            let (crc, stored) = match self.kind {
+                Kind::Png => (Trailer::Png, None),
+                Kind::Ogg => (Trailer::Ogg(self.expected(&s.image, 0)?), None),
+                Kind::Stored {
+                    crc,
+                    skip,
+                    size,
+                    expansion,
+                } => (
+                    Trailer::Known(crc),
+                    Some(chain::Stored {
+                        jump: skip,
+                        size,
+                        expansion,
+                    }),
+                ),
+            };
+            let check = Check {
+                start: self.start,
+                data: self.data,
+                end: self.end,
+                crc,
+            };
+            chain::earlier(
+                s,
+                check,
+                self.end - u64::from(trailer == 0),
+                stored.as_ref(),
+            )?;
+            if s.ambiguous || stored.is_some() {
+                return Ok(());
+            }
+        }
         let (start_skip, skips) = match self.kind {
-            Kind::Stored { skip, .. } => (skip / s.block, skip / s.block),
+            Kind::Stored { skip, .. } => (skip as u64 / s.block, skip as u64 / s.block),
             _ => (
                 1,
-                ((s.image.len() - self.end - trailer) / s.block).min(MAX_GAP_BLOCKS),
+                (s.image.len().saturating_sub(self.end + trailer) / s.block).min(MAX_GAP_BLOCKS),
             ),
         };
         if skips == 0 {
@@ -133,7 +168,10 @@ impl Record {
                 let mut shift = Hasher::new_with_initial(delta);
                 shift.combine(&Hasher::new_with_initial_len(0, self.end - split));
                 if physical ^ shift.finalize() == expected {
-                    let v = s.mapped(Gap { split, skip })?;
+                    let v = s.mapped(Gap {
+                        split,
+                        skip: skip as i64,
+                    })?;
                     let expected_size = if let Kind::Stored {
                         size, expansion, ..
                     } = self.kind
@@ -158,10 +196,10 @@ impl Record {
 // shorter than one allocation unit, leaving at most one possible split.
 fn short_field(s: &mut Search<'_>, lo: u64, hi: u64) -> io::Result<()> {
     let split = lo.div_ceil(s.block) * s.block;
-    if split == 0 || split >= hi.min(s.max) {
+    if split == 0 || split > s.image.len() || split >= hi.min(s.max) {
         return Ok(());
     }
-    for skip in s.skips(split) {
+    for skip in s.jumps(split) {
         let v = s.mapped(Gap { split, skip })?;
         s.validate(&v, None)?;
         if s.ambiguous {
@@ -388,7 +426,7 @@ pub(super) fn stored(
     data: u64,
     end: u64,
     crc: u32,
-    skip: u64,
+    skip: i64,
     size: u64,
     expansion: u64,
 ) -> io::Result<()> {

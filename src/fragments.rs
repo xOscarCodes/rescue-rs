@@ -29,13 +29,13 @@ pub(crate) fn run_budget(total: u64) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Gap {
     pub split: u64,
-    pub skip: u64,
+    pub skip: i64,
 }
 
 pub(crate) enum Outcome {
     Keep,
     Reject,
-    /// Offsets are relative to the signature until publication.
+    /// Offsets are relative to the current search extent until publication.
     Joined(Extent, Vec<Fragment>),
     Ambiguous,
     Limited {
@@ -50,6 +50,10 @@ pub(crate) fn eligible(key: &str, complete: bool) -> bool {
 
 struct Search<'a> {
     key: &'a str,
+    // Physical offsets are relative to the whole selected extent. The
+    // contiguous probe still sees byte zero at the signature.
+    source: View<'a>,
+    header: u64,
     image: View<'a>,
     max: u64,
     block: u64,
@@ -79,17 +83,27 @@ fn limited<T>() -> io::Result<T> {
 }
 
 impl<'a> Search<'a> {
-    fn new(key: &'a str, image: &View<'a>, block: u64, max: u64, budget: &'a AtomicU64) -> Self {
-        Self {
+    fn new(
+        key: &'a str,
+        source: &View<'a>,
+        header: u64,
+        block: u64,
+        max: u64,
+        budget: &'a AtomicU64,
+    ) -> io::Result<Self> {
+        let source = source.clone().with_probe_budget(budget);
+        Ok(Self {
             key,
-            image: image.clone().with_probe_budget(budget),
+            image: source.suffix(header)?,
+            source,
+            header,
             budget,
             block,
             max,
             found: None,
             ambiguous: false,
             keep_original: true,
-        }
+        })
     }
     fn spend(&self, cost: u64) -> io::Result<()> {
         if self.image.cancelled() {
@@ -104,9 +118,23 @@ impl<'a> Search<'a> {
         (1..=limit).map(move |n| n * block)
     }
 
+    // The second run starts at least one block before the signature.
+    // The jump limit is measured from the end of the first run.
+    fn backwards(&self, split: u64) -> impl Iterator<Item = i64> + use<> {
+        let block = self.block;
+        let limit = (self.header / block).min(MAX_GAP_BLOCKS.saturating_sub(split / block));
+        (1..=limit).map(move |n| -((split + n * block) as i64))
+    }
+
+    fn jumps(&self, split: u64) -> impl Iterator<Item = i64> + use<> {
+        self.skips(split)
+            .map(|skip| skip as i64)
+            .chain(self.backwards(split))
+    }
+
     fn mapped(&self, gap: Gap) -> io::Result<View<'a>> {
         self.spend(1024)?;
-        self.image.skipping(gap, self.max)
+        self.source.skipping(self.header, gap, self.max)
     }
 
     /// Cross-check the specialized search against the ordinary format probe.
@@ -136,7 +164,7 @@ impl<'a> Search<'a> {
 
 /// Apply the same image data checks to manually mapped and discovered fragments.
 pub(crate) fn check_payload(ext: &str, view: &View<'_>, budget: &AtomicU64) -> io::Result<bool> {
-    let s = Search::new(ext, view, 512, view.len(), budget);
+    let s = Search::new(ext, view, 0, 512, view.len(), budget)?;
     match ext {
         "png" => pages::pixels(&s, view, view.len()),
         "jpg" => jpeg::valid(&s),
@@ -146,18 +174,22 @@ pub(crate) fn check_payload(ext: &str, view: &View<'_>, budget: &AtomicU64) -> i
 
 pub(crate) fn search(
     key: &str,
-    image: &View<'_>,
+    source: &View<'_>,
+    header: u64,
     opts: &Options,
     remaining: &mut u64,
 ) -> io::Result<Outcome> {
     let block = opts.fragment_block_size;
-    let max = image.len().min(opts.max_file_size).min(CANDIDATE_WORK);
-    if max <= block || image.len() <= 2 * block {
+    // The allocation grid is anchored at the signature. A leading
+    // partial unit cannot be the start of a run.
+    let available = source.len() - header % block;
+    let max = available.min(opts.max_file_size).min(CANDIDATE_WORK);
+    if max <= block || source.len() - header < block || (header < block && available <= 2 * block) {
         return Ok(Outcome::Keep);
     }
     let allowance = (*remaining).min(CANDIDATE_WORK);
     let budget = AtomicU64::new(allowance);
-    let mut s = Search::new(key, image, block, max, &budget);
+    let mut s = Search::new(key, source, header, block, max, &budget)?;
     let result = s.spend(1024).and_then(|()| match key {
         "jpg" => jpeg::search(&mut s),
         "png" | "ogg" => pages::search(&mut s),
@@ -214,25 +246,26 @@ mod tests {
         let bytes = AtomicU64::new(6);
         let raw = View::new(&f, 2, 12, &cancel)?.with_probe_budget(&bytes);
         let gap = Gap { split: 3, skip: 4 };
-        let mut v = raw.skipping(gap, 6)?;
+        let mut v = raw.skipping(0, gap, 6)?;
         assert_eq!(v.seek(SeekFrom::End(-5))?, 1);
         let mut b = [0; 4];
         v.read_exact(&mut b)?;
         assert_eq!(&b, b"bcde");
         assert_eq!(read::<2>(&v.clone(), 2)?, *b"cd");
         assert!(read::<1>(&raw, 0).is_err());
-        assert!(v.skipping(gap, 6).is_err());
+        assert!(v.skipping(0, gap, 6).is_err());
         assert!(
             raw.skipping(
+                0,
                 Gap {
                     split: 3,
-                    skip: u64::MAX
+                    skip: i64::MAX
                 },
                 6
             )
             .is_err()
         );
-        assert!(raw.skipping(Gap { split: 3, skip: 9 }, 6).is_err());
+        assert!(raw.skipping(0, Gap { split: 3, skip: 9 }, 6).is_err());
         Ok(())
     }
 
@@ -271,19 +304,20 @@ mod tests {
         };
         let mut remaining = 1024;
         assert!(matches!(
-            search("png", &raw, &opts, &mut remaining)?,
+            search("png", &raw, 0, &opts, &mut remaining)?,
             Outcome::Limited { .. }
         ));
         assert_eq!(remaining, 0);
         f.set_len(1)?;
         remaining = run_budget(4096);
         assert!(
-            search("png", &raw, &opts, &mut remaining)
+            search("png", &raw, 0, &opts, &mut remaining)
                 .is_err_and(|e| e.to_string().contains("shortened"))
         );
         cancel.cancel();
         assert!(
-            search("jpg", &raw, &opts, &mut remaining).is_err_and(|e| e.to_string() == "cancelled")
+            search("jpg", &raw, 0, &opts, &mut remaining)
+                .is_err_and(|e| e.to_string() == "cancelled")
         );
         Ok(())
     }
@@ -297,6 +331,7 @@ mod tests {
         f.set_len(300_000)?;
         let cancel = Cancel::default();
         let v = View::new(&f, 0, 300_000, &cancel)?.skipping(
+            0,
             Gap {
                 split: 512,
                 skip: 1024,

@@ -75,10 +75,10 @@ fn gzip_start(s: &Search<'_>) -> io::Result<Option<u64>> {
         }
         let start = pos;
         loop {
-            if pos - start >= 65536 || pos >= s.max {
+            if pos - start >= 65536 || pos >= s.max.min(s.image.len()) {
                 return Ok(None);
             }
-            let n = (s.max - pos).min(buf.len() as u64) as usize;
+            let n = (s.max.min(s.image.len()) - pos).min(buf.len() as u64) as usize;
             s.image.read_at(pos, &mut buf[..n])?;
             if let Some(i) = memchr::memchr(0, &buf[..n]) {
                 pos += i as u64 + 1;
@@ -117,8 +117,15 @@ pub(super) fn gzip(s: &mut Search<'_>) -> io::Result<()> {
         let end = data + n;
         let size = end + 8;
         if size <= s.max && data.div_ceil(s.block) == start.div_ceil(s.block) {
-            for skip in s.skips(size - 1) {
-                let trailer = read::<8>(&s.image, end + skip)?;
+            // A backward jump must place the entire trailer before the header.
+            let (header, block) = (s.header, s.block);
+            let forward = s.skips(size - 1).map(|n| (n as i64, header + end + n));
+            let earlier = (size.div_ceil(s.block).max(2)..=MAX_GAP_BLOCKS).filter_map(|i| {
+                let n = i * block;
+                Some((-(n as i64), header.checked_sub(n - end)?))
+            });
+            for (skip, at) in forward.chain(earlier) {
+                let trailer = read::<8>(&s.source, at)?;
                 if le32(&trailer[4..]) == n {
                     pages::stored(s, data, end, le32(&trailer) as u32, skip, size, n)?;
                     if s.ambiguous {
@@ -127,8 +134,8 @@ pub(super) fn gzip(s: &mut Search<'_>) -> io::Result<()> {
                 }
             }
             // A join strictly inside the trailer is outside the CRC region.
-            for split in boundaries(s.block, end + 1, size - 1, 1) {
-                for skip in s.skips(split) {
+            for split in boundaries(s.block, end + 1, (size - 1).min(s.image.len()), 1) {
+                for skip in s.jumps(split) {
                     let v = s.mapped(Gap { split, skip })?;
                     s.spend(n)?;
                     s.validate(&v, Some(size))?;
@@ -140,11 +147,12 @@ pub(super) fn gzip(s: &mut Search<'_>) -> io::Result<()> {
             return Ok(());
         }
     }
-    let (stream, frontier) = inflate(s, &s.image, start, s.max)?;
+    let (stream, frontier) = inflate(s, &s.image, start, s.max.min(s.image.len()))?;
     let cost = frontier + 2048 + stream.as_ref().map_or(frontier, |a| a.expanded);
     let count = (CANDIDATE_WORK / (cost * MAX_GAP_BLOCKS)).clamp(8, 64);
-    for split in boundaries(s.block, start, (frontier + 7).min(s.max - 1), count) {
-        for skip in s.skips(split) {
+    let stop = (frontier + 7).min(s.max - 1).min(s.image.len());
+    for split in boundaries(s.block, start, stop, count) {
+        for skip in s.jumps(split) {
             let v = s.mapped(Gap { split, skip })?;
             let (Some(stream), _) = inflate(s, &v, start, v.len())? else {
                 continue;
@@ -175,15 +183,20 @@ struct Member {
 }
 
 fn directory(s: &mut Search<'_>, pos: u64) -> io::Result<()> {
-    let e = read::<22>(&s.image, pos)?;
+    let e = read::<22>(&s.source, pos)?;
     let count = le16(&e[10..]);
     let length = le32(&e[12..]);
     let start = le32(&e[16..]);
     let logical = start + length;
     let size = logical + 22 + le16(&e[20..]);
-    if logical >= pos
+    let boundary = if pos < s.header {
+        s.header
+    } else {
+        s.source.len()
+    };
+    if length > pos
         || size > s.max
-        || pos + size - logical > s.image.len()
+        || size - logical > boundary - pos
         || count == 0
         || length < count * 46
         || start < 31
@@ -192,18 +205,22 @@ fn directory(s: &mut Search<'_>, pos: u64) -> io::Result<()> {
     {
         return Ok(());
     }
-    let skip = pos - logical;
-    if !skip.is_multiple_of(s.block) || skip / s.block > MAX_GAP_BLOCKS {
+    let displacement = i128::from(pos) - i128::from(s.header) - i128::from(logical);
+    if (pos >= s.header && displacement <= 0)
+        || displacement.unsigned_abs() > u128::from(MAX_GAP_BLOCKS * s.block)
+        || displacement % i128::from(s.block) != 0
+    {
         return Ok(());
     }
+    let skip = displacement as i64;
     let mut members = Vec::new();
-    let mut cursor = start + skip;
+    let mut cursor = pos - length;
     let mut expansion = 0;
     for _ in 0..count {
-        if cursor + 46 > pos {
+        if pos - cursor < 46 {
             return Ok(());
         }
-        let h = read::<46>(&s.image, cursor)?;
+        let h = read::<46>(&s.source, cursor)?;
         let method = le16(&h[10..]);
         let compressed = le32(&h[20..]);
         let expanded = le32(&h[24..]);
@@ -220,15 +237,22 @@ fn directory(s: &mut Search<'_>, pos: u64) -> io::Result<()> {
         if method == 8 {
             expansion += expanded;
         }
-        cursor += 46 + name + le16(&h[30..]) + le16(&h[32..]);
+        let next = 46 + name + le16(&h[30..]) + le16(&h[32..]);
+        if next > pos - cursor {
+            return Ok(());
+        }
+        cursor += next;
         // A payload join requires this member's local header to survive
         // at its original offset. Other local headers may have moved.
+        if off + 30 > s.image.len() {
+            continue;
+        }
         let local = read::<30>(&s.image, off)?;
         if &local[..4] != b"PK\x03\x04" || local[6..10] != h[8..12] || le16(&local[26..]) != name {
             continue;
         }
         let data = off + 30 + name + le16(&local[28..]);
-        if compressed == 0 || data + compressed > start {
+        if compressed == 0 || data + compressed > start || data > s.image.len() {
             continue;
         }
         members.push(Member {
@@ -251,13 +275,17 @@ fn directory(s: &mut Search<'_>, pos: u64) -> io::Result<()> {
             pages::stored(s, m.start, m.end, m.crc, skip, size, expansion)?;
         } else if m.end - m.start == m.expanded + 5
             && m.start.div_ceil(s.block) == (m.start + 5).div_ceil(s.block)
+            && m.start + 5 <= s.image.len()
             && stored_len(&s.image, m.start)? == Some(m.expanded)
         {
             pages::stored(s, m.start + 5, m.end, m.crc, skip, size, expansion)?;
         } else {
-            let (_, frontier) = inflate(s, &s.image, m.start, m.end)?;
+            let (_, frontier) = inflate(s, &s.image, m.start, m.end.min(s.image.len()))?;
             let count = (CANDIDATE_WORK / (m.expanded + m.end - m.start + 2048)).clamp(8, 256);
             for split in boundaries(s.block, m.start, frontier, count) {
+                if (s.header + split).checked_add_signed(skip).is_none() {
+                    continue;
+                }
                 let v = s.mapped(Gap { split, skip })?;
                 if let (Some(stream), _) = inflate(s, &v, m.start, m.end)?
                     && stream.end == m.end
@@ -284,27 +312,29 @@ pub(super) fn zip(s: &mut Search<'_>) -> io::Result<()> {
     if le16(&head[26..]) == 0 || le16(&head[4..]) > 100 || le16(&head[6..]) & 1 != 0 {
         return Ok(());
     }
-    let mut pos = 30 + s.block;
-    let end = s
-        .image
-        .len()
-        .min(s.max.min(16 << 20) + MAX_GAP_BLOCKS * s.block);
+    let radius = MAX_GAP_BLOCKS * s.block;
+    let forward = s.header.saturating_add(30 + s.block)
+        ..s.header + s.image.len().min(s.max.min(16 << 20) + radius);
+    let earlier = s.header.saturating_sub(radius - s.block)..s.header;
     let mut buf = [0; 16384];
-    while pos + 22 <= end {
-        let n = (end - pos).min(buf.len() as u64) as usize;
-        s.image.read_at(pos, &mut buf[..n])?;
-        for i in memchr::memmem::find_iter(&buf[..n], b"PK\x05\x06") {
-            let at = pos + i as u64;
-            if at + 22 > end {
-                break;
+    for range in [forward, earlier] {
+        let mut pos = range.start;
+        while range.end.saturating_sub(pos) >= 22 {
+            let n = (range.end - pos).min(buf.len() as u64) as usize;
+            s.source.read_at(pos, &mut buf[..n])?;
+            for i in memchr::memmem::find_iter(&buf[..n], b"PK\x05\x06") {
+                let at = pos + i as u64;
+                if range.end - at < 22 {
+                    break;
+                }
+                s.spend(1024)?;
+                directory(s, at)?;
+                if s.ambiguous {
+                    return Ok(());
+                }
             }
-            s.spend(1024)?;
-            directory(s, at)?;
-            if s.ambiguous {
-                return Ok(());
-            }
+            pos += n as u64 - 3;
         }
-        pos += n as u64 - 3;
     }
     Ok(())
 }
@@ -369,7 +399,7 @@ pub(super) fn window(s: &Search<'_>) -> io::Result<Option<chain::Window>> {
             start: data,
             data,
             end,
-            crc: Trailer::Zip(le32(&local[14..]) as u32),
+            crc: Trailer::Known(le32(&local[14..]) as u32),
         }),
     }))
 }

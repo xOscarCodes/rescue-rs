@@ -8,7 +8,7 @@ pub(super) enum Trailer {
     Png,
     Ogg(u32),
     Gzip(u64),
-    Zip(u32),
+    Known(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -47,8 +47,8 @@ impl Path {
     fn root(s: &Search<'_>) -> Self {
         Self {
             runs: vec![Fragment {
-                offset: 0,
-                size: s.max,
+                offset: s.header,
+                size: s.max.min(s.image.len()),
             }],
             split: 0,
         }
@@ -66,7 +66,7 @@ impl Path {
         let used = split - self.split;
         let base = self.tail().offset + used;
         let offset = base.checked_add_signed(delta)?;
-        let mut end = s.image.len();
+        let mut end = s.source.len();
         if offset >= end {
             return None;
         }
@@ -140,10 +140,14 @@ impl CrcTable {
         } else {
             crc32fast::hash(&bytes)
         };
-        let at = path.tail().offset + first - path.split;
+        let at = path.tail().offset + (first - path.split);
         let radius = MAX_GAP_BLOCKS * b;
-        let base = at.saturating_sub(radius);
-        let stop = (at + c.end - first + radius).min(s.image.len());
+        // Retain the signature's block alignment even when the search
+        // extent starts off-grid and the prefix cache is clipped.
+        let base = at - radius.min(at / b * b);
+        let stop = at
+            .saturating_add(c.end - first + radius)
+            .min(s.source.len());
         let rem = (c.end % b) as usize;
         let mut bytes = vec![0; b as usize];
         let mut h = crc32fast::Hasher::new();
@@ -152,8 +156,8 @@ impl CrcTable {
         let mut pos = base;
         while pos <= stop {
             prefix.push(h.clone().finalize());
-            let n = (s.image.len() - pos).min(b) as usize;
-            s.image.read_at(pos, &mut bytes[..n])?;
+            let n = (s.source.len() - pos).min(b) as usize;
+            s.source.read_at(pos, &mut bytes[..n])?;
             if ogg {
                 for x in &mut bytes[..n] {
                     *x = x.reverse_bits();
@@ -165,6 +169,9 @@ impl CrcTable {
                 0
             });
             h.update(&bytes[..n]);
+            if stop - pos < b {
+                break;
+            }
             pos += b;
         }
         Ok(Some(Self {
@@ -197,12 +204,12 @@ impl CrcTable {
         if c.end + extra > path.len() {
             return Ok(false);
         }
-        let physical_end = path.tail().offset + c.end - path.split;
+        let physical_end = path.tail().offset + (c.end - path.split);
         let expected = match c.crc {
-            Trailer::Png => u32::from_be_bytes(read(&s.image, physical_end)?),
-            Trailer::Ogg(crc) | Trailer::Zip(crc) => crc,
+            Trailer::Png => u32::from_be_bytes(read(&s.source, physical_end)?),
+            Trailer::Ogg(crc) | Trailer::Known(crc) => crc,
             Trailer::Gzip(n) => {
-                let t = read::<8>(&s.image, physical_end)?;
+                let t = read::<8>(&s.source, physical_end)?;
                 if u32::from_le_bytes(t[4..].try_into().unwrap()) as u64 != n {
                     return Ok(false);
                 }
@@ -215,7 +222,7 @@ impl CrcTable {
             let lo = self.first.max(pos);
             let hi = c.end.min(pos + r.size);
             if hi > lo {
-                let at = r.offset + lo - pos;
+                let at = r.offset + (lo - pos);
                 let i = ((at - self.base) / b) as usize;
                 let count = (hi - lo) / b;
                 let j = i + count as usize;
@@ -231,6 +238,58 @@ impl CrcTable {
         }
         Ok(state == expected)
     }
+}
+
+pub(super) struct Stored {
+    pub jump: i64,
+    pub size: u64,
+    pub expansion: u64,
+}
+
+/// Test a single jump to a run before the signature. Reuse the same CRC
+/// cache as the multi-run pass, but test the full single-jump radius even
+/// if the forward search has already found a plausible mapping.
+pub(super) fn earlier(
+    s: &mut Search<'_>,
+    check: Check,
+    last: u64,
+    stored: Option<&Stored>,
+) -> io::Result<()> {
+    let first = check.data.div_ceil(s.block) * s.block;
+    let last = last.min(s.image.len()).min((MAX_GAP_BLOCKS - 1) * s.block);
+    if s.header < s.block || first > last || check.end > MAX_GAP_BLOCKS * s.block {
+        return Ok(());
+    }
+    let mut path = Path::root(s);
+    let table = CrcTable::build(s, &s.image, &path, check)?;
+    for i in first / s.block..=last / s.block {
+        let split = i * s.block;
+        for skip in s.backwards(split) {
+            if stored.is_some_and(|m| m.jump != skip) {
+                continue;
+            }
+            s.spend(96)?;
+            let Some(prev) = path.jump(s, split, skip) else {
+                continue;
+            };
+            let possible = match &table {
+                Some(t) => t.possible(s, &path, 1)?,
+                None => true,
+            };
+            path.undo(prev);
+            if possible {
+                let view = s.mapped(Gap { split, skip })?;
+                if let Some(m) = stored {
+                    s.spend(m.expansion)?;
+                }
+                s.validate(&view, stored.map(|m| m.size))?;
+                if s.ambiguous {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 const MAX_DEPTH: u64 = 6;
@@ -314,7 +373,7 @@ impl Stage {
             return Ok(());
         }
         s.spend(512 + (path.runs.len() as u64).pow(2))?;
-        let v = s.image.mapped(path.runs.clone())?;
+        let v = s.source.mapped(path.runs.clone())?;
         match s.key {
             "png" | "ogg" => {
                 let w = &self.window;
@@ -362,7 +421,7 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
     };
     let Some(window) = window else { return Ok(()) };
     let b = s.block;
-    let blocks = s.image.len().div_ceil(b);
+    let blocks = (s.source.len() - s.header % b).div_ceil(b);
     let mut pending = vec![(Path::root(s), window)];
     while let Some((mut path, window)) = pending.pop() {
         let first = window.lo.div_ceil(b).max(path.split / b + 1);
@@ -378,7 +437,7 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             let v = if root == 1 {
                 s.image.clone()
             } else {
-                s.image.mapped(path.runs.clone())?
+                s.source.mapped(path.runs.clone())?
             };
             CrcTable::build(s, &v, &path, c)?
         } else {
@@ -458,26 +517,19 @@ mod tests {
         }
         for expected in ["cancelled", "source failed", "limit"] {
             let cancel = Cancel::default();
+            // Force the first checksum trial to read earlier blocks.
+            let header = 8 * 512;
             let mut data = vec![0; 20 * 512];
-            data[8..12].copy_from_slice(&4096u32.to_be_bytes());
-            data[12..16].copy_from_slice(b"IDAT");
+            data[header + 8..header + 12].copy_from_slice(&4096u32.to_be_bytes());
+            data[header + 12..header + 16].copy_from_slice(b"IDAT");
             let src = Source {
                 bytes: data,
                 cancel: (expected == "cancelled").then_some(&cancel),
                 fail: expected == "source failed",
             };
             let budget = AtomicU64::new(16 * 1024);
-            let mut s = Search {
-                key: "png",
-                image: View::new(&src, 0, src.bytes.len() as u64, &cancel)?
-                    .with_probe_budget(&budget),
-                max: src.bytes.len() as u64,
-                block: 512,
-                budget: &budget,
-                found: None,
-                ambiguous: false,
-                keep_original: true,
-            };
+            let raw = View::new(&src, 0, src.bytes.len() as u64, &cancel)?;
+            let mut s = Search::new("png", &raw, header as u64, 512, raw.len(), &budget)?;
             let err = search(&mut s).unwrap_err();
             if expected == "limit" {
                 assert!(err.get_ref().is_some_and(|e| e.is::<BudgetExceeded>()));

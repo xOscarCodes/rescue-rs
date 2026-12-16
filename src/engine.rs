@@ -372,8 +372,12 @@ impl Coverage {
             .until
             .max(offset + runs.first().map_or(size, |r| r.size));
         for run in runs.iter().skip(1) {
-            let stop = offset + run.offset + run.size;
-            let next = self.future.entry(offset + run.offset).or_insert(stop);
+            // Earlier runs were scanned before this header was discovered.
+            if run.offset < offset {
+                continue;
+            }
+            let stop = run.offset + run.size;
+            let next = self.future.entry(run.offset).or_insert(stop);
             *next = (*next).max(stop);
         }
         self.advance(offset);
@@ -382,6 +386,8 @@ impl Coverage {
 
 struct Recovery<'a, F> {
     image: &'a dyn ImageSource,
+    // Bounds of this individual free or selected extent, not the whole volume.
+    range_start: u64,
     end: u64,
     opts: &'a Options,
     cancel: &'a Cancel,
@@ -419,7 +425,13 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         let view = if runs.is_empty() {
             View::new(self.image, offset, extent.size, self.cancel)?
         } else {
-            View::new(self.image, offset, self.end - offset, self.cancel)?.mapped(runs)?
+            View::new(
+                self.image,
+                self.range_start,
+                self.end - self.range_start,
+                self.cancel,
+            )?
+            .mapped(runs)?
         };
         let finding = self.output.publish(&view, offset, &extent, |done| {
             if self.last_progress.elapsed() >= Duration::from_millis(200) {
@@ -436,7 +448,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 Integrity::Checksum | Integrity::Structural
             )
         {
-            self.covered.insert(offset, extent.size, view.runs());
+            self.covered.insert(offset, extent.size, &finding.fragments);
         }
         self.stats.fragmented += u64::from(!view.runs().is_empty());
         self.stats.files += 1;
@@ -537,10 +549,16 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                     && !variants::handles(sig)
                     && fragments::eligible(&sig.key, extent.is_some())
                 {
-                    let physical = View::new(source, offset, self.end - offset, self.cancel)?;
+                    let physical = View::new(
+                        source,
+                        self.range_start,
+                        self.end - self.range_start,
+                        self.cancel,
+                    )?;
                     match fragments::search(
                         &sig.key,
                         &physical,
+                        offset - self.range_start,
                         self.opts,
                         &mut self.fragment_budget,
                     )? {
@@ -777,6 +795,7 @@ fn recover(
     let scanner = Scanner::configured(opts)?;
     let mut recovery = Recovery {
         image: file,
+        range_start: opts.offset,
         end: opts.offset + total,
         opts,
         cancel,
@@ -845,6 +864,7 @@ fn recover(
             recovery.stats.scanned = at - opts.offset;
             let len = len.min(end - at);
             sub.offset = at;
+            recovery.range_start = at;
             recovery.end = at + len;
             let run = View::new(file, at, len, cancel)?;
             scanner.scan(&run, &sub, cancel, |start, core, chunk| {

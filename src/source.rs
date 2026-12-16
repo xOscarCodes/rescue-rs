@@ -50,30 +50,29 @@ impl<'a> View<'a> {
     }
     /// Map a logical file onto two runs of this physical slice. Position
     /// zero and the read budget are preserved, including across reader clones.
-    pub(crate) fn skipping(&self, gap: Gap, limit: u64) -> io::Result<Self> {
-        let offset = gap
-            .split
-            .checked_add(gap.skip)
+    pub(crate) fn skipping(&self, header: u64, gap: Gap, limit: u64) -> io::Result<Self> {
+        let offset = header
+            .checked_add(gap.split)
+            .and_then(|end| end.checked_add_signed(gap.skip))
             .filter(|&offset| offset < self.len && gap.split < limit)
             .ok_or_else(|| invalid("invalid fragment mapping"))?;
+        // A tail preceding the signature must stop before reaching it again.
+        let end = if offset < header { header } else { self.len };
         self.mapped(vec![
             Fragment {
-                offset: 0,
+                offset: header,
                 size: gap.split,
             },
             Fragment {
                 offset,
-                size: (self.len - offset).min(limit - gap.split),
+                size: (end - offset).min(limit - gap.split),
             },
         ])
     }
 
     /// A run may precede the previous run on disk, but cannot reuse its bytes.
     pub(crate) fn mapped(&self, runs: Vec<Fragment>) -> io::Result<Self> {
-        if self.runs.is_some()
-            || !(2..=crate::fragments::MAX_RUNS).contains(&runs.len())
-            || runs[0].offset != 0
-        {
+        if self.runs.is_some() || !(2..=crate::fragments::MAX_RUNS).contains(&runs.len()) {
             return Err(invalid("invalid fragment mapping"));
         }
         let mut len = 0;
@@ -103,6 +102,16 @@ impl<'a> View<'a> {
     }
     pub(crate) fn runs(&self) -> &[Fragment] {
         self.runs.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn absolute_runs(&self) -> Vec<Fragment> {
+        self.runs()
+            .iter()
+            .map(|r| Fragment {
+                offset: self.start + r.offset,
+                size: r.size,
+            })
+            .collect()
     }
 
     /// Read a logical suffix with the same budget, cancellation and source mapping.

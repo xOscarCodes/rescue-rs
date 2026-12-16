@@ -16,11 +16,13 @@ In Rust, set `Options.fragments = true`. The default is off. `Options.fragment_b
 
 ## What the search does
 
-The signature starts the first run. Every run except the final one must occupy a whole number of units. The next run can start ahead of or behind the previous run's end, within a maximum distance of 64 units. The effective radius shrinks as the search grows. The last run can have a partial block. The first run must be earliest on disk. No source bytes may be reused within one reconstruction.
+The signature starts the first logical run. A later run can lie **before the signature on disk**, even when the signature occupies the last block of the search range. Every jump is measured from the preceding run’s end, up to 64 allocation units in either direction. The effective radius shrinks as the search grows. Run boundaries follow the signature’s allocation grid, which may differ from the image or selection boundary. Only the final run can end with a partial block. No reconstruction can reuse source bytes.
 
-All runs must lie inside the selected source range. In free-space mode they must also lie in the same free extent. The per-file and total output limits count logical file bytes only. Bytes between runs remain eligible for independent recovery. Embedded hits within a run follow the normal `embedded` option.
+Keep all plausible pieces inside the selected source range. A free-space scan searches within one free extent at a time. A targeted scan also stays within each selected extent. The per-file and total output limits count logical file bytes only. Bytes between runs remain eligible for independent recovery.
 
-The engine usually starts with an ordinary contiguous probe. JPEG gets an additional entropy check because a marker walk can accept foreign bytes. If necessary, the engine tries one forward gap first. When that fails, it searches for multiple jumps and reordered runs. For PNG and Ogg it tries progressively more jumps in the damaged record until it can advance to the next one. It retains competing paths at that depth and follows them through subsequent records.
+Headers are processed in increasing physical order. By default a confirmed file suppresses subsequent headers inside its runs. A finding already reported before the file’s signature stays in the results, even when it falls in an earlier run. Use `--embedded` to retain nested headers throughout the image.
+
+The engine usually starts with an ordinary contiguous probe. JPEG gets an additional entropy check because a marker walk can accept foreign bytes. If necessary, the engine tests single jumps in both directions. When that fails, it searches for multiple jumps and reordered runs. For PNG and Ogg it tries progressively more jumps in the damaged record until it can advance to the next one. It retains competing paths at that depth and follows them through subsequent records.
 
 Each proposed file is read through a seekable mapping over the same read-only image. The ordinary format parser must accept the reconstructed stream. If two tested mappings pass, the engine declines both even when they would output identical bytes. A successful simpler reconstruction stops the search for more complex ones. The engine cannot rule out additional mappings outside the tested paths.
 
@@ -36,7 +38,7 @@ JPEG variants such as progressive images still receive the ordinary contiguous m
 
 ## Read the evidence
 
-Reassembled files include `.fragmented` before the extension. Findings record the signature's absolute `offset`, logical `size` and all `fragments` in copy order. Each fragment gives an absolute byte `offset` and byte `size`. In the following example the reader copies a sector at 1024, jumps forward to 2560 and then returns to 1536 for the final 188 bytes.
+Reassembled files include `.fragmented` before the extension. Findings record the signature's absolute `offset`, logical `size` and all `fragments` in copy order. Each fragment gives an absolute byte `offset` and byte `size`. In the following example the reader copies a sector at 1024, jumps forward to 2560 and then reads the last 188 bytes from offset 512, before the signature.
 
 ```json
 {
@@ -45,7 +47,7 @@ Reassembled files include `.fragmented` before the extension. Findings record th
   "fragments": [
     { "offset": 1024, "size": 512 },
     { "offset": 2560, "size": 512 },
-    { "offset": 1536, "size": 188 }
+    { "offset": 512, "size": 188 }
   ]
 }
 ```
@@ -58,7 +60,7 @@ The summary reports `fragmented` for accepted files, `fragment_ambiguous` for mu
 
 * A reconstruction has at most 128 runs. The search retains at most 256 pending paths. It attempts up to six jumps per damaged checksum record or archive payload. JPEG advances one jump per decoder error. Long files with a series of independently checked chunks can span many more than six gaps.
 * For a given number of jumps, the engine narrows the distance to keep the sum of absolute jump distances within 64 units for that stage. It also estimates the number of possible layouts from the available split positions and destinations. It targets at most 65,536 combinations per depth when cached CRCs are available and uses a smaller work-dependent target for expensive decoder trials. The search can skip a depth altogether. Large records and widely separated pieces may be missed.
-* The single-gap CRC search considers at most 16,384 split positions in one damaged record. The multi-run CRC cache covers up to 512 whole units after the initial prefix. A single stored DEFLATE block can use this optimization. Other DEFLATE streams use an 8–64 unit lookback for gzip or 8–256 for ZIP in the first pass. Multi-run compressed gzip search tries split positions within the first 24 units, with additional effort on the first eight. The one-gap ZIP end-record search covers the first 16 MiB plus the maximum gap.
+* The single-gap CRC search considers at most 16,384 split positions in one damaged record. The multi-run CRC cache covers up to 512 whole units after the initial prefix. A single stored DEFLATE block can use this optimization. Other DEFLATE streams use an 8–64 unit lookback for gzip or 8–256 for ZIP in the first pass. Multi-run compressed gzip search tries split positions within the first 24 units, with additional effort on the first eight. For a single ZIP jump, the end-record search covers the first 16 MiB after the signature plus the maximum gap, and up to 63 units before the signature.
 * Speculative work has a separate budget of 128 MiB per candidate and 128 MiB plus 32 times the selected length across the run. Reads, expanded data and search operations consume this budget. Exhaustion discards an unfinished reconstruction and increments `fragment_limited`. Ordinary scanning continues subject to its own limits. The counter excludes paths outside the search windows.
 
 This bounded search cannot restore overwritten bytes or guarantee the original allocation order. A join can pass every check and still be wrong. Restrict formats and the source range to focus the search while keeping all likely runs in range.
