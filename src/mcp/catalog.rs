@@ -124,7 +124,9 @@ pub(super) fn build(writes: bool) -> Tools {
             let help = arg.get_help().map(|s| s.to_string()).unwrap_or_default();
             let location = match kind {
                 Kind::Output => " Relative to the output root.",
-                Kind::Map => " Or pass an array of offset and size objects.",
+                Kind::Map => {
+                    " Or pass an array of offset and size objects within the 1 MiB request limit. Use a relative JSON map file for large maps."
+                }
                 Kind::Dir | Kind::Input => {
                     " Relative to the source root. Prefix @output/ to use previous outputs."
                 }

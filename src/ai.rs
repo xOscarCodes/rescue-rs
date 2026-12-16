@@ -83,8 +83,14 @@ impl Model {
 /// Train on one directory per label, with a set of nonempty example files inside.
 /// Returns the number of classes. The destination model file must be new.
 pub fn train(samples: &Path, destination: &Path) -> io::Result<usize> {
+    train_with_cancel(samples, destination, &Cancel::default())
+}
+/// Stop between samples and check cancellation before publishing a new model.
+pub fn train_with_cancel(samples: &Path, destination: &Path, cancel: &Cancel) -> io::Result<usize> {
+    cancel.check()?;
     let mut centroids = BTreeMap::new();
     for item in fs::read_dir(samples)? {
+        cancel.check()?;
         let item = item?;
         if !item.file_type()?.is_dir() {
             continue;
@@ -101,6 +107,7 @@ pub fn train(samples: &Path, destination: &Path) -> io::Result<usize> {
         let mut sum = vec![0.; 256];
         let mut has_samples = false;
         for sample in fs::read_dir(item.path())? {
+            cancel.check()?;
             let e = sample?;
             if !e.file_type()?.is_file() {
                 continue;
@@ -132,6 +139,7 @@ pub fn train(samples: &Path, destination: &Path) -> io::Result<usize> {
     )?;
     out.write_all(&serde_json::to_vec(&model)?)?;
     out.as_file().sync_all()?;
+    cancel.check()?;
     out.persist_noclobber(destination).map_err(|e| e.error)?;
     Ok(n)
 }

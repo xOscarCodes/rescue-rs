@@ -20,17 +20,21 @@ fn name(offset: u64, ext: &str, integrity: Integrity, fragmented: bool) -> io::R
     Ok(format!("f{offset:016x}{suffix}.{ext}"))
 }
 pub(crate) fn copy_hash(reader: impl Read, writer: impl Write) -> io::Result<(String, u64)> {
-    copy_reporting(reader, writer, |_| {})
+    copy_reporting(reader, writer, |_| {}, None)
 }
 fn copy_reporting(
     mut reader: impl Read,
     mut writer: impl Write,
     mut progress: impl FnMut(u64),
+    cancel: Option<&Cancel>,
 ) -> io::Result<(String, u64)> {
     let mut hash = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
     let mut size = 0u64;
     loop {
+        if let Some(c) = cancel {
+            c.check()?
+        }
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
@@ -118,7 +122,8 @@ impl Output {
                 !v.runs().is_empty(),
             )?;
             let mut tmp = tempfile::NamedTempFile::new_in(&*dir)?;
-            let (hash, size) = copy_reporting(v.clone().take(extent.size), &mut tmp, progress)?;
+            let (hash, size) =
+                copy_reporting(v.clone().take(extent.size), &mut tmp, progress, None)?;
             if size != extent.size {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
@@ -173,6 +178,11 @@ fn regular(path: &Path) -> io::Result<File> {
 /// Treat a directory with no successful summary (including cancellation) as incomplete.
 /// The manifest is local evidence of the run, not a cryptographic signature.
 pub fn verify(dir: &Path) -> io::Result<Verification> {
+    verify_with_cancel(dir, &Cancel::default())
+}
+/// Verify a run with cancellation between each manifest row and 128 KiB read.
+pub fn verify_with_cancel(dir: &Path, cancel: &Cancel) -> io::Result<Verification> {
+    cancel.check()?;
     let mut result = Verification {
         checked: 0,
         failed: 0,
@@ -192,6 +202,7 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
     // Power-of-two alignment can be checked on the union of all low bits.
     let mut alignment = 0u64;
     loop {
+        cancel.check()?;
         line.clear();
         let len = lines.by_ref().take(16385).read_until(b'\n', &mut line)?;
         if len == 0 {
@@ -263,7 +274,8 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
             Ok(meta) => {
                 seen += 1;
                 if meta.is_file() && meta.len() == f.size {
-                    let (hash, size) = copy_hash(regular(&path)?, io::sink())?;
+                    let (hash, size) =
+                        copy_reporting(regular(&path)?, io::sink(), |_| {}, Some(cancel))?;
                     size == f.size && f.sha256.as_deref() == Some(&hash)
                 } else {
                     false
@@ -281,6 +293,7 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
     }
     let mut actual = 0u64;
     for entry in fs::read_dir(dir)? {
+        cancel.check()?;
         let filename = entry?.file_name();
         if filename != "manifest.jsonl" && filename != "summary.json" {
             actual += 1

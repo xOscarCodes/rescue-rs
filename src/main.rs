@@ -512,7 +512,7 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
         Scan(args) => search(out, args, None, json, quiet, cancel)?,
         Recover { search: args, dst } => search(out, args, Some(&dst.output), json, quiet, cancel)?,
         Verify { dir } => {
-            let v = rescue::verify(&dir)?;
+            let v = rescue::verify_with_cancel(&dir, cancel)?;
             if json {
                 line(out, &v)?;
             } else {
@@ -550,7 +550,7 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             }
         }
         Train { samples, dst } => {
-            let classes = ai::train(&samples, &dst.output)?;
+            let classes = ai::train_with_cancel(&samples, &dst.output, cancel)?;
             if json {
                 line(out, &json!({"classes":classes}))?;
             } else {
@@ -779,26 +779,12 @@ fn main() -> ExitCode {
     let interrupted = Cancel::default();
     let signal = interrupted.clone();
     let workers = cancel.clone();
-    if matches!(
-        cli.command,
-        Command::Acquire { .. }
-            | Command::Assemble { .. }
-            | Command::Scan(_)
-            | Command::Recover { .. }
-            | Command::FsList { .. }
-            | Command::FsRecover { .. }
-            | Command::Rebuild { .. }
-            | Command::Deleted(_)
-            | Command::Undelete { .. }
-            | Command::Inspect { .. }
-            | Command::RepairGpt { .. }
-            | Command::RepairBoot { .. }
-            | Command::ReplayJournal { .. }
-            | Command::Export { .. }
-    ) && let Err(e) = ctrlc::set_handler(move || {
-        signal.cancel();
-        workers.cancel();
-    }) {
+    if !matches!(cli.command, Command::Formats { .. })
+        && let Err(e) = ctrlc::set_handler(move || {
+            signal.cancel();
+            workers.cancel();
+        })
+    {
         eprintln!("Cannot install interrupt handler: {e}");
         return ExitCode::FAILURE;
     }

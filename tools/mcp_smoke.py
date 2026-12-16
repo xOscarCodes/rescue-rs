@@ -10,6 +10,7 @@ import sys
 import tempfile
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.shared.exceptions import McpError
 
 
 async def test(executable, source, out, write):
@@ -37,7 +38,12 @@ async def test(executable, source, out, write):
         await call("scan", expected=False, image="../original.dd")
         await call("scan", expected=False, image="original.dd", output="ignored")
         if not write:
-            await call("recover", expected=False, image="original.dd", output="rescued")
+            try:
+                await call("recover", expected=False, image="original.dd", output="rescued")
+            except McpError as exc:
+                assert exc.error.code == -32602
+            else:
+                raise AssertionError("disabled tool accepted")
             assert not list(out.iterdir())
         else:
             await call("recover", expected=False, image="original.dd", output="../outside")
@@ -51,6 +57,7 @@ async def test(executable, source, out, write):
                                        progress_callback=progress)
             assert not result.isError and result.structuredContent["summary"]["files"] == 13
             assert updates and updates[-1] == 16 << 20
+            assert updates == sorted(set(updates))
             check = await call("verify", dir="@output/rescued")
             assert check["records"][0]["completed"]
             await call("recover", expected=False, image="original.dd", output="rescued")

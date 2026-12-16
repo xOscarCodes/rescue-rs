@@ -77,6 +77,8 @@ impl Roots {
                 self.output.as_ref(),
                 name.strip_prefix("@output/").unwrap_or(name),
             )
+        } else if name == "@output" {
+            (self.output.as_ref(), "")
         } else if let Some(rest) = name.strip_prefix("@output/") {
             (self.output.as_ref(), rest)
         } else {
@@ -139,7 +141,7 @@ impl Roots {
             let Ok(label) = item.file_name().into_string() else {
                 continue;
             };
-            if !component(&label) {
+            if !component(&label) || (name.is_empty() && label == "@output") {
                 continue;
             }
             let Ok(m) = item.path().symlink_metadata() else {

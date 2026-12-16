@@ -40,7 +40,7 @@ mod textvol;
 mod translated;
 mod variants;
 pub use engine::run;
-pub use output::{Verification, verify};
+pub use output::{Verification, verify, verify_with_cancel};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -94,6 +94,12 @@ pub struct Cancel(Arc<AtomicBool>);
 impl Cancel {
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed)
+    }
+    pub(crate) fn check(&self) -> io::Result<()> {
+        if self.cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        Ok(())
     }
     pub fn cancelled(&self) -> bool {
         self.0.load(Ordering::Relaxed)

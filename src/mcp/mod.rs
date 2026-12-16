@@ -58,7 +58,7 @@ fn tool_result(mut value: Value, failed: bool) -> Value {
     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":failed})
 }
 
-const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 enum Phase {
     New,
     Initializing,
@@ -234,6 +234,17 @@ impl Server {
             ),
             "tools/list" if params.get("cursor").is_some() => error(id, -32602, "invalid cursor"),
             "tools/list" => answer(id, catalog::specifications(&self.tools)),
+            "tools/call"
+                if !params["name"].as_str().is_some_and(|name| {
+                    matches!(name, "rescue_files" | "rescue_status" | "rescue_cancel")
+                        || self.tools.contains_key(name)
+                }) =>
+            {
+                error(id, -32602, "unknown or disabled tool")
+            }
+            "tools/call" if params.get("arguments").is_some_and(|v| !v.is_object()) => {
+                error(id, -32602, "expected named arguments")
+            }
             "tools/call" => match self.call(&id, params) {
                 Ok(Some(v)) => answer(id, tool_result(v, false)),
                 Ok(None) => Ok(()),
@@ -276,7 +287,7 @@ pub(super) fn serve(config: Config) -> io::Result<()> {
     };
     let result = server.listen(io::stdin().lock());
     if let Some(job) = server.jobs.back()
-        && (job.background || result.is_err())
+        && !job.finished()
     {
         job.cancel.cancel()
     }

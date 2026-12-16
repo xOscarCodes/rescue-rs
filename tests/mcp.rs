@@ -94,7 +94,25 @@ fn explicit_write_scope_and_no_shell_flags() {
         assert_ne!(t["name"], "rescue_mcp");
     }
     let export = json!({"image":"input","output":"copy","offset":"0","length":3});
-    c.call("export", export.clone(), true);
+    for params in [
+        json!({"name":"rescue_export","arguments":export}),
+        json!({"name":"rescue_scan","arguments":[]}),
+    ] {
+        c.send(json!({"jsonrpc":"2.0","method":"tools/call","id":"invalid","params":params}));
+        assert_eq!(c.receive()["error"]["code"], -32602);
+    }
+    fs::create_dir(root.join("src/@output")).unwrap();
+    assert_eq!(
+        c.call("files", json!({"path":"@output"}), false)["entries"],
+        json!([])
+    );
+    assert_eq!(
+        c.call("files", json!({}), false)["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(!root.join("out/copy").exists());
     c.call("scan", json!({"image":"input","output":"sneaky"}), true);
     c.call("scan", json!({"image":"input","threads":"-1"}), true);
@@ -203,4 +221,20 @@ fn bad_frames_are_drained_and_cancellation_keeps_server_responsive() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("cancellation did not finish")
+}
+
+#[test]
+fn cancelled_training_and_verification_do_not_publish() {
+    let tmp = dirs();
+    let root = tmp.path();
+    let token = rescue::Cancel::default();
+    token.cancel();
+    let model = root.join("out/model.json");
+    let err = rescue::ai::train_with_cancel(&root.join("src"), &model, &token).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert!(!model.exists());
+    let err = rescue::verify_with_cancel(&root.join("out"), &token)
+        .err()
+        .unwrap();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
 }
