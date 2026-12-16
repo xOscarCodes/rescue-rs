@@ -85,3 +85,20 @@ fn commands_and_errors() {
     }
     assert_eq!(run(d, &["train", ".", "-o", "model"], 0)[0]["classes"], 2);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn full_stdout_is_an_io_failure() {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rescue"))
+        .args(["--json", "scan", "Cargo.toml"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("os error 28"), "{stderr}");
+}

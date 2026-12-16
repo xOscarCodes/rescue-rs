@@ -411,7 +411,10 @@ fn digest(out: &mut impl Write, json: bool, hash: String) -> io::Result<()> {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let cancel = Cancel::default();
-    let signal = cancel.clone();
+    // A failed stdout write also stops workers. Only SIGINT warrants exit 130.
+    let interrupted = Cancel::default();
+    let signal = interrupted.clone();
+    let workers = cancel.clone();
     if matches!(
         cli.command,
         Command::Scan(_)
@@ -421,18 +424,20 @@ fn main() -> ExitCode {
             | Command::Inspect { .. }
             | Command::RepairGpt { .. }
             | Command::Export { .. }
-    ) && let Err(e) = ctrlc::set_handler(move || signal.cancel())
-    {
+    ) && let Err(e) = ctrlc::set_handler(move || {
+        signal.cancel();
+        workers.cancel();
+    }) {
         eprintln!("Cannot install interrupt handler: {e}");
         return ExitCode::FAILURE;
     }
     let mut out = io::stdout().lock();
     match execute(cli, &cancel, &mut out).and_then(|_| out.flush()) {
-        Err(e) if !cancel.cancelled() || e.kind() == io::ErrorKind::BrokenPipe => {
+        Err(e) if !interrupted.cancelled() => {
             eprintln!("rescue: {e}");
             ExitCode::FAILURE
         }
-        _ if cancel.cancelled() => {
+        _ if interrupted.cancelled() => {
             eprintln!("Cancelled");
             ExitCode::from(130)
         }
