@@ -1,18 +1,20 @@
 # Validation and coverage
 
-Rescue 0.2.0 was built on x86-64 Debian Linux. The tests used synthetic files and newly formatted disk images. No physical storage device or failing drive was used. Keep the original media and independently check important results.
+Rescue 0.3.0 is tested on synthetic files and newly formatted disk images. The tests do not exercise failing hardware. Preserve the original and independently check important results.
 
 ## Platform results
 
-| Kit | Checks performed | What remains unverified |
+The [native matrix](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) builds on each operating system. [Run 49730688459](https://github.com/xOscarCodes/rescue-rs/actions/runs/49730688459) passed all four jobs, including desktop startup. See the native run linked on each release for the checks on the exact shipped revision.
+
+| Host | Checks | Limits |
 | --- | --- | --- |
-| Linux x86-64 | 231 library, CLI and integration tests passed, including the two optional formatter tests. Six desktop backend tests passed. The release app recovered and verified the sample through GTK file pickers. | Hardware acquisition, other distributions and real damaged drives |
-| Windows x86-64 | Cross-built with MinGW. Under Wine 10, 223 tests and six desktop backend tests passed. Two formatter tests were skipped. The release CLI passed the recovery, acquisition and tamper checks. | Native Windows, device paths, WebView2 UI and OS security prompts |
-| macOS 12+ Intel and Apple silicon | Cross-linked CLI, desktop and Rust test executables for both architectures. Checked the two universal binaries for correct slice bytes, CPU types and system library paths. | No macOS execution, real SDK build, signing, notarization or Gatekeeper check |
+| Ubuntu 24.04 x86-64 | Rust and frontend builds, tests, CLI recovery and verification, Tauri startup and catalog queries under Xvfb | Other distributions and physical device acquisition |
+| Windows Server 2022 x86-64 | Native MSVC builds, tests, release CLI smoke test and WebView2 startup with both catalogs | Interactive picker flows, Windows device paths and publisher signing |
+| macOS 15 Intel and Apple silicon | Native builds and tests, release CLI smoke test, WebKit startup with both catalogs on each architecture | Older macOS versions, full interactive workflows and Gatekeeper behavior on downloaded files |
 
-The Linux desktop needs GTK 3 and WebKitGTK 4.1. Windows needs the Edge WebView2 Runtime. Keep the included loader DLL alongside the desktop executable. Windows and macOS downloads are development builds without publisher signatures. Build locally if OS security settings block launch.
+GitHub Actions combines both tested Mac slices, checks the architectures, signs the binaries and repeats the smoke tests on an Apple silicon runner. Apple notarization requires a Developer ID Application identity and Apple notary credentials. See the release asset name and notes for the outcome.
 
-The macOS cross-build used Zig’s linker, system library declarations and framework stubs, including WebKit and UniformTypeIdentifiers declarations derived from Rust FFI bindings. Xcode and its SDK were unavailable. A successful link cannot verify symbol availability on the target OS. Use a native Mac with Xcode Command Line Tools for production builds. The repository includes a [native CI workflow](../.github/workflows/native.yml) for all four targets. The workflow was not run on GitHub.
+The Linux desktop needs GTK 3 and WebKitGTK 4.1. Windows needs the Edge WebView2 Runtime. Keep any included DLLs beside the executables. Build from source if OS security settings block an unsigned or unnotarized build.
 
 ## Reproduce the checks
 
@@ -30,14 +32,14 @@ cargo test --locked --manifest-path desktop/Cargo.toml
 cargo build --locked --release --manifest-path desktop/Cargo.toml
 ```
 
-On Linux, install `mkfs.fat`, `mkfs.exfat` with sector-size support, `mkntfs` and `ntfscp` on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. The library-only run passed 221 tests with two skipped. Counts for separate configurations overlap.
+On Linux, install `mkfs.fat`, `mkfs.exfat` with sector-size support, `mkntfs` `ntfscp`, e2fsprogs and CPython 3.12 on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. The `--no-default-features` configuration exercises the library separately. These test sets overlap.
 
 ## What the tests exercise
 
 - Image acquisition with simulated short reads, media errors, sector substitution, cancellation and interrupted-copy checks. Compressed E01, Ex01 and S01 inputs include a split E01 set, exact decoded bytes and a missing-segment failure.
 - Byte-exact recovery across chunks with one or multiple workers, a sparse range crossing 4 GiB, embedded files, corrupt checksums, false positives, output limits, cancellation, path collisions and changed source metadata.
-- Single-gap fragment joins, ambiguous mappings, free-space scans and verification of saved ranges. The release smoke test reconstructs a split gzip payload, changes a saved file and checks that verification fails.
-- GPT checksums, MBR and GPT reconstruction, boot records, legacy labels, named and deleted records, compressed and sparse data, file forks and allocation chains. A separate HFS+ image generated with xorriso yielded 201 byte-identical regular files. The symbolic link was skipped.
+- An automatically recovered PNG split across 128 runs, reordered pieces, ambiguous mappings, free-space scans and verification of saved ranges. Explicit maps cover non-aligned fragments and digest-guided permutations. The release smoke test reconstructs a split gzip payload, changes a saved file and checks that verification fails.
+- Journal replay on new images, including committed and incomplete transactions, revoked blocks, circular logs, checksums and source preservation. Linux comparisons use `e2fsck -E journal_only` on six ext configurations. A [desktop ext4 test](journal.png) produced the same bytes as the CLI and passed `e2fsck -fn`.\n- GPT checksums, MBR and GPT reconstruction, boot records, legacy labels, named and deleted records, compressed and sparse data, file forks and allocation chains. A separate HFS+ image generated with xorriso yielded 201 byte-identical regular files. The symbolic link was skipped.
 - A Linux AddressSanitizer [libFuzzer smoke run](../fuzz/README.md) completed 12,000 executions with 4 KiB maximum input size, seed 326493 and the included signature dictionary. No crash, timeout or invariant failure occurred. This run cannot establish exhaustive safety.
 
 The desktop ran on a virtual Linux display at [1100 × 760](desktop.png) and [800 × 600](desktop-small.png). Automated interaction selected an image and a destination, started recovery, verified all 13 saved files and opened a [FAT directory with live and deleted entries](browser.png). Tests used an isolated GTK/WebKit installation with a relocated helper path. GTK logged widget event warnings during scripted picker interactions. All selections and verification completed.
@@ -68,4 +70,4 @@ Both tools located all 13. Rescue matched 12 original hashes and PhotoRec matche
 
 See the [format inventory](formats.md) for all 790 source registrations and the [benchmark](benchmark.md) for individual throughput and memory measurements. The inventory compares signature triggers and strategies for finding file ends. It cannot establish that every C callback or all variants behave identically.
 
-Metadata readers can follow multiple extents where records survive. Without that metadata, [fragment search](fragments.md) supports one forward gap for five families. Unsupported cases include arbitrary fragment permutations, journal replay, encrypted volume recovery and repairs to the original drive. An estimated result may include unrelated bytes. A verified output may still contain incomplete data.
+Metadata readers follow multiple extents where records survive. Without that metadata, [automatic fragment search](fragments.md) is bounded and requires the header run to come first on disk. [Explicit assembly](guide.md#assemble-known-ranges) accepts a map of up to 65,536 ranges. External journals, ext4 fast commits, decryption and repairs to the original drive are unsupported. Estimates can include unrelated bytes. A verified output can still be incomplete.

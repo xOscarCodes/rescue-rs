@@ -1,0 +1,74 @@
+name: Assemble native distribution
+
+on:
+  workflow_call:
+    inputs:
+      run-id:
+        required: true
+        type: string
+    secrets:
+      APPLE_CERTIFICATE_BASE64:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_API_KEY_BASE64:
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER_ID:
+        required: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          path: native
+          pattern: rescue-*
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run-id }}
+      - name: Package tested Linux and Windows binaries and assemble universal Mac kit
+        id: build
+        run: |
+          echo "kit=kits/Rescue-$(python tools/package.py version)" >> "$GITHUB_OUTPUT"
+          python tools/package.py
+      - name: Sign Mac binaries and notarize when configured
+        id: sign
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          KIT: ${{ steps.build.outputs.kit }}
+        run: bash tools/sign_macos.sh "$KIT"
+      - name: Test packaged Mac CLI and webview and generate checksums
+        env:
+          KIT: ${{ steps.build.outputs.kit }}
+          SIGNING: ${{ steps.sign.outputs.status }}
+          NATIVE_RUN: ${{ inputs.run-id }}
+        run: |
+          lipo "$KIT/rescue" -verify_arch arm64 x86_64
+          lipo "$KIT/Rescue.app/Contents/MacOS/Rescue" -verify_arch arm64 x86_64
+          python tools/smoke.py "$KIT/rescue"
+          python tools/check_ui.py "$KIT/Rescue.app/Contents/MacOS/Rescue"
+          python tools/package.py finish "$SIGNING" "$NATIVE_RUN"
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distribution
+          if-no-files-found: error
+          path: dist/
+          compression-level: 0
