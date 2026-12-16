@@ -275,6 +275,21 @@ fn mbr_and_partition_log_operations_remain_scoped_to_copies() -> std::io::Result
         }
         assert!(root.join("out").join(output).is_file());
     }
+    let plan = json!({"scheme":"mbr","partitions":[{"offset":8192,"size":512000,"type":"83","active":true}]});
+    fs::write(root.join("src/layout.json"), plan.to_string())?;
+    let changed = c.call(
+        "write_layout",
+        json!({"image":"@output/empty.dd","map":"layout.json","output":"restored.dd"}),
+        false,
+    );
+    assert_eq!(changed["records"][0]["size"], 512000);
+    assert_eq!(changed["summary"]["scheme"], "MBR");
+    c.call(
+        "write_layout",
+        json!({"image":"disk.dd","map":"../layout.json","output":"escaped.dd"}),
+        true,
+    );
+    assert!(!root.join("out/escaped.dd").exists());
     let records = c.call(
         "backup_index",
         json!({"backup":"@output/backup.log"}),

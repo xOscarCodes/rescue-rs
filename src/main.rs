@@ -206,6 +206,17 @@ enum Command {
         #[arg(long, default_value_t = 512)]
         sector_size: u32,
     },
+    /// Install a complete explicit MBR or GPT layout on a new raw copy.
+    WriteLayout {
+        image: PathBuf,
+        /// JSON plan with scheme, byte offsets, sizes and partition types.
+        #[arg(long)]
+        map: PathBuf,
+        #[arg(long, default_value_t = 512)]
+        sector_size: u32,
+        #[command(flatten)]
+        dst: Destination,
+    },
     /// Build a partition table on a new image copy from selected volume starts.
     ///
     /// Check offsets with inspect --deep. Bootloader code is not restored.
@@ -1028,6 +1039,16 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 writeln!(out, "Wrote repaired copy")?;
             }
         }
+        WriteLayout {
+            image,
+            map,
+            sector_size,
+            dst,
+        } => show_layout(
+            out,
+            json,
+            disk::layout_from_file(&image, &map, &dst.output, sector_size, cancel)?,
+        )?,
         Rebuild {
             image,
             scheme,

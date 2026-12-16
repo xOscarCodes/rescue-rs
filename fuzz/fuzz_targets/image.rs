@@ -61,8 +61,22 @@ fuzz_target!(|data: &[u8]| {
         Err(e) => assert!(e.to_string().contains("probe read budget exceeded"), "{e}"),
     }
 
+    // Exercise the direct file and metadata readers on a deterministic
+    // subset without rebuilding the identification rules for every input.
+    if size % 32 == 0 {
+        if let Ok(Some(m)) = rescue::identify(image.path(), &opts, &cancel) {
+            assert_eq!(m.file_size, size);
+            assert!(m.size > 0 && m.size <= size);
+        }
+        if let Ok(info) = rescue::metadata::read(image.path(), &cancel) {
+            if let Some(name) = info.suggested_name {
+                assert!((1..=80).contains(&name.len()));
+                assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+            }
+        }
+    }
     if size >= 512 {
-        let layout = disk::inspect(image.path(), 512, false, &cancel).unwrap();
+        let layout = disk::inspect(image.path(), 512, true, &cancel).unwrap();
         for part in layout.partitions {
             assert!(part.size > 0 && part.offset.checked_add(part.size).unwrap() <= size);
         }

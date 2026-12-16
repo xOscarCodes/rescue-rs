@@ -108,7 +108,11 @@ pub(super) fn build(writes: bool) -> Tools {
             if matches!(key, "json" | "quiet" | "version" | "help") {
                 continue;
             }
-            let kind = classify(arg);
+            let kind = if op == "write-layout" && key == "map" {
+                Kind::Input
+            } else {
+                classify(arg)
+            };
             let mut spec = match kind {
                 Kind::Flag => json!({"type":"boolean"}),
                 Kind::Number => num(),
