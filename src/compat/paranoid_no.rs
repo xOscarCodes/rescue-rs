@@ -6,9 +6,20 @@ use super::{BLOCK, CHUNK, Reader};
 use crate::{Extent, Integrity, Signature, View};
 use std::io;
 
+mod additional;
+mod video;
+
 type Probe = io::Result<Option<Extent>>;
 
 pub(crate) fn handles(sig: &Signature) -> bool {
+    discovery_handles(sig, true)
+}
+
+// Keep the original discovery filters for scans with final validation.
+pub(crate) fn discovery_handles(sig: &Signature, blocks: bool) -> bool {
+    if blocks && sig.structured && additional::handles(sig) {
+        return true;
+    }
     sig.structured
         && sig.offset == 0
         && matches!(
@@ -35,27 +46,57 @@ fn le16(b: &[u8]) -> u16 {
 fn le32(b: &[u8]) -> u32 {
     u32::from_le_bytes(b[..4].try_into().unwrap())
 }
+fn be16(b: &[u8]) -> u16 {
+    u16::from_be_bytes(b[..2].try_into().unwrap())
+}
 fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes(b[..4].try_into().unwrap())
 }
 
+enum Check {
+    Size(u64),
+    UntilNext,
+    Png(bool),
+    Jpeg(usize),
+    Gif(usize),
+    Ogg,
+    Avi(u64),
+    Mov(u64),
+    Flv(u32),
+    Midi,
+    Flac,
+    Photoshop(bool),
+}
+pub(crate) use video::mov_continuation;
+
 // All reads are bounded by both the current free run and the estimate cap.
 // Defer data checks until the scanner supplies the next accepted start.
 pub(crate) fn probe(sig: &Signature, v: &View<'_>, block: Option<u32>) -> Probe {
-    enum Check {
-        Size(u64),
-        UntilNext,
-        Png(bool),
-        Jpeg(usize),
-        Gif(usize),
-        Ogg,
-        Avi(u64),
-    }
     use Check::*;
+    // These permissive readers already implement the same header and
+    // minimum length tests, with no streaming or final file checks.
+    if matches!(
+        sig.key.as_str(),
+        "tar" | "exr" | "lz" | "lzo" | "pcap" | "plist"
+    ) {
+        return super::probe(sig, v);
+    }
     let mut r = Reader::new(v);
     let len = r.len;
-    let h = r.bytes(0, len.min(BLOCK))?;
-    if !h.starts_with(&sig.magic) {
+    let window = match sig.key.as_str() {
+        "mp4" | "tif" | "doc" | "mkv" => CHUNK,
+        _ => BLOCK,
+    };
+    // The ISO registration and its fields are relative to sector 16.
+    let base = if sig.key == "iso" { 32768 } else { 0 };
+    if base > len || base > sig.offset {
+        return Ok(None);
+    }
+    let h = r.bytes(base, (len - base).min(window))?;
+    if !h
+        .get(sig.offset - base..)
+        .is_some_and(|p| p.starts_with(&sig.magic))
+    {
         return Ok(None);
     }
     let (extension, check) = match sig.key.as_str() {
@@ -180,7 +221,10 @@ pub(crate) fn probe(sig: &Signature, v: &View<'_>, block: Option<u32>) -> Probe 
             };
             (ext, UntilNext)
         }
-        _ => return Ok(None),
+        key => match additional::header(key, h) {
+            Some(result) => result,
+            None => return Ok(None),
+        },
     };
     let mut size = len as u64;
     if let Some(block) = block {
@@ -192,6 +236,11 @@ pub(crate) fn probe(sig: &Signature, v: &View<'_>, block: Option<u32>) -> Probe 
             Gif(pos) => gif(&mut r, pos)? as u64,
             Ogg => ogg(&mut r)? as u64,
             Avi(pos) => avi(&mut r, pos)?,
+            Mov(pos) => video::mov_end(&mut r, pos)?,
+            Flv(pos) => video::flv(&mut r, pos, block)?,
+            Midi => additional::midi(&mut r)?,
+            Flac => r.flac()? as u64,
+            Photoshop(large) => additional::photoshop(&mut r, large)?,
         };
         // Only a DC_ERROR discards the written blocks. Keep the last block
         // on DC_STOP, without padding beyond the selected bytes.
@@ -260,6 +309,21 @@ fn riff(h: &[u8]) -> Option<(&'static str, u64)> {
 }
 
 fn avi(r: &mut Reader<'_>, mut pos: u64) -> io::Result<u64> {
+    // A truncated "LIST movi" followed by raw video chunks selects
+    // data_check_avi_stream instead of the normal AVIX continuation.
+    if (12..=CHUNK as u64 - 4).contains(&pos) && pos + 4 <= r.len as u64 {
+        let start = r.bytes(pos as usize - 12, 16)?;
+        if start.starts_with(b"LIST\x04\0\0\0movi") && &start[14..] == b"db" {
+            while pos + 8 <= r.len as u64 {
+                let chunk = r.bytes(pos as usize, 8)?;
+                if &chunk[2..4] != b"db" {
+                    return Ok(pos + 8);
+                }
+                pos += 8 + u64::from(le32(&chunk[4..]));
+            }
+            return Ok(r.len as u64);
+        }
+    }
     while pos + 12 <= r.len as u64 {
         let h = r.bytes(pos as usize, 12)?;
         if !h.starts_with(b"RIFF") || &h[8..12] != b"AVIX" {

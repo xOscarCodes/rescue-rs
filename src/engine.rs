@@ -420,7 +420,7 @@ pub(crate) fn discover_grid(
                 let sig = &scanner.signatures[index as usize];
                 // Reuse the short header checks without running the final
                 // file decoder or creating recovery output during discovery.
-                if compat::paranoid_no::handles(sig)
+                if compat::paranoid_no::discovery_handles(sig, opts.paranoid_no)
                     && compat::paranoid_no::probe(sig, &view, None)?.is_none()
                 {
                     continue;
@@ -457,7 +457,7 @@ pub(crate) fn discover_grid(
 enum EstimateReader {
     Native,
     Compatibility,
-    PhotoRecBlocks,
+    PhotoRecBlocks { next_atom: u64, reset_tar: bool },
 }
 struct Recheck {
     signature: Signature,
@@ -583,7 +583,8 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         Ok(())
     }
 
-    fn flush_pending(&mut self, end: u64) -> io::Result<()> {
+    // Report whether this header terminated a file at that exact byte.
+    fn flush_pending(&mut self, end: u64) -> io::Result<bool> {
         if let Some(mut tail) = self.pending.take() {
             tail.extent.size = tail.extent.size.min(end - tail.offset);
             // A competing start, the extent cap or a future fragment can
@@ -592,7 +593,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             if tail.extent.size >= tail.minimum
                 && let Some(check) = &tail.recheck
                 && (tail.extent.size < check.original
-                    || matches!(check.reader, EstimateReader::PhotoRecBlocks))
+                    || matches!(check.reader, EstimateReader::PhotoRecBlocks { .. }))
             {
                 let view = View::new(self.image, tail.offset, tail.extent.size, self.cancel)?
                     .with_probe_budget(&self.probe_bytes_left);
@@ -602,7 +603,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                     EstimateReader::Compatibility => compat::probe(sig, &view),
                     // Only now is the next accepted header known. Streaming
                     // checks must not reject a file based on later blocks.
-                    EstimateReader::PhotoRecBlocks => compat::paranoid_no::probe(
+                    EstimateReader::PhotoRecBlocks { .. } => compat::paranoid_no::probe(
                         sig,
                         &view,
                         Some(self.opts.alignment.unwrap_or(512)),
@@ -627,10 +628,12 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             if tail.extent.size < tail.minimum {
                 self.stats.rejected += 1;
             } else {
+                let adjacent = tail.extent.size == end - tail.offset;
                 self.publish(tail.offset, tail.extent, Vec::new())?;
+                return Ok(adjacent);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn flush_capped(&mut self, end: u64) -> io::Result<()> {
@@ -659,17 +662,44 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         let limit = (self.end - offset).min(self.opts.max_file_size);
         let view = View::new(source, offset, limit, self.cancel)?
             .with_probe_budget(&self.probe_bytes_left);
-        // A data sector immediately after a TAR header belongs to that member.
-        // Only compatibility recovery mirrors this PhotoRec suppression rule.
+        // file_mov.c suppresses aligned atom headers only at the exact
+        // end of the preceding atom. Keep a cursor to avoid rescanning.
+        let mov_continuation = if self.opts.paranoid_no
+            && let Some(tail) = self.pending.as_mut()
+            && let Some(check) = &mut tail.recheck
+            && let EstimateReader::PhotoRecBlocks { next_atom, .. } = &mut check.reader
+            && check.signature.key == "mp4"
+            && tail.extent.extension != "jp2"
+            && hits.iter().any(|&(_, id)| {
+                let s = &scanner.signatures[id as usize];
+                s.structured && s.key == "mp4" && s.magic != b"ftyp"
+            }) {
+            let prefix = View::new(source, tail.offset, offset - tail.offset, self.cancel)?
+                .with_probe_budget(&self.probe_bytes_left);
+            compat::paranoid_no::mov_continuation(&prefix, next_atom)?
+        } else {
+            false
+        };
+        // PhotoRec normally skips the data sector after a TAR header.
+        // psearchn.c clears that previous block when the TAR header
+        // itself finished another file, losing that first suppression.
         let pending = self.pending.as_ref().and_then(|p| {
             p.recheck
                 .as_ref()
                 .filter(|c| !matches!(c.reader, EstimateReader::Native))
-                .map(|c| (p.offset, c.signature.key.as_str()))
+                .map(|c| (p.offset, c.signature.key.as_str(), &c.reader))
         });
         if !self.opts.embedded
-            && let Some((start, "tar")) = pending
+            && let Some((start, "tar", reader)) = pending
             && offset - start >= 512
+            && !(offset - start == 512
+                && matches!(
+                    reader,
+                    EstimateReader::PhotoRecBlocks {
+                        reset_tar: true,
+                        ..
+                    }
+                ))
         {
             let mut header = [0; 512];
             View::new(source, offset - 512, 512, self.cancel)?
@@ -682,10 +712,13 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         for (index, &(_, id)) in hits.iter().enumerate() {
             let sig = &scanner.signatures[id as usize];
             if sig.structured
-                && let Some((_, family)) = pending
+                && let Some((_, family, _)) = pending
                 && family == sig.key
             {
                 if family == "tar" && !self.opts.embedded {
+                    continue;
+                }
+                if mov_continuation && sig.magic != b"ftyp" {
                     continue;
                 }
                 if family == "ogg" && limit >= 6 {
@@ -815,7 +848,10 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                                 signature: sig.clone(),
                                 original,
                                 reader: if blocks {
-                                    EstimateReader::PhotoRecBlocks
+                                    EstimateReader::PhotoRecBlocks {
+                                        next_atom: 0,
+                                        reset_tar: false,
+                                    }
                                 } else if compatibility_reader {
                                     EstimateReader::Compatibility
                                 } else {
@@ -950,9 +986,15 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             if self.cancel.cancelled() {
                 return Ok(());
             }
-            let candidate = self.probe(offset, group, scanner, &source)?;
-            if candidate.is_some() {
-                self.flush_pending(offset)?;
+            let mut candidate = self.probe(offset, group, scanner, &source)?;
+            if let Some(c) = &mut candidate {
+                if self.flush_pending(offset)?
+                    && let Some(check) = &mut c.recheck
+                    && check.signature.key == "tar"
+                    && let EstimateReader::PhotoRecBlocks { reset_tar, .. } = &mut check.reader
+                {
+                    *reset_tar = true;
+                }
                 if self.cancel.cancelled() {
                     return Ok(());
                 }
