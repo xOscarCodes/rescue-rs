@@ -614,3 +614,6 @@ fn xml_titles_must_be_text_under_the_expected_parent() {
     );
     assert_eq!(read(&getrs).suggested_name.as_deref(), Some("Right"));
 }
+
+#[path = "metadata_callbacks/additional.rs"]
+mod additional;

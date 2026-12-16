@@ -42,6 +42,8 @@ filesystem header. The original filename may be unrelated.
 | Format | Name | Time and limits |
 | --- | --- | --- |
 | PE executable or DLL | OriginalFilename stem, then InternalName | COFF TimeDateStamp, excluding zero and all ones. Reproducible builds may store a hash here. Read the first 64 KiB and one .rsrc section up to 1 MiB. Follow three numeric version directory levels and read the first language and translation with StringFileInfo first. |
+| OLE compound documents (CFB v3/v4) | SummaryInformation Title | LastSaveTime FILETIME in UTC. Require a single SummaryInformation stream in the root directory tree. See the limits below. |
+| Palm PRC application | — | Big-endian modification clock at byte 40. Check up to 8,192 resource offsets. Use the epoch convention described below and leave the zone unset. |
 | ASF | — | Creation FILETIME in the File Properties object of a complete header within 64 KiB. |
 | Windows Registry and Prefetch | Prefetch executable from an uncompressed SCCA header | Registry regf modification FILETIME. |
 | Unix ARJ and LZH | Level 0 LZH first filename up to the first dot | Latest ARJ creation or modification time for Unix host headers. Verify the ARJ basic header CRC and LZH header checksum. |
@@ -55,13 +57,36 @@ filesystem header. The original filename may be unrelated.
 | PAR2, QuickBooks, Terraria | First PAR2 FileDesc name, backup title or world name | PAR2 packets and Terraria pointers must fit the first 64 KiB. Only one-byte world name lengths. |
 | HTML, flat OpenDocument, GETRS XML | Simple HTML title before the body, office:meta dc:title or UTF-16LE filename | No scripts or external entities are evaluated. |
 
-New binary epoch readers accept positive seconds through 2106-02-07
-06:28:15 UTC and drop fractions. Other new clocks without zone information
-retain local calendar values. Remaining differences from the
-[callback inventory](parity.md#source-inventory) include Palm application
-dates with ambiguous epoch and field layout, compound document titles
-and Magic Lantern split-file suffix changes. The metadata API cannot
-change a recovered extension.
+Binary UTC readers in this table accept positive seconds through 2106-02-07
+06:28:15 UTC and drop fractions. Clocks without zone information retain
+local calendar values.
+
+The [compound document reader](../src/media/ole.rs) validates the allocation
+chains before fetching the [property set](../src/metadata/callbacks/compound.rs).
+For metadata, the FAT is capped at 4 MiB. The directory, mini FAT,
+SummaryInformation stream and the root mini stream used for small
+properties are each capped at 1 MiB. The reader follows ordinary or
+64-byte mini sectors in chain order. It accepts up to 1,024 properties
+and checks each value against the next offset. Titles can contain up to
+4,096 bytes for LPSTR or 4,096 UTF-16 code units for LPWSTR, including
+the terminator. Supported encodings include ASCII, Windows 1250–1258
+with non-ASCII separators, UTF-8 and UTF-16LE. Embedded documents and
+duplicate summary streams can cause a suggestion to be skipped.
+
+Palm databases have no explicit epoch field. The reader assumes a
+1904 epoch when bit 31 is set, and 1970 otherwise. This convention is
+ambiguous for historical dates and dates beyond the 2030s. A nonzero
+creation time must agree on the epoch. Zero and all-ones modification
+times are ignored. The source label records the assumption. A Palm
+date can prefix a copy but cannot set its filesystem modification time.
+
+Some [rename callbacks](parity.md#source-inventory) select a suffix.
+Rescue chooses that suffix during carving, before writing the manifest.
+Compound file labels use a fixed list of directory names. Software names
+in the property set cannot override the label. The
+[MLV reader](../src/remain/video.rs) uses a positive part number with
+an unknown file count to derive a suffix such as `m07`. Metadata and
+[organization](organize.md) leave the canonical suffix intact.
 
 The reader uses signatures and bounded metadata layouts, without decoding
 media or verifying payloads. Only complete calendar dates and times to
@@ -80,7 +105,34 @@ cargo test --locked --test metadata --test metadata_callbacks
 REFERENCE_BIN=/path/to/testdisk/src cargo test --locked --test metadata_callbacks -- --ignored
 ```
 
-On 20 new timestamp fixtures, 17 matched the calendar fields reported by
+The [whole-file checks](../tests/metadata_callbacks/additional.rs)
+put four generated samples 128 KiB apart in one image. Rust recovered
+all four byte-for-byte and verified both the original and organized
+manifests. The reference run used matching file selectors.
+
+* Both programs recovered the 9,728-byte and 6,656-byte workbooks
+  exactly. They agreed on `First_Ledger`, `Mini_Ledger` and the save
+  time of 2024-02-29 12:34:56 UTC. One summary used a regular stream
+  and the other used mini sectors in reverse order. An independent
+  check with xlrd 2.0.1 read `Expenses` from cell A1 on the `Notes`
+  sheet of each workbook.
+* The split MLV header block was identical. PhotoRec used `.M07` and
+  Rescue used `.m07`. The fixture tests part naming without video frames.
+* The Palm sample ends with a terminated application name at byte 512.
+  PhotoRec kept the following zeros through the end of the image for a
+  128 KiB output. The Rust [resource reader](bytecode.md) stopped at
+  512 bytes. The pinned [file_prc.c](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_prc.c)
+  omits the two-byte version before the creation field. Its read at
+  offset 38 spans two clocks. PhotoRec and `fidentify /time` reported
+  1991-04-27 02:29:26 UTC. Using the complete modification field at
+  offset 40 and the 1904 epoch yields the encoded 2024-02-29 12:34:56.
+
+A separate comparison changed the first stream name on 18 compound
+fixtures. Rust matched all 18 labels and lengths from `fidentify /check`.
+The stream contents were held constant to isolate label selection.
+These cases do not measure whether the named applications can open the files.
+
+On 20 header timestamp fixtures, 17 matched the calendar fields reported by
 `fidentify /time`. The comparison checks three special cases separately.
 
 * FITS loses the primary date when the upstream header check resets recovery state.

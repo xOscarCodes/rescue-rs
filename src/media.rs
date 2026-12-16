@@ -18,6 +18,7 @@ mod document;
 mod flac;
 mod images;
 mod ole;
+pub(crate) use ole::summary_information;
 mod video;
 
 const RULES: &[(&str, &str, &[&[u8]])] = &[

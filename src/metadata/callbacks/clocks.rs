@@ -6,9 +6,42 @@ fn stamp(label: &'static str, seconds: u32) -> Option<Clock> {
     (seconds != 0).then(|| (label, Time::from_unix(seconds)))
 }
 
-fn filetime(label: &'static str, ticks: u64) -> Option<Clock> {
+pub(super) fn filetime(label: &'static str, ticks: u64) -> Option<Clock> {
     let seconds = (ticks / 10_000_000).checked_sub(11_644_473_600)?;
     stamp(label, seconds.try_into().ok()?)
+}
+
+// The Palm resource database header includes a 16-bit version at 34.
+// Creation starts at 36 and modification at 40. Reading at 38, as in
+// file_prc.c, combines the low and high halves of two different fields.
+pub(super) fn palm(b: &[u8], size: u64) -> Option<Clock> {
+    if b[33] & 1 == 0 || b.get(68..76)? != [0; 8] {
+        return None;
+    }
+    let mut lower = b.len() as u64;
+    for resource in b[78..].as_chunks::<10>().0 {
+        let at = u64::from(be32(resource, 6)?);
+        if !(lower..size).contains(&at) {
+            return None;
+        }
+        lower = at + 1;
+    }
+    // Palm tools have used both the 1904 and 1970 epochs. The high bit
+    // distinguishes the usual encodings for modern dates. Neither carries
+    // a time zone, so never restore host mtimes using this convention.
+    let raw = be32(b, 40)?;
+    let created = be32(b, 36)?;
+    if created != 0 && (raw ^ created) >> 31 != 0 {
+        return None;
+    }
+    let (source, seconds) = match raw {
+        0 | u32::MAX => return None,
+        0x8000_0000.. => ("Palm PRC modification (1904 epoch)", raw - 2_082_844_800),
+        _ => ("Palm PRC modification (1970 epoch)", raw),
+    };
+    let mut time = Time::from_unix(seconds);
+    time.1 = None;
+    Some((source, time))
 }
 
 pub(super) fn read(b: &[u8], size: u64) -> Option<Clock> {

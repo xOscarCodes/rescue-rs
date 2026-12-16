@@ -2,10 +2,17 @@
 //! own format, independent of the filename and requested carving families.
 use super::*;
 mod clocks;
+mod compound;
 mod names;
 mod pe;
 
 pub(super) fn read(v: &View<'_>, h: &[u8], out: &mut Metadata) -> io::Result<()> {
+    if h.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+        if let Some(stream) = crate::media::summary_information(v)? {
+            compound::read(&stream, out);
+        }
+        return Ok(());
+    }
     let limit = if h.starts_with(b"MZ")
         || h.starts_with(b"PAR2\0PKT")
         || h.starts_with(b"SIMPLE  =")
@@ -17,7 +24,22 @@ pub(super) fn read(v: &View<'_>, h: &[u8], out: &mut Metadata) -> io::Result<()>
     } else {
         4096
     };
-    let b = bytes(v, 0, v.len().min(limit) as usize)?;
+    let mut b = bytes(v, 0, v.len().min(limit) as usize)?;
+    if b.len() >= 78 && b[48..60] == [0; 12] && &b[60..64] == b"appl" {
+        let count = usize::from(u16::from_be_bytes([b[76], b[77]]));
+        let end = 78 + 10 * count;
+        if (1..=8192).contains(&count) && (end as u64) < v.len() {
+            let at = b.len();
+            if end > at {
+                b.resize(end, 0);
+                v.read_at(at as u64, &mut b[at..])?;
+            }
+            if let Some((label, time)) = clocks::palm(&b[..end], v.len()) {
+                out.time(label, time);
+            }
+        }
+        return Ok(());
+    }
     if let Some((label, time)) = clocks::read(&b, v.len()) {
         out.time(label, time);
     }
