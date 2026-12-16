@@ -82,6 +82,13 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
+    /// Verify a carving manifest and export DFXML with ordered byte runs.
+    Dfxml {
+        /// Completed recovery directory.
+        dir: PathBuf,
+        #[command(flatten)]
+        dst: Destination,
+    },
     /// Check recovered files against the manifest and flag unexpected files.
     Verify { dir: PathBuf },
     /// List supported format families.
@@ -258,6 +265,25 @@ enum Command {
         /// Show only files with a recovery plan. Contents may have been overwritten.
         #[arg(long)]
         recoverable: bool,
+    },
+    /// Export selected filesystem records to a new tree with a SHA-256 manifest.
+    FsCopy {
+        #[command(flatten)]
+        volume: Volume,
+        /// Case-sensitive path inside the volume. Defaults to all named files.
+        #[arg(long, default_value = "/")]
+        path: String,
+        /// Only consider recoverable deleted entries.
+        #[arg(long)]
+        deleted: bool,
+        /// Maximum copied file count.
+        #[arg(long, default_value_t = 100_000)]
+        max_files: u64,
+        /// Maximum total payload bytes.
+        #[arg(long,default_value_t=u64::MAX)]
+        max_output_bytes: u64,
+        #[command(flatten)]
+        dst: Destination,
     },
     /// Copy one filesystem record to a new file and report SHA-256.
     ///
@@ -1041,6 +1067,67 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             });
             written?;
             result?;
+        }
+        Dfxml { dir, dst } => {
+            let files = rescue::dfxml(&dir, &dst.output, cancel)?;
+            if json {
+                line(out, &json!({"files":files}))?
+            } else {
+                writeln!(out, "Verified and exported {files} file records")?
+            }
+        }
+        FsCopy {
+            volume: v,
+            path,
+            deleted,
+            max_files,
+            max_output_bytes,
+            dst,
+        } => {
+            let options = filesystem::CopyOptions {
+                path,
+                deleted_only: deleted,
+                max_files,
+                max_bytes: max_output_bytes,
+            };
+            let mut written = Ok(());
+            let result = filesystem::copy(
+                &v.image,
+                v.offset,
+                &dst.output,
+                &options,
+                cancel,
+                |record| {
+                    if written.is_ok() {
+                        written = if json {
+                            line(out, &json!({"event":"found","data":record}))
+                        } else {
+                            writeln!(
+                                out,
+                                "{}\t{}\t{}",
+                                record.entry.size, record.sha256, record.output
+                            )
+                        };
+                        if written.is_err() {
+                            cancel.cancel()
+                        }
+                    }
+                },
+            );
+            written?;
+            let s = result?;
+            if json {
+                line(out, &json!({"event":"summary","data":s}))?
+            } else {
+                writeln!(
+                    out,
+                    "{} files, {} bytes, {} skipped{}",
+                    s.files,
+                    s.bytes,
+                    s.skipped,
+                    if s.limited { " (quota reached)" } else { "" }
+                )?;
+            }
         }
         FsRecover { volume: v, id, dst } => digest(
             out,
