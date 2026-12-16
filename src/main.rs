@@ -165,7 +165,42 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
-    /// List FAT, exFAT, NTFS, HFS+ or ext records and their recovery IDs.
+    /// Check the mirrored prefix of the NTFS master file table.
+    CheckMft(Volume),
+    /// Restore one damaged NTFS MFT mirror from a validated donor on a copy.
+    RepairMft {
+        #[command(flatten)]
+        volume: Volume,
+        #[command(flatten)]
+        dst: Destination,
+    },
+    /// Compare FAT12, FAT16 or FAT32 allocation tables and test their directory chains.
+    CompareFat(Bounds),
+    /// Repair an unambiguous FAT mirror mismatch on a copy.
+    RepairFat(CopyVolume),
+    /// Infer FAT geometry from surviving tables and directories on a copy.
+    RebuildFat(CopyVolume),
+    /// Restore one damaged HFS, HFS+ or HFSX volume header on a copy.
+    RepairHfs {
+        #[command(flatten)]
+        volume: Volume,
+        /// Exact volume length, excluding partition padding, in bytes.
+        #[arg(long)]
+        length: u64,
+        #[command(flatten)]
+        dst: Destination,
+    },
+    /// Find estimated files in surviving subdirectories after a FAT quick format.
+    UnformatList(Bounds),
+    /// Export an estimated file from a quick-formatted FAT volume.
+    UnformatRecover {
+        #[command(flatten)]
+        copy: CopyVolume,
+        /// Absolute directory entry address from unformat-list.
+        #[arg(long)]
+        id: u64,
+    },
+    /// List FAT, exFAT, NTFS, HFS+, ReiserFS or ext records and their recovery IDs.
     FsList {
         #[command(flatten)]
         volume: Volume,
@@ -216,6 +251,26 @@ struct Volume {
     /// Volume start in bytes.
     #[arg(long, default_value_t = 0)]
     offset: u64,
+}
+
+#[derive(Args)]
+struct Bounds {
+    #[command(flatten)]
+    volume: Volume,
+    /// Exact length of the selected volume in bytes.
+    #[arg(long)]
+    length: u64,
+    /// Logical sector size in bytes.
+    #[arg(long, default_value_t = 512)]
+    sector_size: u32,
+}
+
+#[derive(Args)]
+struct CopyVolume {
+    #[command(flatten)]
+    bounds: Bounds,
+    #[command(flatten)]
+    dst: Destination,
 }
 
 #[derive(Args)]
@@ -667,6 +722,133 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 )?;
             }
         }
+        CheckMft(v) => report(
+            out,
+            json,
+            &rescue::ntfs::check_mft(&v.image, v.offset, cancel)?,
+        )?,
+        RepairMft { volume: v, dst } => report(
+            out,
+            json,
+            &rescue::ntfs::repair_mft(&v.image, &dst.output, v.offset, cancel)?,
+        )?,
+        CompareFat(Bounds {
+            volume: v,
+            length,
+            sector_size,
+        }) => action(
+            out,
+            json,
+            rescue::boot::compare_fat(&v.image, v.offset, length, sector_size, cancel)?,
+        )?,
+        RepairFat(CopyVolume {
+            bounds:
+                Bounds {
+                    volume: v,
+                    length,
+                    sector_size,
+                },
+            dst,
+        }) => action(
+            out,
+            json,
+            rescue::boot::repair_fat(&v.image, &dst.output, v.offset, length, sector_size, cancel)?,
+        )?,
+        RebuildFat(CopyVolume {
+            bounds:
+                Bounds {
+                    volume: v,
+                    length,
+                    sector_size,
+                },
+            dst,
+        }) => action(
+            out,
+            json,
+            rescue::boot::rebuild_fat(
+                &v.image,
+                &dst.output,
+                v.offset,
+                length,
+                sector_size,
+                cancel,
+            )?,
+        )?,
+        RepairHfs {
+            volume: v,
+            length,
+            dst,
+        } => digest(
+            out,
+            json,
+            rescue::hfs::repair_header(&v.image, &dst.output, v.offset, length, cancel)?,
+        )?,
+        UnformatList(Bounds {
+            volume: v,
+            length,
+            sector_size,
+        }) => {
+            if !json {
+                writeln!(out, "ID\tOffset\tEstimated bytes\tCluster size\tPath")?;
+            }
+            let mut written = Ok(());
+            let result = rescue::fatvol::unformat::list(
+                &v.image,
+                v.offset,
+                length,
+                sector_size,
+                cancel,
+                |entry| {
+                    if written.is_ok() {
+                        written = if json {
+                            line(out, &entry)
+                        } else {
+                            writeln!(
+                                out,
+                                "{}\t{}\t{}\t{}\t{:?}",
+                                entry.id, entry.offset, entry.size, entry.cluster_size, entry.path
+                            )
+                        };
+                        if written.is_err() {
+                            cancel.cancel()
+                        }
+                    }
+                },
+            );
+            written?;
+            result?;
+        }
+        UnformatRecover {
+            copy:
+                CopyVolume {
+                    bounds:
+                        Bounds {
+                            volume: v,
+                            length,
+                            sector_size,
+                        },
+                    dst,
+                },
+            id,
+        } => {
+            let hash = rescue::fatvol::unformat::recover(
+                &v.image,
+                v.offset,
+                length,
+                sector_size,
+                id,
+                &dst.output,
+                cancel,
+            )?;
+            if json {
+                line(out, &json!({"estimated":true,"sha256":hash}))?
+            } else {
+                writeln!(
+                    out,
+                    "Estimated recovery, verify the contents independently. SHA-256 {hash}"
+                )?
+            }
+        }
         FsList {
             volume: v,
             deleted,
@@ -753,6 +935,26 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
         )?,
     }
     Ok(())
+}
+
+fn report(
+    out: &mut impl Write,
+    json: bool,
+    value: &(impl Serialize + std::fmt::Debug),
+) -> io::Result<()> {
+    if json {
+        line(out, value)
+    } else {
+        writeln!(out, "{value:#?}")
+    }
+}
+
+fn action(out: &mut impl Write, json: bool, message: String) -> io::Result<()> {
+    if json {
+        line(out, &json!({"action":message}))
+    } else {
+        writeln!(out, "{message}")
+    }
 }
 
 fn digest(out: &mut impl Write, json: bool, hash: String) -> io::Result<()> {
