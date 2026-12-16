@@ -1,0 +1,109 @@
+use super::*;
+use std::io::Write;
+
+fn check(key: &str, bytes: &[u8]) -> io::Result<Option<Extent>> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(bytes)?;
+    let cancel = crate::Cancel::default();
+    probe(key, &View::new(&file, 0, bytes.len() as u64, &cancel)?)
+}
+
+#[test]
+fn all_registrations_reject_missing_bytes_or_stay_in_bounds() -> io::Result<()> {
+    for rule in RULES {
+        assert!(!rule.magic.is_empty() && rule.magic.len() <= 256);
+        assert!(rule.max > 0 && !rule.description.is_empty(), "{}", rule.key);
+        if let Boundary::Footer(tails) = rule.boundary {
+            assert!(!tails.is_empty() && tails.iter().all(|(m, _)| !m.is_empty()));
+        }
+        for fill in [0, 255, 127] {
+            let mut bytes = vec![fill; rule.offset];
+            bytes.extend(rule.magic);
+            let min = bytes.len();
+            bytes.resize(min + 512, fill);
+            for n in [min - 1, min, min + 1, bytes.len()] {
+                match check(rule.key, &bytes[..n]) {
+                    Ok(Some(e)) => {
+                        assert!((min as u64..=n as u64).contains(&e.size));
+                        assert_eq!(e.integrity, Integrity::Structural);
+                    }
+                    Ok(None) => (),
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => (),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn footer_markers_and_trailing_offsets_match_the_generated_tables() -> io::Result<()> {
+    for r in RULES {
+        let Boundary::Footer(tails) = r.boundary else {
+            continue;
+        };
+        for &(tail, extra) in tails {
+            let mut b = vec![0; 256];
+            b[r.offset..r.offset + r.magic.len()].copy_from_slice(r.magic);
+            match r.key {
+                "als" => b[11..24].copy_from_slice(b"\x0cLiveDocument"),
+                "arj" => {
+                    b[2] = 30;
+                    b[10] = 2;
+                    let crc = crc32fast::hash(&b[4..34]);
+                    b[34..38].copy_from_slice(&crc.to_le_bytes());
+                }
+                "asm" | "frm" | "drw" | "tph" => b[r.magic.len()..r.magic.len() + 4].fill(b'A'),
+                "bkf" => b[8] = 52,
+                "cwk" => b[21] = 1,
+                "e01" => b[9] = 1,
+                "gp5" => b[21..23].copy_from_slice(b"5."),
+                "njx" => b[6..12].copy_from_slice(b"NJStar"),
+                "tivo" => b[28..34].copy_from_slice(b"<?xml "),
+                "wee" => b[26..37].copy_from_slice(b"\nonMetaData"),
+                "rar" if r.magic.len() == 7 => {
+                    b[9] = 0x73;
+                    b[12] = 13;
+                    let crc = crc32fast::hash(&b[9..20]) as u16;
+                    b[7..9].copy_from_slice(&crc.to_le_bytes());
+                }
+                "rar" => {
+                    b[12..16].copy_from_slice(&[3, 1, 0, 0]);
+                    let crc = crc32fast::hash(&b[12..16]);
+                    b[8..12].copy_from_slice(&crc.to_le_bytes());
+                }
+                "xz" => continue, // independently encoded stream in tests/translated.rs
+                _ => {}
+            }
+            b.extend(tail);
+            b.resize(b.len() + extra as usize, b'\n');
+            let expected = b.len() as u64;
+            b.extend(b"trailing bytes");
+            assert_eq!(
+                check(r.key, &b)?.map(|e| e.size),
+                Some(expected),
+                "{}",
+                r.key
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_fixed_sizes_and_nonzero_offset_anchors() -> io::Result<()> {
+    for r in RULES {
+        let Boundary::Fixed(n) = r.boundary else {
+            continue;
+        };
+        let mut b = vec![0; n as usize + 4];
+        b[r.offset..r.offset + r.magic.len()].copy_from_slice(r.magic);
+        assert_eq!(check(r.key, &b)?.unwrap().size, n);
+        assert_eq!(
+            check(r.key, &b[..n as usize - 1]).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+    Ok(())
+}
