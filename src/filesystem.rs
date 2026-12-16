@@ -1,12 +1,15 @@
-//! Uniform, read-only access to filesystem records. Never use an image-supplied
-//! path as an output filename. IDs are meaningful only for the original snapshot
+//! Uniform, read-only access to filesystem records. Image labels must never
+//! be passed directly to the host filesystem. IDs refer to the original snapshot
 //! at the given volume offset.
 use crate::{Cancel, View, disk, ext, fatvol, hfs, invalid, ntfs, reiser, source::Snapshot};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
+mod copy;
+pub use copy::{CopyOptions, CopyRecord, CopySummary, copy};
+
 /// The metadata reader selected by the volume boot sector or superblock.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Filesystem {
     Fat,
@@ -19,7 +22,7 @@ pub enum Filesystem {
 
 /// A reachable directory entry or a surviving record. Allocation checks
 /// cannot tell if unallocated bytes were subsequently overwritten.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub filesystem: Filesystem,
     pub id: u64,
@@ -88,17 +91,22 @@ pub fn replay_journal(
 }
 
 /// Stream records to the visitor. Use the ID, never the display path, to recover.
-pub fn list(
-    image: &Path,
+pub fn list(image: &Path, base: u64, cancel: &Cancel, visit: impl FnMut(Entry)) -> io::Result<()> {
+    let snapshot = Snapshot::open(image)?;
+    let filesystem = detect_in(&snapshot, base, cancel)?;
+    list_in(&snapshot, filesystem, base, cancel, visit)
+}
+
+fn list_in(
+    snapshot: &Snapshot,
+    filesystem: Filesystem,
     base: u64,
     cancel: &Cancel,
     mut visit: impl FnMut(Entry),
 ) -> io::Result<()> {
-    let snapshot = Snapshot::open(image)?;
-    let filesystem = detect_in(&snapshot, base, cancel)?;
     macro_rules! read {
         ($reader:ident) => {
-            $reader::list_in(&snapshot, base, cancel, |e| {
+            $reader::list_in(snapshot, base, cancel, |e| {
                 visit(Entry {
                     filesystem,
                     id: e.id,
@@ -130,14 +138,26 @@ pub fn recover(
     cancel: &Cancel,
 ) -> io::Result<String> {
     let snapshot = Snapshot::open(image)?;
-    let reader = match detect_in(&snapshot, base, cancel)? {
+    let filesystem = detect_in(&snapshot, base, cancel)?;
+    recover_in(&snapshot, filesystem, base, id, destination, cancel)
+}
+
+fn recover_in(
+    snapshot: &Snapshot,
+    filesystem: Filesystem,
+    base: u64,
+    id: u64,
+    destination: &Path,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let reader = match filesystem {
         Filesystem::Ext => ext::recover_in,
         Filesystem::Hfs => hfs::recover_in,
         Filesystem::Reiserfs => reiser::recover_in,
         Filesystem::Ntfs => ntfs::recover_in,
         Filesystem::Fat | Filesystem::Exfat => fatvol::recover_in,
     };
-    reader(&snapshot, base, id, destination, cancel)
+    reader(snapshot, base, id, destination, cancel)
 }
 
 /// Visit unallocated runs as ascending (absolute byte offset, byte length)

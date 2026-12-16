@@ -1,0 +1,410 @@
+//! Generated FAT12 images. All operations use ordinary files and fresh folders.
+use rescue::{
+    Cancel,
+    filesystem::{CopyOptions, CopyRecord, copy},
+};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, fs, io, path::Path};
+
+const BASE: usize = 1024;
+const UNIT: usize = 512;
+const ROOT: usize = BASE + 2 * UNIT;
+
+fn offset(cluster: usize) -> usize {
+    ROOT + (cluster - 1) * UNIT
+}
+
+fn put16(b: &mut [u8], i: usize, x: u16) {
+    b[i..i + 2].copy_from_slice(&x.to_le_bytes());
+}
+
+fn slot(b: &mut [u8], at: usize, name: &[u8; 11], n: usize, data: Option<&[u8]>) {
+    b[at..at + 11].copy_from_slice(name);
+    b[at + 11] = if data.is_none() { 16 } else { 32 };
+    put16(b, at + 26, n as u16);
+    if let Some(data) = data {
+        put16(b, at + 28, data.len() as u16);
+        if !data.is_empty() {
+            b[offset(n)..offset(n) + data.len()].copy_from_slice(data);
+        }
+    }
+    if n != 0 && name[0] != 0xe5 {
+        let index = BASE + UNIT + n * 3 / 2;
+        if n % 2 == 1 {
+            b[index] |= 0xf0;
+            b[index + 1] = 0xff;
+        } else {
+            b[index] = 0xff;
+            b[index + 1] |= 0x0f;
+        }
+    }
+}
+
+fn fixture() -> Vec<u8> {
+    let mut b = vec![0; BASE + 128 * UNIT];
+    let boot = &mut b[BASE..];
+    put16(boot, 11, 512);
+    boot[13] = 1;
+    boot[14] = 1;
+    boot[16] = 1;
+    boot[17] = 16;
+    boot[19] = 128;
+    boot[21] = 0xf8;
+    boot[22] = 1;
+    boot[510..512].copy_from_slice(b"\x55\xaa");
+    slot(&mut b, ROOT, b"DOCS       ", 2, None);
+    slot(&mut b, ROOT + 32, b"DOCS2      ", 3, None);
+    slot(&mut b, offset(2), b"NOTE    TXT", 4, Some(b"note"));
+    slot(&mut b, offset(2) + 32, b"SUB        ", 5, None);
+    slot(&mut b, offset(5), b"\xe5LD     TXT", 6, Some(b"old"));
+    slot(&mut b, offset(5) + 32, b"EMPTY   BIN", 0, Some(b""));
+    slot(&mut b, offset(2) + 64, b"\xe5USED   BIN", 7, Some(b"stale"));
+    slot(&mut b, offset(3), b"REUSED  BIN", 7, Some(b"valid"));
+    b
+}
+
+fn read_records(dir: &Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(dir.join("manifest.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|v| serde_json::from_str(v).unwrap())
+        .collect()
+}
+
+#[test]
+fn recursive_selection_preserves_nested_files_and_records_digests() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk.img");
+    let dst = dir.path().join("copies");
+    let image = fixture();
+    fs::write(&src, &image)?;
+    let opts = CopyOptions {
+        path: "/DOCS/".into(),
+        ..Default::default()
+    };
+    let mut records = Vec::new();
+    let summary = copy(&src, BASE as u64, &dst, &opts, &Cancel::default(), |e| {
+        records.push(e)
+    })?;
+    assert_eq!(
+        (
+            summary.files,
+            summary.bytes,
+            summary.skipped,
+            summary.limited
+        ),
+        (3, 7, 1, false)
+    );
+    assert_eq!(fs::read(dst.join("files/DOCS/NOTE.TXT"))?, b"note");
+    assert_eq!(fs::read(dst.join("files/DOCS/SUB/_LD.TXT"))?, b"old");
+    assert_eq!(fs::read(dst.join("files/DOCS/SUB/EMPTY.BIN"))?, b"");
+    assert!(!dst.join("files/DOCS2").exists());
+    let manifest = read_records(&dst);
+    assert_eq!(manifest.len(), 3);
+    for (item, record) in manifest.iter().zip(&records) {
+        assert_eq!(item, &serde_json::to_value(record)?);
+        let data = fs::read(dst.join(&record.output))?;
+        assert_eq!(record.entry.size, data.len() as u64);
+        assert_eq!(record.sha256, format!("{:x}", Sha256::digest(&data)));
+    }
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(dst.join("summary.json"))?)?,
+        serde_json::to_value(summary)?
+    );
+    assert_eq!(fs::read(&src)?, image);
+    assert_eq!(
+        copy(&src, BASE as u64, &dst, &opts, &Cancel::default(), |_| {})
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(read_records(&dst), manifest);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&dst)?.permissions().mode() & 0o077, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn deleted_filter_and_whole_file_quotas() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk.img");
+    fs::write(&src, fixture())?;
+    for (i, (deleted_only, max_files, max_bytes, expected)) in [
+        (true, 7, 99, (1, 3, 1, false)),
+        (false, 1, 7, (1, 4, 4, true)),
+        (false, 9, 3, (2, 3, 3, true)),
+        (false, 9, 0, (1, 0, 4, true)),
+        (false, 0, 999, (0, 0, 5, true)),
+        (false, 4, 12, (4, 12, 1, false)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let opts = CopyOptions {
+            deleted_only,
+            max_files,
+            max_bytes,
+            ..Default::default()
+        };
+        let dst = dir.path().join(i.to_string());
+        let mut records = Vec::new();
+        let summary = copy(&src, BASE as u64, &dst, &opts, &Cancel::default(), |e| {
+            records.push(e)
+        })?;
+        assert_eq!(
+            (
+                summary.files,
+                summary.bytes,
+                summary.skipped,
+                summary.limited
+            ),
+            expected
+        );
+        assert_eq!(records.len() as u64, summary.files);
+        assert_eq!(read_records(&dst).len(), records.len());
+        assert!(records.iter().all(|r| !deleted_only || r.entry.deleted));
+    }
+    Ok(())
+}
+
+#[test]
+fn hostile_and_colliding_names_cannot_escape_or_overwrite() -> io::Result<()> {
+    let mut b = fixture();
+    for (i, raw) in [
+        b"CON     TXT",
+        b"PRN     TXT",
+        b"LPT1       ",
+        b"ABC:STR TXT",
+        b"NOTE    TXT",
+        b"note    txt",
+        b"DOCS       ",
+        b"bad?   .TXT",
+        b"Name.      ",
+        b"NUL     BIN",
+    ]
+    .iter()
+    .enumerate()
+    {
+        slot(&mut b, ROOT + 32 * (i + 2), raw, 10 + i, Some(&[i as u8]));
+    }
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk.img");
+    let dst = dir.path().join("copies");
+    fs::write(&src, b)?;
+    let mut records = Vec::<CopyRecord>::new();
+    let summary = copy(
+        &src,
+        BASE as u64,
+        &dst,
+        &CopyOptions::default(),
+        &Cancel::default(),
+        |e| records.push(e),
+    )?;
+    assert_eq!(summary.files, 14);
+    let mut seen = HashSet::new();
+    for record in records {
+        assert!(record.output.starts_with("files/"));
+        assert!(seen.insert(record.output.to_ascii_lowercase()));
+        for part in record.output.split('/') {
+            assert!(!part.is_empty());
+            assert!(!part.ends_with(['.', ' ']));
+            assert!(!part.contains([':', '?', '\\']));
+            assert!(!matches!(
+                part.split('.')
+                    .next()
+                    .unwrap()
+                    .to_ascii_uppercase()
+                    .as_str(),
+                "NUL" | "CON" | "PRN" | "LPT1"
+            ));
+        }
+        assert_eq!(
+            format!("{:x}", Sha256::digest(fs::read(dst.join(record.output))?)),
+            record.sha256
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn refuses_bad_selections_and_cancels_between_complete_entries() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk.img");
+    let dst = dir.path().join("copies");
+    fs::write(&src, fixture())?;
+    for selection in [
+        "", "relative", "C:/DOCS", "/../x", "/./x", "/a//b", "/a\\b", "/missing",
+    ] {
+        let opts = CopyOptions {
+            path: selection.into(),
+            ..Default::default()
+        };
+        assert!(copy(&src, BASE as u64, &dst, &opts, &Cancel::default(), |_| {}).is_err());
+        assert!(!dst.exists());
+    }
+    let cancel = Cancel::default();
+    let result = copy(
+        &src,
+        BASE as u64,
+        &dst,
+        &CopyOptions::default(),
+        &cancel,
+        |_| cancel.cancel(),
+    );
+    assert!(result.is_err());
+    assert_eq!(read_records(&dst).len(), 1);
+    assert!(!dst.join("summary.json").exists());
+    let dst = dir.path().join("cancelled");
+    assert!(
+        copy(
+            &src,
+            BASE as u64,
+            &dst,
+            &CopyOptions::default(),
+            &cancel,
+            |_| {}
+        )
+        .is_err()
+    );
+    assert!(!dst.exists());
+    Ok(())
+}
+
+#[test]
+fn replacing_source_path_does_not_redirect_later_copies() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk.img");
+    let renamed = dir.path().join("renamed.img");
+    let dst = dir.path().join("copies");
+    let b = fixture();
+    fs::write(&src, &b)?;
+    let mut n = 0;
+    let summary = copy(
+        &src,
+        BASE as u64,
+        &dst,
+        &CopyOptions::default(),
+        &Cancel::default(),
+        |_| {
+            n += 1;
+            if n == 1 {
+                fs::rename(&src, &renamed).unwrap();
+                fs::write(&src, [0u8; 512]).unwrap();
+            }
+        },
+    )?;
+    assert_eq!(summary.files, 4);
+    assert_eq!(fs::read(dst.join("files/DOCS2/REUSED.BIN"))?, b"valid");
+    assert_eq!(fs::read(renamed)?, b);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_directory_symlink_cannot_redirect_later_writes() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("image");
+    let dest = dir.path().join("output");
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(&src, fixture())?;
+    let result = copy(
+        &src,
+        BASE as u64,
+        &dest,
+        &CopyOptions::default(),
+        &Cancel::default(),
+        |_| {
+            let docs = dest.join("files/DOCS");
+            fs::rename(&docs, dest.join("previous")).unwrap();
+            symlink(&outside, &docs).unwrap();
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(outside)?.count(), 0);
+    assert!(!dest.join("summary.json").exists());
+    assert_eq!(read_records(&dest).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_output_name_created_between_entries_is_never_replaced() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("image");
+    let dest = dir.path().join("output");
+    fs::write(&src, fixture())?;
+    let occupied = dest.join("files/DOCS/SUB/EMPTY.BIN");
+    let result = copy(
+        &src,
+        BASE as u64,
+        &dest,
+        &CopyOptions::default(),
+        &Cancel::default(),
+        |record| {
+            if record.entry.deleted {
+                fs::write(&occupied, b"keep").unwrap();
+            }
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(occupied)?, b"keep");
+    assert_eq!(read_records(&dest).len(), 2);
+    assert!(!dest.join("summary.json").exists());
+    Ok(())
+}
+
+#[test]
+fn source_changes_are_detected_before_another_export() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("image");
+    let dest = dir.path().join("output");
+    fs::write(&src, fixture())?;
+    let result = copy(
+        &src,
+        BASE as u64,
+        &dest,
+        &CopyOptions::default(),
+        &Cancel::default(),
+        |_| {
+            fs::write(&src, b"shortened").unwrap();
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(read_records(&dest).len(), 1);
+    assert!(!dest.join("summary.json").exists());
+    Ok(())
+}
+
+#[test]
+fn exact_file_selection_from_ewf_uses_logical_bytes() -> io::Result<()> {
+    use ewf_image::{EwfWriter, WriteCompression, WriteFormat, WriteOptions};
+
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk.E01");
+    let dst = dir.path().join("copies");
+    let mut writer = EwfWriter::create(
+        &src,
+        WriteOptions {
+            format: WriteFormat::Ewf1Physical,
+            compression: WriteCompression::Zlib,
+            ..WriteOptions::default()
+        },
+    )
+    .map_err(io::Error::other)?;
+    writer.write_all(&fixture()).map_err(io::Error::other)?;
+    writer.finish().map_err(io::Error::other)?;
+    let original = fs::read(&src)?;
+    let opts = CopyOptions {
+        path: "/DOCS/NOTE.TXT".into(),
+        ..Default::default()
+    };
+    let summary = copy(&src, BASE as u64, &dst, &opts, &Cancel::default(), |_| {})?;
+    assert_eq!((summary.files, summary.bytes, summary.skipped), (1, 4, 0));
+    assert_eq!(fs::read(dst.join("files/DOCS/NOTE.TXT"))?, b"note");
+    assert_eq!(original, fs::read(src)?);
+    Ok(())
+}
