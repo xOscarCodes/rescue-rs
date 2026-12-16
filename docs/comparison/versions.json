@@ -1,0 +1,25 @@
+{
+  "python": "3.12.14",
+  "rescue": "rescue-rs 0.3.0",
+  "rescue_sha256": "2c9ed4d25d297a5836f0d1b8a506ad11145f915c2d73e540693ee221d3f60ca7",
+  "ffmpeg": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "registrations_sha256": "b42a142c9098b092001d71957afdadf2148d8ee114efa12aad58b633b9487a07",
+  "photorec": [
+    "Version: 7.3-WIP",
+    "Compiler: GCC 14.2",
+    "ext2fs lib: none, ntfs lib: none, ewf lib: none, libjpeg: libjpeg-turbo-2.1.5, curses lib: None, zlib: 1.3.1",
+    "iconv support: yes"
+  ],
+  "testdisk": [
+    "Version: 7.3-WIP",
+    "Compiler: GCC 14.2",
+    "ext2fs lib: none, ntfs lib: none, reiserfs lib: none, ewf lib: none, curses lib: None",
+    "iconv support: yes"
+  ],
+  "fidentify": [
+    "Version: 7.3-WIP",
+    "Compiler: GCC 14.2",
+    "libjpeg: libjpeg-turbo-2.1.5, zlib: 1.3.1",
+    "iconv support: yes"
+  ]
+}

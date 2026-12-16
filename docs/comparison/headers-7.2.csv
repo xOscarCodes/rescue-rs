@@ -1,0 +1,791 @@
+index,key,callback,recover,fidentify,checked,rescue,integrity,result,hint,selected,selected_checked,selected_rescue,selected_result
+0,1cd,1cd,1,,,,,neither,1cd,,,,neither
+1,3dm,3dm,1,,,,,neither,3dm,,,,neither
+2,3ds,3ds,1,,,,,neither,3ds,,,,neither
+3,7z,7z,1,,,,,neither,7z,,,,neither
+4,db,DB,1,DB,DB,db,estimated,different label,DB,DB,DB,db,different label
+5,a,a,1,,,,,neither,a,,,,neither
+6,abr,abr,1,,,abr,structural,Rescue only,abr,,,abr,Rescue only
+7,acb,acb,1,acb,acb,acb,estimated,same label,acb,acb,acb,acb,same label
+8,accdb,accdb,1,accdb,accdb,accdb,estimated,same label,accdb,accdb,accdb,accdb,same label
+9,ace,ace,1,,,,,neither,ace,,,,neither
+10,ab,addressbook,1,,,,,neither,ab,,,,neither
+11,ado,ado,1,,,,,neither,ado,,,,neither
+12,afdesign,afdesign,1,,,,,neither,afdesign,,,,neither
+13,ahn,ahn,1,,,,,neither,ahn,,,,neither
+14,aif,aif,1,,,,,neither,aif,,,,neither
+15,all,all,1,all,all,all,estimated,same label,all,all,all,all,same label
+16,als,als,1,,,,,neither,als,,,,neither
+17,amd,amd,1,amd,amd,amd,estimated,same label,amd,amd,amd,amd,same label
+18,amd,amt,1,amt,amt,amt,estimated,same label,amd,amt,amt,amt,same label
+19,amr,amr,1,,,,,neither,amr,,,,neither
+20,apa,apa,1,apa,apa,apa,estimated,same label,apa,apa,apa,apa,same label
+21,ape,ape,1,,,,,neither,ape,,,,neither
+22,apple,apple,1,apple,apple,apple,estimated,same label,apple,apple,apple,apple,same label
+23,ari,ari,1,,,,,neither,ari,,,,neither
+24,arj,arj,1,,,,,neither,arj,,,,neither
+25,aseprite,aseprite,1,,,,,neither,aseprite,,,,neither
+26,asf,asf,1,,,,,neither,asf,,,,neither
+27,asl,asl,1,asl,asl,asl,estimated,same label,asl,asl,asl,asl,same label
+28,asm,asm,1,,,,,neither,asm,,,,neither
+29,atd,atd,1,atd,atd,atd,estimated,same label,atd,atd,atd,atd,same label
+30,au,au,1,,,,,neither,au,,,,neither
+31,axp,axp,1,axp,,,,fidentify only,axp,axp,,,neither
+32,axx,axx,1,,,,,neither,axx,,,,neither
+33,bac,bac,1,,,,,neither,bac,,,,neither
+34,bdm,bdm,1,bdm,bdm,bdm,estimated,same label,bdm,bdm,bdm,bdm,same label
+35,bdm,bdm,1,bdm,bdm,bdm,estimated,same label,bdm,bdm,bdm,bdm,same label
+36,db,berkeley_le,1,db,db,db,estimated,same label,db,db,db,db,same label
+37,db,berkeley_le,1,db,db,db,estimated,same label,db,db,db,db,same label
+38,db,berkeley_le,1,db,db,db,estimated,same label,db,db,db,db,same label
+39,db,berkeley_le,1,db,db,db,estimated,same label,db,db,db,db,same label
+40,bfa,bfa,1,bfa,bfa,bfa,estimated,same label,bfa,bfa,bfa,bfa,same label
+41,bim,bim,1,bim,bim,bim,estimated,same label,bim,bim,bim,bim,same label
+42,bin,bin,1,,,,,neither,bin,,,,neither
+43,binvox,binvox,1,binvox,binvox,binvox,estimated,same label,binvox,binvox,binvox,binvox,same label
+44,bkf,bkf,1,,,,,neither,bkf,,,,neither
+45,blend,blend,1,,,,,neither,blend,,,,neither
+46,bmp,bmp,1,,,,,neither,bmp,,,,neither
+47,bpg,bpg,1,,,,,neither,bpg,,,,neither
+48,bvr,bvr,1,bvr,bvr,bvr,structural,same label,bvr,bvr,bvr,bvr,same label
+49,bz2,bz2,1,,,,,neither,bz2,,,,neither
+50,c4d,c4d,1,c4d,c4d,c4d,estimated,same label,c4d,c4d,c4d,c4d,same label
+51,cab,cab,1,,,,,neither,cab,,,,neither
+52,caf,caf,1,caf,,,,fidentify only,caf,caf,,,neither
+53,cam,cam,1,cam,cam,cam,estimated,same label,cam,cam,cam,cam,same label
+54,catdrawing,catdrawing,1,catdrawing,catdrawing,catdrawing,estimated,same label,catdrawing,catdrawing,catdrawing,catdrawing,same label
+55,cdt,cdt,1,cdt,cdt,cdt,estimated,same label,cdt,cdt,cdt,cdt,same label
+56,che,che,1,che,che,,,fidentify only,che,che,che,,fidentify only
+57,chm,chm,1,,,,,neither,chm,,,,neither
+58,class,class,1,,,,,neither,class,,,,neither
+59,clip,clip,1,,,,,neither,clip,,,,neither
+60,comicdoc,cm,1,comicdoc,comicdoc,comicdoc,estimated,same label,comicdoc,comicdoc,comicdoc,comicdoc,same label
+61,cp,compress,1,cp_,cp_,cp,estimated,different label,cp_,cp_,cp_,cp,different label
+62,cow,qcow1,1,cow,cow,cow,estimated,same label,cow,cow,cow,cow,same label
+63,cow,qcow2,1,cow,cow,cow,estimated,same label,cow,cow,cow,cow,same label
+64,cow,qcow2,1,cow,cow,cow,estimated,same label,cow,cow,cow,cow,same label
+65,cpi,cpi,1,cpi,cpi,cpi,estimated,same label,cpi,cpi,cpi,cpi,same label
+66,crw,crw,1,,,,,neither,crw,,,,neither
+67,crw,crw,1,,,,,neither,crw,,,,neither
+68,csh,csh,1,csh,csh,csh,estimated,same label,csh,csh,csh,csh,same label
+69,ctg,ctg,0,ctg,ctg,,,fidentify only,ctg,ctg,ctg,,
+70,cwk,cwk,1,,,,,neither,cwk,,,,neither
+71,d2s,d2s,1,,,,,neither,d2s,,,,neither
+72,dad,dad,1,,,,,neither,dad,,,,neither
+73,dar,dar,1,,,,,neither,dar,,,,neither
+74,dat,dat,1,dat,dat,dat,estimated,same label,dat,dat,dat,dat,same label
+75,dat,datIE,1,,,,,neither,dat,,,,neither
+76,dat,dat_history4,1,,,,,neither,dat,,,,neither
+77,dat,dat_history10,1,,,,,neither,dat,,,,neither
+78,dbf,dbf,1,,,,,neither,dbf,,,,neither
+79,dbn,dbn,1,,,,,neither,dbn,,,,neither
+80,dcm,dcm,1,dovecot,,dcm,estimated,different label,dcm,dcm,dcm,dcm,same label
+81,ddf,ddf3,1,,,,,neither,ddf,,,,neither
+82,ddf,ddf4,1,,,,,neither,ddf,,,,neither
+83,ddf,ddf5,1,,,,,neither,ddf,,,,neither
+84,dex,dex,1,,,,,neither,dex,,,,neither
+85,diskimage,dim,1,diskimage,diskimage,diskimage,estimated,same label,diskimage,diskimage,diskimage,diskimage,same label
+86,fat,dir,0,,,,,neither,fat,,,,
+87,djv,djv,1,,,,,neither,djv,,,,neither
+88,dmp,dmp,1,,,,,neither,dmp,,,,neither
+89,drw,drw,1,,,,,neither,drw,,,,neither
+90,drw,drw2,1,drw,drw,drw,estimated,same label,drw,drw,drw,drw,same label
+91,doc,doc,1,,,,,neither,doc,,,,neither
+92,dovecot,dovecot,1,dovecot,,,,fidentify only,dovecot,dovecot,,,neither
+93,dpx,dpx,1,,,,,neither,dpx,,,,neither
+94,dpx,dpx,1,,,,,neither,dpx,,,,neither
+95,ds2,ds2,1,,,,,neither,ds2,,,,neither
+96,dsstore,ds_store,1,DS_Store,DS_Store,dsstore,estimated,different label,DS_Store,DS_Store,DS_Store,dsstore,different label
+97,dsc,dsc,0,dovecot,,,,fidentify only,dsc,dsc,dsc,,
+98,dss,dss,1,,,,,neither,dss,,,,neither
+99,dst,dst,1,,,,,neither,dst,,,,neither
+100,dta,dta,1,dta,dta,dta,estimated,same label,dta,dta,dta,dta,same label
+101,dta,dta,1,dta,dta,dta,estimated,same label,dta,dta,dta,dta,same label
+102,dump,dump,1,,,,,neither,dump,,,,neither
+103,dump,dump,1,,,,,neither,dump,,,,neither
+104,dv,dv,1,,,,,neither,dv,,,,neither
+105,dvi,dvi,1,dvi,dvi,dvi,estimated,same label,dvi,dvi,dvi,dvi,same label
+106,dvr,dvr,1,,,,,neither,dvr,,,,neither
+107,dwg,dwg,1,dwg,dwg,dwg,estimated,same label,dwg,dwg,dwg,dwg,same label
+108,dwg,dwg,1,dwg,dwg,dwg,estimated,same label,dwg,dwg,dwg,dwg,same label
+109,dwg,dwg,1,dwg,dwg,dwg,estimated,same label,dwg,dwg,dwg,dwg,same label
+110,dwg,dwg,1,dwg,dwg,dwg,estimated,same label,dwg,dwg,dwg,dwg,same label
+111,dwg,dwg,1,dwg,dwg,dwg,estimated,same label,dwg,dwg,dwg,dwg,same label
+112,dwg,dwg,1,dwg,dwg,dwg,estimated,same label,dwg,dwg,dwg,dwg,same label
+113,dwg,dwg,1,dwg,dwg,dwg,estimated,same label,dwg,dwg,dwg,dwg,same label
+114,dwg,dwg,1,dwg,dwg,dwg,estimated,same label,dwg,dwg,dwg,dwg,same label
+115,dwg,dwg,1,dwg,dwg,dwg,estimated,same label,dwg,dwg,dwg,dwg,same label
+116,dxf,dxf,1,dxf,,,,fidentify only,dxf,dxf,,,neither
+117,dxf,dxf,1,dxf,,,,fidentify only,dxf,dxf,,,neither
+118,dxf,dxf,1,dxf,,,,fidentify only,dxf,dxf,,,neither
+119,dxf,dxf,1,dxf,,,,fidentify only,dxf,dxf,,,neither
+120,e01,e01,1,E00,,,,fidentify only,e01,E00,,,neither
+121,ecryptfs,ecryptfs,1,dovecot,,,,fidentify only,eCryptfs,,,,neither
+122,edb,edb,1,edb,edb,edb,estimated,same label,edb,edb,edb,edb,same label
+123,elf,elf32_lsb,1,,,,,neither,elf,,,,neither
+124,elf,elf32_msb,1,,,,,neither,elf,,,,neither
+125,elf,elf64_lsb,1,,,,,neither,elf,,,,neither
+126,elf,elf64_msb,1,,,,,neither,elf,,,,neither
+127,emf,emf,1,,,,,neither,emf,,,,neither
+128,ess,ess,1,ess,ess,ess,estimated,same label,ess,ess,ess,ess,same label
+129,evt,evt,1,,,,,neither,evt,,,,neither
+130,evtx,evtx,1,,,,,neither,evtx,,,,neither
+131,exe,exe,1,,,,,neither,exe,,,,neither
+132,exr,exr,1,exr,exr,,,fidentify only,exr,exr,exr,,fidentify only
+133,exs,exs,1,,,,,neither,exs,,,,neither
+134,ext,ext2_sb,0,dovecot,,,,fidentify only,ext,,,,
+135,ext,ext2_dir,0,,,,,neither,ext,,,,
+136,ext2,ext2_fs,1,dovecot,,,,fidentify only,ext2,,,,neither
+137,fat,fat,1,dovecot,,,,fidentify only,fat,,,,neither
+138,fbf,fbf,1,fbf,fbf,fbf,estimated,same label,fbf,fbf,fbf,fbf,same label
+139,fbk,fbk,1,fbk,fbk,fbk,estimated,same label,fbk,fbk,fbk,fbk,same label
+140,fbx,fbx,1,fbx,fbx,,,fidentify only,fbx,fbx,fbx,,fidentify only
+141,fcp,fcp,1,fcp,fcp,fcp,estimated,same label,fcp,fcp,fcp,fcp,same label
+142,fcs,fcs,1,fcs,,,,fidentify only,fcs,fcs,,,neither
+143,fdb,fdb,1,fdb,fdb,fdb,estimated,same label,fdb,fdb,fdb,fdb,same label
+144,fds,fds,1,fds,fds,,,fidentify only,fds,fds,fds,,fidentify only
+145,fh10,fh10,1,fh10,fh10,fh10,estimated,same label,fh10,fh10,fh10,fh10,same label
+146,fh5,fh5,1,,,,,neither,fh5,,,,neither
+147,sparseimage,filevault,1,sparseimage,sparseimage,sparseimage,estimated,same label,sparseimage,sparseimage,sparseimage,sparseimage,same label
+148,fits,fits,1,,,,,neither,fits,,,,neither
+149,fit,fit,1,,,,,neither,fit,,,,neither
+150,flac,flac,1,flac,flac,,,fidentify only,flac,flac,flac,,fidentify only
+151,flac,flac,1,flac,flac,,,fidentify only,flac,flac,flac,,fidentify only
+152,flp,flp,1,,,,,neither,flp,,,,neither
+153,flv,flv,1,,,,,neither,flv,,,,neither
+154,fm,fm,1,fm,fm,fm,structural,same label,fm,fm,fm,fm,same label
+155,fob,fob,1,,,,,neither,fob,,,,neither
+156,fob,fob,1,,,,,neither,fob,,,,neither
+157,fob,fob,1,,,,,neither,fob,,,,neither
+158,fob,fob,1,,,,,neither,fob,,,,neither
+159,fob,fob,1,,,,,neither,fob,,,,neither
+160,fob,fob,1,,,,,neither,fob,,,,neither
+161,fob,fob,1,,,,,neither,fob,,,,neither
+162,fos,fos,1,fos,fos,fos,estimated,same label,fos,fos,fos,fos,same label
+163,fp5,fp5,1,fp5,fp5,fp5,estimated,same label,fp5,fp5,fp5,fp5,same label
+164,fp7,fp7,1,,,,,neither,fp7,,,,neither
+165,freeway,freeway,1,freeway,freeway,freeway,estimated,same label,freeway,freeway,freeway,freeway,same label
+166,frm,frm,1,,,,,neither,frm,,,,neither
+167,fs,fs,1,,,,,neither,fs,,,,neither
+168,fwd,fwd,1,fwd,fwd,fwd,estimated,same label,fwd,fwd,fwd,fwd,same label
+169,fxp,fxp,1,,,,,neither,fxp,,,,neither
+170,gam,gam,1,gam,gam,gam,estimated,same label,gam,gam,gam,gam,same label
+171,gct,gct,1,gct,gct,gct,structural,same label,gct,gct,gct,gct,same label
+172,gho,ghost,1,,,,,neither,gho,,,,neither
+173,gi,gi,1,gi,gi,gi,structural,same label,gi,gi,gi,gi,same label
+174,gif,gif,1,,,,,neither,gif,,,,neither
+175,gif,gif,1,,,,,neither,gif,,,,neither
+176,gm,gm81,1,gm81,gm81,gm81,estimated,same label,gm*,gm81,gm81,gm81,same label
+177,gm,gmk,1,gmk,gmk,gmk,estimated,same label,gm*,gmk,gmk,gmk,same label
+178,gm,gmk,1,gmk,gmk,gmk,estimated,same label,gm*,gmk,gmk,gmk,same label
+179,gm,gmk,1,gmk,gmk,gmk,estimated,same label,gm*,gmk,gmk,gmk,same label
+180,gm,gmk,1,gmk,gmk,gmk,estimated,same label,gm*,gmk,gmk,gmk,same label
+181,gm,gm6,1,gm6,gm6,gm6,estimated,same label,gm*,gm6,gm6,gm6,same label
+182,gm,gmd,1,gmd,gmd,gmd,estimated,same label,gm*,gmd,gmd,gmd,same label
+183,gm,gmd,1,gmd,gmd,gmd,estimated,same label,gm*,gmd,gmd,gmd,same label
+184,gm,gmd,1,gmd,gmd,gmd,estimated,same label,gm*,gmd,gmd,gmd,same label
+185,gm,gmd,1,gmd,gmd,gmd,estimated,same label,gm*,gmd,gmd,gmd,same label
+186,gm,gmd,1,gmd,gmd,gmd,estimated,same label,gm*,gmd,gmd,gmd,same label
+187,gp2,gp2,1,gp2,,,,fidentify only,gp2,gp2,,,neither
+188,gp5,gp5,1,,,,,neither,gp5,,,,neither
+189,gpg,gpg,1,,,,,neither,gpg,,,,neither
+190,gpg,gpg,1,,,,,neither,gpg,,,,neither
+191,gpg,gpg,1,,,,,neither,gpg,,,,neither
+192,gpg,gpg,1,,,,,neither,gpg,,,,neither
+193,gpg,gpg,1,,,,,neither,gpg,,,,neither
+194,gpx,gpx,1,,,,,neither,gpx,,,,neither
+195,gsm,gsm,1,,,,,neither,gsm,,,,neither
+196,gsm,gsm,1,,,,,neither,gsm,,,,neither
+197,gsm,gsm,1,,,,,neither,gsm,,,,neither
+198,gsm,gsm,1,,,,,neither,gsm,,,,neither
+199,gsm,gsm,1,,,,,neither,gsm,,,,neither
+200,gsm,gsm,1,,,,,neither,gsm,,,,neither
+201,gsm,gsm,1,,,,,neither,gsm,,,,neither
+202,gsm,gsm,1,,,,,neither,gsm,,,,neither
+203,gsm,gsm,1,,,,,neither,gsm,,,,neither
+204,gsm,gsm,1,,,,,neither,gsm,,,,neither
+205,gsm,gsm,1,,,,,neither,gsm,,,,neither
+206,gsm,gsm,1,,,,,neither,gsm,,,,neither
+207,gsm,gsm,1,,,,,neither,gsm,,,,neither
+208,gsm,gsm,1,,,,,neither,gsm,,,,neither
+209,gsm,gsm,1,,,,,neither,gsm,,,,neither
+210,gsm,gsm,1,,,,,neither,gsm,,,,neither
+211,gz,gz,1,,,,,neither,gz,,,,neither
+212,hdf,hdf,1,,,,,neither,hdf,,,,neither
+213,h5,hdf5,1,hdf,hdf,,,fidentify only,h5,hdf,hdf,,fidentify only
+214,hdr,hdr,1,,,,,neither,hdr,,,,neither
+215,hds,hds,1,,,,,neither,hds,,,,neither
+216,hfsp,hfsp,0,,,,,neither,hfsp,,,,
+217,hfsp,hfsp,0,,,,,neither,hfsp,,,,
+218,hm,hm,1,hm,hm,hm,estimated,same label,hm,hm,hm,hm,same label
+219,hr9,hr9,1,hr9,,,,fidentify only,hr9,hr9,,,neither
+220,http,http,1,http,http,http,estimated,same label,http,http,http,http,same label
+221,ibd,ibd,1,dovecot,,,,fidentify only,ibd,,,,neither
+222,icc,icc,1,,,,,neither,icc,,,,neither
+223,icns,icns,1,,,,,neither,icns,,,,neither
+224,ico,ico,1,,,,,neither,ico,,,,neither
+225,ico,ico,1,,,,,neither,ico,,,,neither
+226,ico,ico,1,,,,,neither,ico,,,,neither
+227,ico,ico,1,,,,,neither,ico,,,,neither
+228,ico,ico,1,,,,,neither,ico,,,,neither
+229,ico,ico,1,,,,,neither,ico,,,,neither
+230,ico,ico,1,,,,,neither,ico,,,,neither
+231,ico,ico,1,,,,,neither,ico,,,,neither
+232,ico,ico,1,,,,,neither,ico,,,,neither
+233,idx,idx,1,,,,,neither,idx,,,,neither
+234,ifo,ifo,1,ifo,ifo,ifo,structural,same label,ifo,ifo,ifo,ifo,same label
+235,ifo,ifo,1,ifo,ifo,ifo,structural,same label,ifo,ifo,ifo,ifo,same label
+236,imb,imb,1,imb,imb,imb,estimated,same label,imb,imb,imb,imb,same label
+237,indd,indd,1,,,,,neither,indd,,,,neither
+238,info,info,1,info,info,info,estimated,same label,info,info,info,info,same label
+239,iso,iso,1,dovecot,,,,fidentify only,iso,,,,neither
+240,it,it,1,it,it,it,estimated,same label,it,it,it,it,same label
+241,itu,itunes,1,,,,,neither,itu,,,,neither
+242,jks,jks,1,,,,,neither,jks,,,,neither
+243,journal,journal,1,,,,,neither,journal,,,,neither
+244,jpg,jpg,1,,,,,neither,jpg,,,,neither
+245,jsonlz4,jsonlz4,1,,,,,neither,jsonlz4,,,,neither
+246,kdb,kdb,1,kdb,kdb,kdb,estimated,same label,kdb,kdb,kdb,kdb,same label
+247,kdbx,kdbx,1,kdbx,kdbx,kdbx,estimated,same label,kdbx,kdbx,kdbx,kdbx,same label
+248,key,key,1,key,key,key,structural,same label,key,key,key,key,same label
+249,ldf,ldf,1,,,,,neither,ldf,,,,neither
+250,lit,lit,1,lit,lit,lit,estimated,same label,lit,lit,lit,lit,same label
+251,logic,logic,1,logic,logic,logic,estimated,same label,logic,logic,logic,logic,same label
+252,lnk,lnk,1,lnk,lnk,lnk,structural,same label,lnk,lnk,lnk,lnk,same label
+253,lso,lso,1,lso,,,,fidentify only,lso,lso,,,neither
+254,luks,luks,1,,,,,neither,luks,,,,neither
+255,lxo,lxo,1,,,,,neither,lxo,,,,neither
+256,lz,lz,1,lz,lz,,,fidentify only,lz,lz,lz,,fidentify only
+257,lzh,lzh,1,,,,,neither,lzh,,,,neither
+258,lzh,lzh,1,,,,,neither,lzh,,,,neither
+259,lzh,lzh,1,,,,,neither,lzh,,,,neither
+260,lzh,lzh,1,,,,,neither,lzh,,,,neither
+261,lzh,lzh,1,,,,,neither,lzh,,,,neither
+262,lzh,lzh,1,,,,,neither,lzh,,,,neither
+263,lzh,lzh,1,,,,,neither,lzh,,,,neither
+264,lzh,lzh,1,,,,,neither,lzh,,,,neither
+265,lzh,lzh,1,,,,,neither,lzh,,,,neither
+266,lzh,lzh,1,,,,,neither,lzh,,,,neither
+267,lzh,lzh,1,,,,,neither,lzh,,,,neither
+268,lzo,lzo,1,lzo,lzo,,,fidentify only,lzo,lzo,lzo,,fidentify only
+269,m2ts,m2ts,1,dovecot,,,,fidentify only,m2ts,,,,neither
+270,m2ts,m2ts,1,dovecot,,,,fidentify only,m2ts,,,,neither
+271,m2ts,m2ts,1,dovecot,,,,fidentify only,m2ts,,,,neither
+272,m2ts,m2t,1,dovecot,,,,fidentify only,m2ts,,,,neither
+273,mat,mat,1,,,,,neither,mat,,,,neither
+274,max,max,1,max,max,max,estimated,same label,max,max,max,max,same label
+275,maxis,maxis,1,,,maxis,estimated,Rescue only,maxis,,,maxis,Rescue only
+276,mb,mb,1,,,,,neither,mb,,,,neither
+277,mb,mb,1,,,,,neither,mb,,,,neither
+278,mb,mp,1,,,,,neither,mb,,,,neither
+279,mcd,mcd,1,mcd,mcd,mcd,estimated,same label,mcd,mcd,mcd,mcd,same label
+280,mdb,mdb,1,mdb,mdb,mdb,estimated,same label,mdb,mdb,mdb,mdb,same label
+281,mdf,mdf,1,,,,,neither,mdf,,,,neither
+282,mdp,mdp,1,mdp,mdp,mdp,structural,same label,mdp,mdp,mdp,mdp,same label
+283,mfa,mfa,1,mfa,,,,fidentify only,mfa,mfa,,,neither
+284,mfg,mfg,1,mfg,,,,fidentify only,mfg,mfg,,,neither
+285,mft,mft,0,,,,,neither,mft,,,,
+286,mid,mid,1,,,,,neither,mid,,,,neither
+287,mig,mig,1,,,,,neither,mig,,,,neither
+288,mk5,mk5,1,,,,,neither,mk5,,,,neither
+289,mkv,mkv,1,,,,,neither,mkv,,,,neither
+290,mlv,mlv,1,,,,,neither,mlv,,,,neither
+291,mobi,mobi,1,dovecot,,,,fidentify only,mobi,mobi,,,neither
+292,mdat,mov_aux,1,,,,,neither,mov/mdat,,,,neither
+293,mp4,mov,1,,,,,neither,mov,,,,neither
+294,mp4,mov,1,,,,,neither,mov,,,,neither
+295,mp4,mov,1,,,,,neither,mov,,,,neither
+296,mp4,mov,1,,,,,neither,mov,,,,neither
+297,mp4,mov_aux,1,,,,,neither,mov,,,,neither
+298,mp4,mov,1,,,,,neither,mov,,,,neither
+299,mp4,mov,1,,,,,neither,mov,,,,neither
+300,mp4,mov,1,,,,,neither,mov,,,,neither
+301,mp4,mov,1,,,,,neither,mov,,,,neither
+302,mp4,mov,1,,,,,neither,mov,,,,neither
+303,mp4,mov,1,,,,,neither,mov,,,,neither
+304,mp4,mov,1,,,,,neither,mov,,,,neither
+305,mp4,mov,1,,,,,neither,mov,,,,neither
+306,mp4,mov,1,,,,,neither,mov,,,,neither
+307,mp4,mov,1,,,,,neither,mov,,,,neither
+308,mp4,mov,1,,,,,neither,mov,,,,neither
+309,mp3,id3,1,,,,,neither,mp3,,,,neither
+310,mp3,mp3,1,,,,,neither,mp3,,,,neither
+311,mp3,mp3,1,,,,,neither,mp3,,,,neither
+312,mp3,mp3,1,,,,,neither,mp3,,,,neither
+313,mp3,mp3,1,,,,,neither,mp3,,,,neither
+314,mp3,mp3,1,,,,,neither,mp3,,,,neither
+315,mp3,mp3,1,,,,,neither,mp3,,,,neither
+316,mpg,mpg_Sequence,1,,,,,neither,mpg,,,,neither
+317,mpg,mpg4_ElemVideo,1,,,,,neither,mpg,,,,neither
+318,mpg,mpg_Pack,1,,,,,neither,mpg,,,,neither
+319,mpg,mpg_System,1,,,,,neither,mpg,,,,neither
+320,mpl,mpl,1,mpl,mpl,mpl,estimated,same label,mpl,mpl,mpl,mpl,same label
+321,mrw,mrw,1,,,,,neither,mrw,,,,neither
+322,msa,msa,1,,,,,neither,msa,,,,neither
+323,msa,msa,1,,,,,neither,msa,,,,neither
+324,mus,mus,1,mus,,,,fidentify only,mus,mus,,,neither
+325,mxf,mxf,1,,,,,neither,mxf,,,,neither
+326,myo,myo,1,dovecot,,,,fidentify only,myo,,,,neither
+327,myi,myisam,1,MYI,MYI,myi,estimated,different label,MYI,MYI,MYI,myi,different label
+328,myi,mysql,1,,,,,neither,MYI,,,,neither
+329,nd2,nd2,1,,,,,neither,nd2,,,,neither
+330,nds,nds,1,dovecot,,nds,estimated,different label,nds,nds,nds,nds,same label
+331,nes,nes,1,nes,nes,,,fidentify only,nes,nes,nes,,fidentify only
+332,njx,njx,1,,,,,neither,njx,,,,neither
+333,nk2,nk2,1,nk2,nk2,nk2,structural,same label,nk2,nk2,nk2,nk2,same label
+334,nsf,nsf,1,,,,,neither,nsf,,,,neither
+335,oci,oci,1,,,,,neither,oci,,,,neither
+336,ogg,ogg,1,ogg,ogg,,,fidentify only,ogg,ogg,ogg,,fidentify only
+337,one,one,1,,,,,neither,one,,,,neither
+338,orf,orf_IIRS,1,orf,orf,orf,estimated,same label,orf,orf,orf,orf,same label
+339,orf,orf_IIRO,1,orf,,,,fidentify only,orf,orf,,,neither
+340,pa,pa,1,pa,pa,pa,structural,same label,pa,pa,pa,pa,same label
+341,paf,paf,1,paf,paf,paf,estimated,same label,paf,paf,paf,paf,same label
+342,pap,pap,1,pap,pap,pap,estimated,same label,pap,pap,pap,pap,same label
+343,par2,par2,1,,,,,neither,par2,,,,neither
+344,pcap,pcap,1,pcap,pcap,,,fidentify only,pcap,pcap,pcap,,fidentify only
+345,pcap,pcap,1,pcap,pcap,,,fidentify only,pcap,pcap,pcap,,fidentify only
+346,pcb,pcb,1,pcb,pcb,pcb,estimated,same label,pcb,pcb,pcb,pcb,same label
+347,pct,pct,1,dovecot,,pct,estimated,different label,pct,pct,pct,pct,same label
+348,pcx,pcx,1,,,,,neither,pcx,,,,neither
+349,pdb,pdb,1,,,,,neither,pdb,,,,neither
+350,pdf,pdf,1,,,,,neither,pdf,,,,neither
+351,pds,pds,1,pds,pds,pds,estimated,same label,pds,pds,pds,pds,same label
+352,pf,pf,1,,,,,neither,pf,,,,neither
+353,pfx,pfx,1,,,,,neither,pfx,,,,neither
+354,dump,pgdump,1,,,,,neither,dump,,,,neither
+355,plist,plist,1,plist,plist,,,fidentify only,plist,plist,plist,,fidentify only
+356,plr,plr,1,plr,plr,plr,structural,same label,plr,plr,plr,plr,same label
+357,plt,plt,1,plt,plt,plt,estimated,same label,plt,plt,plt,plt,same label
+358,png,jng,1,,,,,neither,png,,,,neither
+359,png,mng,1,,,,,neither,png,,,,neither
+360,png,png,1,,,,,neither,png,,,,neither
+361,pnm,pbm,1,,,,,neither,pnm,,,,neither
+362,pnm,pgm,1,,,,,neither,pnm,,,,neither
+363,pnm,ppm,1,,,,,neither,pnm,,,,neither
+364,pnm,pbm,1,,,,,neither,pnm,,,,neither
+365,pnm,pgm,1,,,,,neither,pnm,,,,neither
+366,pnm,ppm,1,,,,,neither,pnm,,,,neither
+367,prc,prc,1,dovecot,,prc,estimated,different label,prc,prc,prc,prc,same label
+368,prd,prd,1,,,,,neither,prd,,,,neither
+369,prt,prt,1,prt,,,,fidentify only,prt,prt,,,neither
+370,ps,ps,1,ps,,,,fidentify only,ps,ps,,,neither
+371,psb,psb,1,,,,,neither,psb,,,,neither
+372,psd,psd,1,,,,,neither,psd,,,,neither
+373,psf,psf,1,psf,psf,psf,structural,same label,psf,psf,psf,psf,same label
+374,psp,psp,1,,,,,neither,psp,,,,neither
+375,pst,pst,1,,,,,neither,pst,,,,neither
+376,pst,dbx,1,,,,,neither,pst,,,,neither
+377,pst,wab,1,wab,wab,wab,estimated,same label,pst,wab,wab,wab,same label
+378,ptb,ptb,1,,,,,neither,ptb,,,,neither
+379,ptf,ptf,1,,,,,neither,ptf,,,,neither
+380,pyc,pyc,1,,,,,neither,pyc,,,,neither
+381,pyc,pyc,1,,,,,neither,pyc,,,,neither
+382,pyc,pyc,1,,,,,neither,pyc,,,,neither
+383,pyc,pyc,1,,,,,neither,pyc,,,,neither
+384,pyc,pyc,1,,,,,neither,pyc,,,,neither
+385,pyc,pyc,1,,,,,neither,pyc,,,,neither
+386,pyc,pyc,1,,,,,neither,pyc,,,,neither
+387,pyc,pyc,1,,,,,neither,pyc,,,,neither
+388,pyc,pyc,1,,,,,neither,pyc,,,,neither
+389,pyc,pyc,1,,,,,neither,pyc,,,,neither
+390,pyc,pyc,1,,,,,neither,pyc,,,,neither
+391,pyc,pyc,1,,,,,neither,pyc,,,,neither
+392,pyc,pyc,1,,,,,neither,pyc,,,,neither
+393,pyc,pyc,1,,,,,neither,pyc,,,,neither
+394,pzf,pzf,1,pzf,,,,fidentify only,pzf,pzf,,,neither
+395,pzh,pzh,1,dovecot,,pzh,estimated,different label,pzh,pzh,pzh,pzh,same label
+396,qbb,qbb,1,,,,,neither,qbb,,,,neither
+397,qbb,qbb,1,,,,,neither,qbb,,,,neither
+398,qbb,qbw,1,,,,,neither,qbb,,,,neither
+399,qbb,qbw2,1,,,,,neither,qbb,,,,neither
+400,qdf,qdf,1,qdf,qdf,qdf,estimated,same label,qdf,qdf,qdf,qdf,same label
+401,qkt,qkt,1,qkt,qkt,qkt,estimated,same label,qkt,qkt,qkt,qkt,same label
+402,qxd,qxd,1,qxd,qxd,qxd,estimated,same label,qxd,qxd,qxd,qxd,same label
+403,qxd,qxp,1,qxp,qxp,,,fidentify only,qxd,qxp,qxp,,fidentify only
+404,qxd,qxp,1,qxp,qxp,,,fidentify only,qxd,qxp,qxp,,fidentify only
+405,r3d,r3d,1,,,,,neither,r3d,,,,neither
+406,r3d,r3d_v2,1,,,,,neither,r3d,,,,neither
+407,ra,ra,1,,,,,neither,ra,,,,neither
+408,raf,raf,1,,,,,neither,raf,,,,neither
+409,rar,rar15fmt,1,rar,,,,fidentify only,rar,rar,,,neither
+410,rar,rar50fmt,1,rar,,,,fidentify only,rar,rar,,,neither
+411,raw,raw,1,raw,raw,raw,estimated,same label,raw,raw,raw,raw,same label
+412,rdc,rdc,1,rdc,rdc,rdc,estimated,same label,rdc,rdc,rdc,rdc,same label
+413,reg,reg_nt,1,reg,reg,reg,estimated,same label,reg,reg,reg,reg,same label
+414,reg,reg_9x,1,,,,,neither,reg,,,,neither
+415,res,res,1,res,res,res,estimated,same label,res,res,res,res,same label
+416,rfp,rfp,1,rfp,rfp,rfp,estimated,same label,rfp,rfp,rfp,rfp,same label
+417,riff,riff,1,,,,,neither,riff,,,,neither
+418,riff,rifx,1,,,,,neither,riff,,,,neither
+419,rvl,rvl,1,,,,,neither,rvl,,,,neither
+420,rm,rm,1,,,,,neither,rm,,,,neither
+421,rns,rns,1,rns,rns,rns,estimated,same label,rns,rns,rns,rns,same label
+422,rpm,rpm,1,,,,,neither,rpm,,,,neither
+423,rw2,rw2,1,,,,,neither,rw2,,,,neither
+424,rx2,rx2,1,,,,,neither,rx2,,,,neither
+425,save,save,1,save,save,save,estimated,same label,save,save,save,save,same label
+426,sdsk,sdsk,1,sdsk,sdsk,sdsk,estimated,same label,sdsk,sdsk,sdsk,sdsk,same label
+427,sdw,sdw,1,sdw,sdw,sdw,estimated,same label,sdw,sdw,sdw,sdw,same label
+428,ses,ses,1,ses,ses,ses,estimated,same label,ses,ses,ses,ses,same label
+429,sgcta,sgcta,1,sgcta,sgcta,sgcta,estimated,same label,sgcta,sgcta,sgcta,sgcta,same label
+430,shn,shn,1,shn,shn,shn,estimated,same label,shn,shn,shn,shn,same label
+431,shp,shp,1,,,,,neither,shp,,,,neither
+432,sib,sib,1,sib,sib,sib,estimated,same label,sib,sib,sib,sib,same label
+433,sit,sit,1,sit,sit,sit,estimated,same label,sit,sit,sit,sit,same label
+434,skd,skd,1,skd,skd,skd,estimated,same label,skd,skd,skd,skd,same label
+435,skp,skp,1,skp,skp,skp,estimated,same label,skp,skp,skp,skp,same label
+436,snag,snag,1,snag,,,,fidentify only,snag,snag,,,neither
+437,snz,snz,1,,,,,neither,snz,,,,neither
+438,snz,snz,1,,,,,neither,snz,,,,neither
+439,sp3,sp3,1,,,,,neither,sp3,,,,neither
+440,sp3,sp3,1,,,,,neither,sp3,,,,neither
+441,spe,spe,1,dovecot,,,,fidentify only,spe,,,,neither
+442,spf,spf,1,spf,,,,fidentify only,spf,spf,,,neither
+443,sav,spss,1,sav,sav,sav,estimated,same label,sav,sav,sav,sav,same label
+444,sqlite,sqlite,1,,,,,neither,sqlite,,,,neither
+445,sqm,sqm,1,sqm,sqm,sqm,estimated,same label,sqm,sqm,sqm,sqm,same label
+446,steuer2014,steuer,1,steuer2014,steuer2014,steuer2014,estimated,same label,steuer2014,steuer2014,steuer2014,steuer2014,same label
+447,stl,stl,1,,,,,neither,stl,,,,neither
+448,studio,studio,1,studio,studio,studio,structural,same label,studio,studio,studio,studio,same label
+449,sit,stuffit,1,sit,sit,sit,estimated,same label,sit,sit,sit,sit,same label
+450,swf,swfc,1,,,,,neither,swf,,,,neither
+451,swf,swf,1,,,,,neither,swf,,,,neither
+452,swf,swfz,1,,,,,neither,swf,,,,neither
+453,tar,tar,1,dovecot,,,,fidentify only,tar,tar,tar,,fidentify only
+454,tar,tar,1,dovecot,,,,fidentify only,tar,tar,tar,,fidentify only
+455,tax,tax,1,tax,tax,tax,estimated,same label,tax,tax,tax,tax,same label
+456,tg,tg,1,tg,tg,tg,estimated,same label,tg,tg,tg,tg,same label
+457,tib,tib,1,tib,tib,tib,estimated,same label,tib,tib,tib,tib,same label
+458,tib,tib2,1,tib,tib,tib,estimated,same label,tib,tib,tib,tib,same label
+459,tif,tiff_be,1,,,,,neither,tif,,,,neither
+460,tif,tiff_le,1,,,,,neither,tif,,,,neither
+461,tivo,tivo,1,,,,,neither,TiVo,,,,neither
+462,torrent,torrent,1,,,,,neither,torrent,,,,neither
+463,tph,tph,1,,,,,neither,tph,,,,neither
+464,tpl,tpl,1,tpl,tpl,tpl,estimated,same label,tpl,tpl,tpl,tpl,same label
+465,ts,m2t,1,,,,,neither,ts,,,,neither
+466,ts,m2ts,1,,,,,neither,ts,,,,neither
+467,ttf,ttf,1,,,,,neither,ttf,,,,neither
+468,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
+469,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
+470,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
+471,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
+472,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
+473,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
+474,fasttxt,fasttxt,1,groovy,groovy,groovy,estimated,same label,tx?,,,,neither
+475,fasttxt,fasttxt,1,pl,pl,pl,estimated,same label,tx?,,,,neither
+476,fasttxt,fasttxt,1,php,php,php,estimated,same label,tx?,,,,neither
+477,fasttxt,fasttxt,1,py,py,py,estimated,same label,tx?,,,,neither
+478,fasttxt,fasttxt,1,rb,rb,rb,estimated,same label,tx?,,,,neither
+479,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+480,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+481,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+482,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+483,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+484,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+485,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+486,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+487,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+488,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+489,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+490,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+491,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+492,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+493,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+494,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+495,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+496,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+497,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+498,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+499,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+500,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+501,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+502,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+503,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+504,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+505,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+506,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+507,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+508,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+509,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+510,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+511,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+512,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+513,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+514,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+515,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+516,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+517,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+518,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+519,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+520,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+521,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+522,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+523,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+524,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+525,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+526,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+527,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+528,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+529,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+530,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+531,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+532,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+533,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+534,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+535,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+536,fasttxt,dc,1,,,,,neither,tx?,,,,neither
+537,fasttxt,ers,1,ers,,,,fidentify only,tx?,ers,,,neither
+538,fasttxt,html,1,html,html,,,fidentify only,tx?,html,html,,fidentify only
+539,fasttxt,html,1,,,,,neither,tx?,,,,neither
+540,fasttxt,html,1,,,,,neither,tx?,,,,neither
+541,fasttxt,ics,1,,,,,neither,tx?,,,,neither
+542,fasttxt,thunderbird,1,,,,,neither,tx?,,,,neither
+543,fasttxt,mbox,1,,,,,neither,tx?,,,,neither
+544,fasttxt,mbox,1,,,,,neither,tx?,,,,neither
+545,fasttxt,mbox,1,,,,,neither,tx?,,,,neither
+546,fasttxt,mbox,1,,,,,neither,tx?,,,,neither
+547,fasttxt,mbox,1,,,,,neither,tx?,,,,neither
+548,fasttxt,mbox,1,,,,,neither,tx?,,,,neither
+549,fasttxt,mbox,1,,,,,neither,tx?,,,,neither
+550,fasttxt,perlm,1,,,,,neither,tx?,,,,neither
+551,fasttxt,perlm,1,,,,,neither,tx?,,,,neither
+552,fasttxt,rtf,1,,,,,neither,tx?,,,,neither
+553,fasttxt,smil,1,smil,,,,fidentify only,tx?,smil,,,neither
+554,fasttxt,stl,1,,,,,neither,tx?,,,,neither
+555,fasttxt,xml,1,xml,,,,fidentify only,tx?,xml,,,neither
+556,fasttxt,xml_utf8,1,xml,,,,fidentify only,tx?,xml,,,neither
+557,fasttxt,xml_utf16,1,xml,xml,,,fidentify only,tx?,xml,xml,,fidentify only
+558,fasttxt,vbm,1,vbm,,,,fidentify only,tx?,vbm,,,neither
+559,fasttxt,ttd,1,,,,,neither,tx?,,,,neither
+560,fasttxt,xmp,1,,,,,neither,tx?,,,,neither
+561,fasttxt,svg,1,svg,,,,fidentify only,tx?,svg,,,neither
+562,fasttxt,mol2,1,mol2,mol2,,,fidentify only,tx?,mol2,mol2,,fidentify only
+563,txt,txt,1,,,,,neither,txt,,,,neither
+564,txt,txt,1,,,,,neither,txt,,,,neither
+565,txt,txt,1,,,,,neither,txt,,,,neither
+566,txt,txt,1,,,,,neither,txt,,,,neither
+567,txt,txt,1,,,,,neither,txt,,,,neither
+568,txt,txt,1,,,,,neither,txt,,,,neither
+569,txt,txt,1,,,,,neither,txt,,,,neither
+570,txt,txt,1,,,,,neither,txt,,,,neither
+571,txt,txt,1,,,,,neither,txt,,,,neither
+572,txt,txt,1,,,,,neither,txt,,,,neither
+573,txt,txt,1,,,,,neither,txt,,,,neither
+574,txt,txt,1,,,,,neither,txt,,,,neither
+575,txt,txt,1,,,,,neither,txt,,,,neither
+576,txt,txt,1,,,,,neither,txt,,,,neither
+577,txt,txt,1,,,,,neither,txt,,,,neither
+578,txt,txt,1,,,,,neither,txt,,,,neither
+579,txt,txt,1,,,,,neither,txt,,,,neither
+580,txt,txt,1,,,,,neither,txt,,,,neither
+581,txt,txt,1,,,,,neither,txt,,,,neither
+582,txt,txt,1,,,,,neither,txt,,,,neither
+583,txt,txt,1,,,,,neither,txt,,,,neither
+584,txt,txt,1,,,,,neither,txt,,,,neither
+585,txt,txt,1,,,,,neither,txt,,,,neither
+586,txt,txt,1,,,,,neither,txt,,,,neither
+587,txt,txt,1,,,,,neither,txt,,,,neither
+588,txt,txt,1,,,,,neither,txt,,,,neither
+589,txt,txt,1,,,,,neither,txt,,,,neither
+590,txt,txt,1,,,,,neither,txt,,,,neither
+591,txt,txt,1,,,,,neither,txt,,,,neither
+592,txt,txt,1,,,,,neither,txt,,,,neither
+593,txt,txt,1,,,,,neither,txt,,,,neither
+594,txt,txt,1,,,,,neither,txt,,,,neither
+595,txt,txt,1,,,,,neither,txt,,,,neither
+596,txt,txt,1,,,,,neither,txt,,,,neither
+597,txt,txt,1,,,,,neither,txt,,,,neither
+598,txt,txt,1,,,,,neither,txt,,,,neither
+599,txt,txt,1,,,,,neither,txt,,,,neither
+600,txt,txt,1,,,,,neither,txt,,,,neither
+601,txt,txt,1,,,,,neither,txt,,,,neither
+602,txt,txt,1,,,,,neither,txt,,,,neither
+603,txt,txt,1,,,,,neither,txt,,,,neither
+604,txt,txt,1,,,,,neither,txt,,,,neither
+605,txt,txt,1,,,,,neither,txt,,,,neither
+606,txt,txt,1,,,,,neither,txt,,,,neither
+607,txt,txt,1,,,,,neither,txt,,,,neither
+608,txt,txt,1,,,,,neither,txt,,,,neither
+609,txt,txt,1,,,,,neither,txt,,,,neither
+610,txt,txt,1,,,,,neither,txt,,,,neither
+611,txt,txt,1,,,,,neither,txt,,,,neither
+612,txt,txt,1,,,,,neither,txt,,,,neither
+613,txt,txt,1,,,,,neither,txt,,,,neither
+614,txt,txt,1,,,,,neither,txt,,,,neither
+615,txt,txt,1,,,,,neither,txt,,,,neither
+616,txt,txt,1,,,,,neither,txt,,,,neither
+617,txt,txt,1,,,,,neither,txt,,,,neither
+618,txt,txt,1,,,,,neither,txt,,,,neither
+619,txt,txt,1,,,,,neither,txt,,,,neither
+620,txt,txt,1,,,,,neither,txt,,,,neither
+621,txt,txt,1,,,,,neither,txt,,,,neither
+622,txt,txt,1,,,,,neither,txt,,,,neither
+623,txt,txt,1,,,,,neither,txt,,,,neither
+624,txt,txt,1,,,,,neither,txt,,,,neither
+625,txt,txt,1,,,,,neither,txt,,,,neither
+626,txt,txt,1,,,,,neither,txt,,,,neither
+627,txt,txt,1,,,,,neither,txt,,,,neither
+628,txt,txt,1,,,,,neither,txt,,,,neither
+629,txt,txt,1,,,,,neither,txt,,,,neither
+630,txt,txt,1,,,,,neither,txt,,,,neither
+631,txt,txt,1,,,,,neither,txt,,,,neither
+632,txt,txt,1,,,,,neither,txt,,,,neither
+633,txt,txt,1,,,,,neither,txt,,,,neither
+634,txt,txt,1,,,,,neither,txt,,,,neither
+635,txt,txt,1,,,,,neither,txt,,,,neither
+636,txt,txt,1,,,,,neither,txt,,,,neither
+637,txt,txt,1,,,,,neither,txt,,,,neither
+638,txt,txt,1,,,,,neither,txt,,,,neither
+639,txt,txt,1,,,,,neither,txt,,,,neither
+640,txt,txt,1,,,,,neither,txt,,,,neither
+641,txt,txt,1,,,,,neither,txt,,,,neither
+642,txt,txt,1,,,,,neither,txt,,,,neither
+643,txt,txt,1,,,,,neither,txt,,,,neither
+644,txt,txt,1,,,,,neither,txt,,,,neither
+645,txt,txt,1,,,,,neither,txt,,,,neither
+646,txt,txt,1,,,,,neither,txt,,,,neither
+647,txt,txt,1,,,,,neither,txt,,,,neither
+648,txt,txt,1,,,,,neither,txt,,,,neither
+649,txt,txt,1,,,,,neither,txt,,,,neither
+650,txt,txt,1,,,,,neither,txt,,,,neither
+651,txt,txt,1,,,,,neither,txt,,,,neither
+652,txt,txt,1,,,,,neither,txt,,,,neither
+653,txt,txt,1,,,,,neither,txt,,,,neither
+654,txt,txt,1,,,,,neither,txt,,,,neither
+655,txt,txt,1,,,,,neither,txt,,,,neither
+656,txt,txt,1,,,,,neither,txt,,,,neither
+657,txt,txt,1,,,,,neither,txt,,,,neither
+658,txt,txt,1,,,,,neither,txt,,,,neither
+659,txt,txt,1,,,,,neither,txt,,,,neither
+660,txt,txt,1,,,,,neither,txt,,,,neither
+661,txt,txt,1,,,,,neither,txt,,,,neither
+662,txt,txt,1,,,,,neither,txt,,,,neither
+663,txt,txt,1,,,,,neither,txt,,,,neither
+664,txt,txt,1,,,,,neither,txt,,,,neither
+665,txt,txt,1,,,,,neither,txt,,,,neither
+666,txt,txt,1,,,,,neither,txt,,,,neither
+667,txt,txt,1,,,,,neither,txt,,,,neither
+668,txt,txt,1,,,,,neither,txt,,,,neither
+669,txt,txt,1,,,,,neither,txt,,,,neither
+670,txt,txt,1,,,,,neither,txt,,,,neither
+671,txt,txt,1,,,,,neither,txt,,,,neither
+672,txt,txt,1,,,,,neither,txt,,,,neither
+673,txt,txt,1,,,,,neither,txt,,,,neither
+674,txt,txt,1,,,,,neither,txt,,,,neither
+675,txt,txt,1,,,,,neither,txt,,,,neither
+676,txt,txt,1,,,,,neither,txt,,,,neither
+677,txt,txt,1,,,,,neither,txt,,,,neither
+678,txt,txt,1,,,,,neither,txt,,,,neither
+679,txt,txt,1,,,,,neither,txt,,,,neither
+680,txt,txt,1,,,,,neither,txt,,,,neither
+681,txt,txt,1,,,,,neither,txt,,,,neither
+682,txt,txt,1,,,,,neither,txt,,,,neither
+683,txt,txt,1,,,,,neither,txt,,,,neither
+684,txt,txt,1,,,,,neither,txt,,,,neither
+685,txt,txt,1,,,,,neither,txt,,,,neither
+686,txt,txt,1,,,,,neither,txt,,,,neither
+687,txt,txt,1,,,,,neither,txt,,,,neither
+688,txt,txt,1,,,,,neither,txt,,,,neither
+689,txt,txt,1,,,,,neither,txt,,,,neither
+690,txt,txt,1,,,,,neither,txt,,,,neither
+691,txt,txt,1,,,,,neither,txt,,,,neither
+692,txt,txt,1,,,,,neither,txt,,,,neither
+693,txt,txt,1,,,,,neither,txt,,,,neither
+694,txt,txt,1,,,,,neither,txt,,,,neither
+695,txt,txt,1,,,,,neither,txt,,,,neither
+696,txt,txt,1,,,,,neither,txt,,,,neither
+697,txt,txt,1,,,,,neither,txt,,,,neither
+698,txt,txt,1,,,,,neither,txt,,,,neither
+699,txt,txt,1,,,,,neither,txt,,,,neither
+700,txt,txt,1,,,,,neither,txt,,,,neither
+701,txt,txt,1,,,,,neither,txt,,,,neither
+702,txt,txt,1,,,,,neither,txt,,,,neither
+703,txt,txt,1,,,,,neither,txt,,,,neither
+704,txt,txt,1,,,,,neither,txt,,,,neither
+705,txt,txt,1,,,,,neither,txt,,,,neither
+706,txt,txt,1,,,,,neither,txt,,,,neither
+707,txt,txt,1,,,,,neither,txt,,,,neither
+708,txt,txt,1,,,,,neither,txt,,,,neither
+709,txt,txt,1,,,,,neither,txt,,,,neither
+710,txt,txt,1,,,,,neither,txt,,,,neither
+711,txt,txt,1,,,,,neither,txt,,,,neither
+712,txt,txt,1,,,,,neither,txt,,,,neither
+713,txt,txt,1,,,,,neither,txt,,,,neither
+714,txt,txt,1,,,,,neither,txt,,,,neither
+715,txt,txt,1,,,,,neither,txt,,,,neither
+716,txt,txt,1,,,,,neither,txt,,,,neither
+717,txt,txt,1,,,,,neither,txt,,,,neither
+718,txt,txt,1,,,,,neither,txt,,,,neither
+719,txt,txt,1,,,,,neither,txt,,,,neither
+720,txt,txt,1,,,,,neither,txt,,,,neither
+721,txt,txt,1,,,,,neither,txt,,,,neither
+722,txt,txt,1,,,,,neither,txt,,,,neither
+723,txt,txt,1,,,,,neither,txt,,,,neither
+724,txt,txt,1,,,,,neither,txt,,,,neither
+725,txt,txt,1,,,,,neither,txt,,,,neither
+726,txt,txt,1,,,,,neither,txt,,,,neither
+727,txt,txt,1,,,,,neither,txt,,,,neither
+728,txt,txt,1,,,,,neither,txt,,,,neither
+729,txt,txt,1,,,,,neither,txt,,,,neither
+730,tz,tz,1,tz,tz,tz,estimated,same label,tz,tz,tz,tz,same label
+731,tz,tz,1,tz,tz,tz,estimated,same label,tz,tz,tz,tz,same label
+732,v2i,v2i,1,,,,,neither,v2i,,,,neither
+733,vault,vault,1,vault,vault,,,fidentify only,vault,vault,vault,,fidentify only
+734,vdi,vdi,1,dovecot,,,,fidentify only,vdi,,,,neither
+735,vdj,vdj,1,vdj,vdj,vdj,estimated,same label,vdj,vdj,vdj,vdj,same label
+736,veg,veg,1,,,,,neither,veg,,,,neither
+737,vfb,vfb,1,vfb,,,,fidentify only,vfb,vfb,,,neither
+738,vib,vib,1,vib,vib,vib,estimated,same label,vib,vib,vib,vib,same label
+739,vmdk,vmdk3,1,,,,,neither,vmdk,,,,neither
+740,vmdk,vmdk4,1,,,,,neither,vmdk,,,,neither
+741,vmdk,vmdk4,1,,,,,neither,vmdk,,,,neither
+742,vmdk,vmdk4,1,,,,,neither,vmdk,,,,neither
+743,vmg,vmg,1,vmg,,,,fidentify only,vmg,vmg,,,neither
+744,wad,wad,1,,,,,neither,wad,,,,neither
+745,wad,wad,1,,,,,neither,wad,,,,neither
+746,wallet,wallet,1,wallet,wallet,wallet,estimated,same label,wallet,wallet,wallet,wallet,same label
+747,wallet,wallet,1,,,wallet,estimated,Rescue only,wallet,,,wallet,Rescue only
+748,wallet,wallet,1,,,wallet,estimated,Rescue only,wallet,,,wallet,Rescue only
+749,wdp,wdp,1,,,,,neither,wdp,,,,neither
+750,wee,wee,1,,,,,neither,wee,,,,neither
+751,wim,wim,1,,,,,neither,wim,,,,neither
+752,win,win,1,win,win,win,estimated,same label,win,win,win,win,same label
+753,wks,wks,1,wks,wks,wks,estimated,same label,wks,wks,wks,wks,same label
+754,wks,wk4,1,wk4,wk4,wk4,estimated,same label,wks,wk4,wk4,wk4,same label
+755,wld,wld,1,,,,,neither,wld,,,,neither
+756,wmf,wmf_placeable,1,,,,,neither,wmf,,,,neither
+757,wmf,wmf,1,,,,,neither,wmf,,,,neither
+758,wnk,wnk,1,wnk,wnk,wnk,estimated,same label,wnk,wnk,wnk,wnk,same label
+759,woff,woff,1,,,,,neither,woff,,,,neither
+760,wpb,wpb,1,wpb,wpb,wpb,estimated,same label,wpb,wpb,wpb,wpb,same label
+761,wpd,wpd,1,,,,,neither,wpd,,,,neither
+762,wtv,wtv,1,,,,,neither,wtv,,,,neither
+763,wv,wv,1,,,,,neither,wv,,,,neither
+764,x3f,x3f,1,,,,,neither,x3f,,,,neither
+765,x3i,x3i,1,x3i,x3i,x3i,estimated,same label,x3i,x3i,x3i,x3i,same label
+766,x4a,ysfc100,1,dovecot,,,,fidentify only,x4a,,,,neither
+767,xar,xar,1,,,,,neither,xar,,,,neither
+768,xcf,xcf,1,,,,,neither,xcf,,,,neither
+769,xcf,xcf,1,,,,,neither,xcf,,,,neither
+770,xcf,xcf,1,,,,,neither,xcf,,,,neither
+771,xfi,xfi,1,xfi,xfi,xfi,estimated,same label,xfi,xfi,xfi,xfi,same label
+772,xfs,xfs_sb,1,,,,,neither,xfs,,,,neither
+773,xfs,header_save_xfs,1,xfs,xfs,xfs,estimated,same label,xfs,xfs,xfs,xfs,same label
+774,xfs,header_save_xfs,1,xfs,xfs,xfs,estimated,same label,xfs,xfs,xfs,xfs,same label
+775,xfs,header_save_xfs,1,xfs,xfs,xfs,estimated,same label,xfs,xfs,xfs,xfs,same label
+776,xfs,header_save_xfs,1,xfs,xfs,xfs,estimated,same label,xfs,xfs,xfs,xfs,same label
+777,xfs,header_save_xfs,1,xfs,xfs,xfs,estimated,same label,xfs,xfs,xfs,xfs,same label
+778,xfs,xfs_inode,1,,,,,neither,xfs,,,,neither
+779,xm,xm,1,xm,,,,fidentify only,xm,xm,,,neither
+780,xml,xml,1,xml,xml,xml,estimated,same label,xml,xml,xml,xml,same label
+781,xsv,xsv,1,xsv,,,,fidentify only,xsv,xsv,,,neither
+782,xpt,xpt,1,,,,,neither,xpt,,,,neither
+783,xv,xv,1,,,,,neither,xv,,,,neither
+784,xz,xz,1,xz,,,,fidentify only,xz,xz,,,neither
+785,z2d,z2d,1,,,,,neither,z2d,,,,neither
+786,zcode,zcode,1,zcode,zcode,zcode,estimated,same label,zcode,zcode,zcode,zcode,same label
+787,zip,zip,1,,,,,neither,zip,,,,neither
+788,zip,winzip,1,zip,,,,fidentify only,zip,zip,,,neither
+789,zpr,zpr,1,,,,,neither,zpr,,,,neither
