@@ -83,7 +83,10 @@ impl Output {
         extent: &Extent,
         progress: impl FnMut(u64),
     ) -> io::Result<Finding> {
-        if extent.size == 0 || extent.size > v.len() {
+        if extent.size == 0
+            || extent.size > v.len()
+            || (!v.runs().is_empty() && extent.size != v.len())
+        {
             return Err(invalid("invalid extent"));
         }
         let mut finding = Finding {
@@ -91,23 +94,14 @@ impl Output {
             size: extent.size,
             extension: extent.extension.clone(),
             integrity: extent.integrity,
-            fragments: if let Some(gap) = v.gap() {
-                if gap.split >= extent.size {
-                    return Err(invalid("unused second fragment"));
-                }
-                vec![
-                    Fragment {
-                        offset,
-                        size: gap.split,
-                    },
-                    Fragment {
-                        offset: offset + gap.split + gap.skip,
-                        size: extent.size - gap.split,
-                    },
-                ]
-            } else {
-                Vec::new()
-            },
+            fragments: v
+                .runs()
+                .iter()
+                .map(|r| Fragment {
+                    offset: offset + r.offset,
+                    size: r.size,
+                })
+                .collect(),
             sha256: None,
             filename: None,
             prediction: self
@@ -121,7 +115,7 @@ impl Output {
                 offset,
                 &extent.extension,
                 extent.integrity,
-                v.gap().is_some(),
+                !v.runs().is_empty(),
             )?;
             let mut tmp = tempfile::NamedTempFile::new_in(&*dir)?;
             let (hash, size) = copy_reporting(v.clone().take(extent.size), &mut tmp, progress)?;
@@ -222,22 +216,39 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
         };
         let physical_end = match f.fragments.as_slice() {
             [] => end(f.offset, f.size)?,
-            [a, b]
-                if a.offset == f.offset
-                    && a.size > 0
-                    && b.size > 0
-                    && a.size.checked_add(b.size) == Some(f.size)
-                    && matches!(f.integrity, Integrity::Checksum | Integrity::Structural) =>
+            runs if (2..=fragments::MAX_RUNS).contains(&runs.len())
+                && runs[0].offset == f.offset
+                && matches!(f.integrity, Integrity::Checksum | Integrity::Structural) =>
             {
-                let gap = b
-                    .offset
-                    .checked_sub(end(a.offset, a.size)?)
-                    .filter(|&n| n > 0)
-                    .ok_or_else(|| invalid("invalid fragment order"))?;
-                alignment |= a.size | gap;
-                largest_gap = largest_gap.max(gap);
+                let mut size = 0;
+                let mut max = 0;
+                for (i, run) in runs.iter().enumerate() {
+                    let stop = end(run.offset, run.size)?;
+                    if run.size == 0
+                        || run.offset < f.offset
+                        || runs[..i]
+                            .iter()
+                            .any(|p| p.offset < stop && p.offset + p.size > run.offset)
+                    {
+                        return Err(invalid("invalid or overlapping fragment"));
+                    }
+                    if i > 0 {
+                        let prev = &runs[i - 1];
+                        let jump = run.offset.abs_diff(prev.offset + prev.size);
+                        if jump == 0 {
+                            return Err(invalid("adjacent fragments must be merged"));
+                        }
+                        alignment |= prev.size | jump;
+                        largest_gap = largest_gap.max(jump);
+                    }
+                    size = end(size, run.size)?;
+                    max = max.max(stop);
+                }
+                if size != f.size {
+                    return Err(invalid("inconsistent fragment sizes"));
+                }
                 fragmented += 1;
-                end(b.offset, b.size)?
+                max
             }
             _ => return Err(invalid("inconsistent manifest fragments")),
         };

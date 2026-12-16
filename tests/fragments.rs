@@ -73,13 +73,24 @@ fn jpeg() -> Vec<u8> {
 }
 
 fn ogg() -> Vec<u8> {
+    ogg_pages(&[3072, 32])
+}
+
+fn ogg_pages(lengths: &[usize]) -> Vec<u8> {
     let mut file = Vec::new();
-    for (seq, flags, n) in [(0, 2, 3072), (1, 4, 32)] {
+    for (seq, &n) in lengths.iter().enumerate() {
+        let flags = if seq == 0 {
+            2
+        } else if seq + 1 == lengths.len() {
+            4
+        } else {
+            0
+        };
         let mut b = vec![0; 27];
         b[..5].copy_from_slice(b"OggS\x00");
         b[5] = flags;
         b[14] = 9;
-        b[18] = seq;
+        b[18..22].copy_from_slice(&(seq as u32).to_le_bytes());
         b[26] = (n / 255 + 1) as u8;
         b.extend(vec![255; n / 255]);
         b.push((n % 255) as u8);
@@ -485,5 +496,286 @@ fn an_oversize_crc_search_does_not_hide_later_files() -> io::Result<()> {
         (1, 1, 0)
     );
     assert_eq!(hits[0].offset, 9_001_024);
+    Ok(())
+}
+
+/// Place logical runs by their first block. Keep physical slack to
+/// distinguish end-of-image effects from genuine checksum evidence.
+fn scatter(raw: &[u8], starts: &[(usize, usize)], unit: usize) -> (Vec<u8>, Vec<Fragment>) {
+    let mut image = Vec::new();
+    let mut runs = Vec::new();
+    for (i, &(logical, physical)) in starts.iter().enumerate() {
+        let next = starts.get(i + 1).map_or(raw.len(), |p| p.0 * unit);
+        let data = &raw[logical * unit..next];
+        let start = physical * unit;
+        let end = start + data.len();
+        image.resize(image.len().max(end), 0x55);
+        assert!(image[start..end].iter().all(|b| *b == 0x55));
+        image[start..end].copy_from_slice(data);
+        runs.push(Fragment {
+            offset: start as u64,
+            size: data.len() as u64,
+        });
+    }
+    (image, runs)
+}
+
+#[test]
+fn multiple_jumps_within_one_record_recover_exact_bytes() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let random = noise(2917);
+    let redundant = noise(1800).repeat(4);
+    for (i, (key, raw)) in [
+        ("png", png(&[], 3255)),
+        ("ogg", ogg()),
+        ("gz", gzip(&random)),
+        ("zip", zip(&random, false)),
+        ("zip", zip(&random, true)),
+        ("gz", gzip(&redundant)),
+        ("zip", zip(&redundant, true)),
+        ("jpg", jpeg()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dst = tmp.path().join(i.to_string());
+        let starts: &[(usize, usize)] = if raw.len() > 2500 {
+            &[(0, 0), (1, 4), (2, 1), (4, 6)]
+        } else {
+            &[(0, 0), (1, 4), (2, 1)]
+        };
+        let (image, mut expected) = scatter(&raw, starts, 512);
+        fs::write(&path, [&[7; 131][..], &image].concat())?;
+        for r in &mut expected {
+            r.offset += 131;
+        }
+        let opts = Options {
+            offset: 131,
+            max_file_size: raw.len() as u64,
+            ..options(key)
+        };
+        let (stats, files) = scan(&path, Some(&dst), &opts)?;
+        assert_eq!(stats.fragmented, 1, "case {i} {key} {stats:?} {files:?}");
+        assert_eq!(files[0].fragments, expected, "case {i} {key}");
+        assert_eq!(
+            fs::read(dst.join(files[0].filename.as_ref().unwrap()))?,
+            raw
+        );
+        assert!(verify(&dst)?.ok());
+        let (_, dry) = scan(
+            &path,
+            None,
+            &Options {
+                threads: 1,
+                chunk_size: 8192,
+                ..opts.clone()
+            },
+        )?;
+        assert_eq!(dry[0].fragments, expected);
+        assert_eq!(
+            scan(
+                &path,
+                None,
+                &Options {
+                    max_file_size: raw.len() as u64 - 1,
+                    ..opts
+                }
+            )?
+            .0
+            .fragmented,
+            0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn crc_chain_follows_multiple_records_without_a_fixed_file_depth() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let raw = png(&[], 53_100);
+    let mut starts = vec![(0, 0)];
+    for (index, byte) in (2048..52_000).step_by(5000).enumerate() {
+        starts.push((byte / 512, byte / 512 + index + 1));
+    }
+    let (mut image, expected) = scatter(&raw, &starts, 512);
+    fs::write(&path, &image)?;
+    let (stats, files) = scan(&path, None, &options("png"))?;
+    assert_eq!(stats.fragmented, 1, "{stats:?}");
+    assert_eq!(files[0].fragments, expected);
+    let end = image.len();
+    image[end - 18] ^= 0x40;
+    fs::write(&path, image)?;
+    assert_eq!(scan(&path, None, &options("png"))?.0.fragmented, 0);
+    Ok(())
+}
+
+#[test]
+fn ambiguous_multi_gap_paths_and_reused_sectors_are_rejected() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let raw = png(&[], 1380);
+    let (mut image, _) = scatter(&raw, &[(0, 0), (1, 3), (2, 5)], 512);
+    // Both paths require two jumps. The middle block appears twice.
+    image[1024..1536].copy_from_slice(&raw[512..1024]);
+    fs::write(&path, &image)?;
+    let (stats, files) = scan(&path, None, &options("png"))?;
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(stats.fragment_ambiguous, 1);
+    let mut repeated = noise(2100);
+    repeated.copy_within(512 - 41..1024 - 41, 1024 - 41);
+    let raw = png(&repeated, 8);
+    let mut image = raw.clone();
+    image[1024..1536].fill(0);
+    fs::write(&path, image)?;
+    assert_eq!(scan(&path, None, &options("png"))?.0.files, 0);
+    Ok(())
+}
+
+#[test]
+fn verify_reordered_manifest_checks_every_run_and_span() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let dst = tmp.path().join("out");
+    let raw = png(&[], 2140);
+    let (image, _) = scatter(&raw, &[(0, 0), (1, 6), (2, 1)], 512);
+    fs::write(&path, &image)?;
+    let (stats, files) = scan(&path, Some(&dst), &options("png"))?;
+    assert_eq!(stats.fragmented, 1);
+    let manifest = dst.join("manifest.jsonl");
+    for field in 0..6 {
+        let mut bad = files[0].clone();
+        match field {
+            0 => bad.fragments[1].offset += 512, // outside range, despite a valid last run
+            1 => bad.fragments[1].offset = 3 * 512, // overlaps final run
+            2 => bad.fragments[2].offset = 0,    // overlaps first run
+            3 => bad.fragments[1].offset -= 1,
+            4 => bad.fragments[2].size += 1,
+            _ => bad.fragments[2].offset = u64::MAX,
+        }
+        fs::write(&manifest, format!("{}\n", serde_json::to_string(&bad)?))?;
+        assert!(
+            !verify(&dst).is_ok_and(|report| report.ok()),
+            "case {field}"
+        );
+    }
+    fs::write(
+        &manifest,
+        format!("{}\n", serde_json::to_string(&files[0])?),
+    )?;
+    assert!(verify(&dst)?.ok());
+    let opts = Options {
+        length: Some(image.len() as u64 - 1),
+        ..options("png")
+    };
+    assert_eq!(scan(&path, None, &opts)?.0.fragmented, 0);
+    Ok(())
+}
+
+#[test]
+fn six_jumps_in_one_png_chunk_and_larger_allocation_units() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    for b in [512, 4096] {
+        let raw = png(&noise(6 * b + 50), 16);
+        let starts = [(0, 0), (1, 4), (2, 2), (3, 6), (4, 1), (5, 5), (6, 3)];
+        let (image, expected) = scatter(&raw, &starts, b);
+        fs::write(&path, &image)?;
+        let opts = Options {
+            fragment_block_size: b as u64,
+            max_file_size: raw.len() as u64,
+            ..options("png")
+        };
+        let (stats, hits) = scan(&path, None, &opts)?;
+        assert_eq!(stats.fragmented, 1, "{stats:?}");
+        assert_eq!(hits[0].fragments, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn every_reordered_run_suppresses_embedded_headers_only_within_its_bytes() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let inner = png(&[], 8);
+    let mut extra = noise(2700);
+    for i in [80, 600, 1150, 2200] {
+        extra[i..i + inner.len()].copy_from_slice(&inner);
+    }
+    let raw = png(&extra, 8);
+    let (mut image, _) = scatter(&raw, &[(0, 0), (1, 4), (2, 1), (4, 6)], 512);
+    image[1600..1600 + inner.len()].copy_from_slice(&inner);
+    fs::write(&path, &image)?;
+    let (stats, hits) = scan(&path, None, &options("png"))?;
+    assert_eq!(stats.files, 2, "{hits:?}");
+    assert_eq!(hits[1].offset, 1600);
+    let (all, _) = scan(
+        &path,
+        None,
+        &Options {
+            embedded: true,
+            ..options("png")
+        },
+    )?;
+    assert_eq!((all.files, all.fragmented), (6, 1));
+    Ok(())
+}
+
+#[test]
+fn search_stops_at_automatic_run_limit_without_publishing_a_prefix() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    for jumps in [127usize, 128] {
+        let raw = png(&[], (jumps * 5000) as u32);
+        let mut starts = vec![(0, 0)];
+        for i in 0..jumps {
+            let idx = (2048 + i * 5000) / 512;
+            starts.push((idx, idx + i + 1));
+        }
+        let (image, expected) = scatter(&raw, &starts, 512);
+        fs::write(&path, image)?;
+        let opts = Options {
+            chunk_size: 1 << 20,
+            ..options("png")
+        };
+        let (stats, files) = scan(&path, None, &opts)?;
+        if jumps == 127 {
+            assert_eq!(stats.fragmented, 1, "{stats:?}");
+            assert_eq!(files[0].fragments, expected);
+        } else {
+            assert!(files.is_empty(), "{stats:?}");
+            assert_eq!(stats.fragment_limited, 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn compressed_member_with_trailing_disk_contents() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let raw = gzip(&noise(1842).repeat(4));
+    let (mut image, expected) = scatter(&raw, &[(0, 0), (1, 3), (2, 7)], 512);
+    image.resize(64 << 10, 0x3a);
+    fs::write(&path, image)?;
+    let (stats, hits) = scan(&path, None, &options("gz"))?;
+    assert_eq!(stats.fragmented, 1, "{stats:?}");
+    assert_eq!(hits[0].fragments, expected);
+    Ok(())
+}
+
+#[test]
+fn reordered_ogg_chain_repairs_a_page_header_and_separate_payloads() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    // First page ends at byte 502. The second page header crosses
+    // block 1 and its body is split again at block 2.
+    let raw = ogg_pages(&[473, 1315, 1493, 256]);
+    let (image, expected) = scatter(&raw, &[(0, 0), (1, 6), (2, 1), (4, 8)], 512);
+    fs::write(&path, image)?;
+    let (stats, hits) = scan(&path, None, &options("ogg"))?;
+    assert_eq!(stats.fragmented, 1, "{stats:?}");
+    assert_eq!(hits[0].fragments, expected);
     Ok(())
 }

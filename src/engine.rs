@@ -343,11 +343,12 @@ struct Candidate {
     offset: u64,
     minimum: u64,
     extent: Extent,
-    gap: Option<fragments::Gap>,
+    runs: Vec<Fragment>,
 }
 
-// Only retain future runs. Hits arrive in ascending order and forward
-// gaps are bounded. A file in the gap remains eligible for recovery.
+// Only retain future runs. Hits arrive in ascending order even when
+// a fragmented file maps its later runs in reverse order. A file in
+// any gap remains eligible for recovery.
 #[derive(Default)]
 struct Coverage {
     until: u64,
@@ -364,14 +365,14 @@ impl Coverage {
         }
     }
 
-    fn insert(&mut self, offset: u64, size: u64, gap: Option<fragments::Gap>) {
-        if let Some(g) = gap {
-            self.until = self.until.max(offset + g.split);
-            let stop = offset + g.skip + size;
-            let next = self.future.entry(offset + g.split + g.skip).or_insert(stop);
+    fn insert(&mut self, offset: u64, size: u64, runs: &[Fragment]) {
+        self.until = self
+            .until
+            .max(offset + runs.first().map_or(size, |r| r.size));
+        for run in runs.iter().skip(1) {
+            let stop = offset + run.offset + run.size;
+            let next = self.future.entry(offset + run.offset).or_insert(stop);
             *next = (*next).max(stop);
-        } else {
-            self.until = self.until.max(offset + size);
         }
         self.advance(offset);
     }
@@ -403,12 +404,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         }
     }
 
-    fn publish(
-        &mut self,
-        offset: u64,
-        extent: Extent,
-        gap: Option<fragments::Gap>,
-    ) -> io::Result<()> {
+    fn publish(&mut self, offset: u64, extent: Extent, runs: Vec<Fragment>) -> io::Result<()> {
         if self.cancel.cancelled() {
             return Ok(());
         }
@@ -418,10 +414,10 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         if extent.size > self.opts.max_output_bytes - self.stats.bytes {
             return Err(invalid("max_output_bytes exceeded"));
         }
-        let view = match gap {
-            None => View::new(self.image, offset, extent.size, self.cancel)?,
-            Some(g) => View::new(self.image, offset, self.end - offset, self.cancel)?
-                .skipping(g, extent.size)?,
+        let view = if runs.is_empty() {
+            View::new(self.image, offset, extent.size, self.cancel)?
+        } else {
+            View::new(self.image, offset, self.end - offset, self.cancel)?.mapped(runs)?
         };
         let finding = self.output.publish(&view, offset, &extent, |done| {
             if self.last_progress.elapsed() >= Duration::from_millis(200) {
@@ -438,9 +434,9 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 Integrity::Checksum | Integrity::Structural
             )
         {
-            self.covered.insert(offset, extent.size, gap);
+            self.covered.insert(offset, extent.size, view.runs());
         }
-        self.stats.fragmented += u64::from(gap.is_some());
+        self.stats.fragmented += u64::from(!view.runs().is_empty());
         self.stats.files += 1;
         self.stats.bytes += extent.size;
         (self.event)(Event::Found(finding));
@@ -453,7 +449,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             if tail.extent.size < tail.minimum {
                 self.stats.rejected += 1;
             } else {
-                self.publish(tail.offset, tail.extent, None)?;
+                self.publish(tail.offset, tail.extent, Vec::new())?;
             }
         }
         Ok(())
@@ -510,7 +506,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                     Err(e) => return Err(e),
                     Ok(v) => (v.filter(|e| (minimum..=limit).contains(&e.size)), false),
                 };
-                let mut gap = None;
+                let mut runs = Vec::new();
                 if self.opts.fragments
                     && !variants::handles(sig)
                     && fragments::eligible(&sig.key, extent.is_some())
@@ -524,7 +520,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                     )? {
                         fragments::Outcome::Joined(e, g) => {
                             extent = Some(e);
-                            gap = Some(g);
+                            runs = g;
                         }
                         fragments::Outcome::Keep => {}
                         fragments::Outcome::Reject => extent = None,
@@ -554,7 +550,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                             offset,
                             minimum,
                             extent,
-                            gap: None,
+                            runs: Vec::new(),
                         });
                         continue;
                     }
@@ -563,7 +559,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         offset,
                         minimum,
                         extent,
-                        gap,
+                        runs,
                     }));
                 }
                 if !truncated || !self.opts.partial {
@@ -577,7 +573,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 text,
                 offset,
                 minimum,
-                gap: None,
+                runs: Vec::new(),
                 extent: Extent {
                     size: self
                         .covered
@@ -636,7 +632,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 Some(c) => match c.extent.integrity {
                     Integrity::Partial | Integrity::Estimated => self.pending = Some(c),
                     Integrity::Checksum | Integrity::Structural => {
-                        self.publish(offset, c.extent, c.gap)?
+                        self.publish(offset, c.extent, c.runs)?
                     }
                 },
             }

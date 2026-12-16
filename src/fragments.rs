@@ -1,7 +1,7 @@
-//! Single-gap carving. Every hypothesis reads the original image through a
+//! Bounded multi-run carving. Every hypothesis reads the original image through a
 //! logical View. Only fully validated, unique mappings reach the copy path.
 use crate::{
-    Extent, Options, View, extra,
+    Extent, Fragment, Options, View, extra,
     source::{BudgetExceeded, charge},
 };
 use std::{
@@ -10,9 +10,11 @@ use std::{
 };
 
 mod archives;
+mod chain;
 mod jpeg;
 mod pages;
 
+pub(crate) const MAX_RUNS: usize = 128;
 pub(crate) const MAX_GAP_BLOCKS: u64 = 64;
 const CANDIDATE_WORK: u64 = 128 << 20;
 
@@ -33,9 +35,12 @@ pub(crate) struct Gap {
 pub(crate) enum Outcome {
     Keep,
     Reject,
-    Joined(Extent, Gap),
+    /// Offsets are relative to the signature until publication.
+    Joined(Extent, Vec<Fragment>),
     Ambiguous,
-    Limited { keep_original: bool },
+    Limited {
+        keep_original: bool,
+    },
 }
 
 pub(crate) fn eligible(key: &str, complete: bool) -> bool {
@@ -49,7 +54,7 @@ struct Search<'a> {
     max: u64,
     block: u64,
     budget: &'a AtomicU64,
-    found: Option<(Extent, Gap)>,
+    found: Option<(Extent, Vec<Fragment>)>,
     ambiguous: bool,
     keep_original: bool,
 }
@@ -95,20 +100,23 @@ impl<'a> Search<'a> {
     /// Cross-check the specialized search against the ordinary format probe.
     /// Never prefer the first of two plausible sets of source addresses.
     fn validate(&mut self, view: &View<'_>, expected: Option<u64>) -> io::Result<()> {
-        let gap = view.gap().expect("mapped candidate");
+        let mut runs = view.runs().to_vec();
+        let last = runs.last_mut().expect("mapped candidate");
+        let split = view.len() - last.size;
         let Some(e) = optional(extra::probe(self.key, view))? else {
             return Ok(());
         };
-        if e.size <= gap.split || e.size > view.len() || expected.is_some_and(|n| n != e.size) {
+        if e.size <= split || e.size > view.len() || expected.is_some_and(|n| n != e.size) {
             return Ok(());
         }
         if self.key == "png" && !pages::pixels(self, view, e.size)? {
             return Ok(());
         }
-        if let Some((_, other)) = self.found {
-            self.ambiguous |= gap != other;
+        last.size = e.size - split;
+        if let Some((_, other)) = &self.found {
+            self.ambiguous |= &runs != other;
         } else {
-            self.found = Some((e, gap));
+            self.found = Some((e, runs));
         }
         Ok(())
     }
@@ -139,11 +147,16 @@ pub(crate) fn search(
     };
     let result = s.spend(1024).and_then(|()| match key {
         "jpg" => jpeg::search(&mut s),
-        "png" => pages::png(&mut s),
-        "ogg" => pages::ogg(&mut s),
+        "png" | "ogg" => pages::search(&mut s),
         "gz" => archives::gzip(&mut s),
         "zip" => archives::zip(&mut s),
         _ => Ok(()),
+    });
+    let result = result.and_then(|()| {
+        if s.found.is_none() && s.max > 2 * block && (key != "jpg" || !s.keep_original) {
+            chain::search(&mut s)?;
+        }
+        Ok(())
     });
     *remaining -= allowance - budget.load(Ordering::Relaxed);
     match result {
@@ -162,8 +175,8 @@ pub(crate) fn search(
     }
     Ok(if s.ambiguous {
         Outcome::Ambiguous
-    } else if let Some((e, gap)) = s.found {
-        Outcome::Joined(e, gap)
+    } else if let Some((e, runs)) = s.found {
+        Outcome::Joined(e, runs)
     } else if s.keep_original {
         Outcome::Keep
     } else {
@@ -207,6 +220,29 @@ mod tests {
             .is_err()
         );
         assert!(raw.skipping(Gap { split: 3, skip: 9 }, 6).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn seek_suffix_and_mapping_validation_across_reordered_runs() -> io::Result<()> {
+        let mut f = tempfile::tempfile()?;
+        f.write_all(b"--abef..cdgh++")?;
+        let cancel = Cancel::default();
+        let raw = View::new(&f, 1, 11, &cancel)?.suffix(1)?;
+        let runs = [0, 6, 2, 8].map(|offset| Fragment { offset, size: 2 });
+        let mapped = raw.mapped(runs.to_vec())?;
+        assert_eq!(read::<8>(&mapped, 0)?, *b"abcdefgh");
+        assert_eq!(read::<4>(&mapped.suffix(1)?.suffix(2)?, 0)?, *b"defg");
+        let mut reader = mapped.suffix(2)?;
+        reader.seek(SeekFrom::End(-5))?;
+        let mut tail = Vec::new();
+        reader.read_to_end(&mut tail)?;
+        assert_eq!(tail, b"defgh");
+        for bad in [0, 1, 4, 7, 9, u64::MAX] {
+            let mut invalid = runs.clone();
+            invalid[3].offset = bad;
+            assert!(raw.mapped(invalid.to_vec()).is_err(), "offset {bad}");
+        }
         Ok(())
     }
 

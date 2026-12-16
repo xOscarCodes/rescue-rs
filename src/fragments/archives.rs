@@ -308,3 +308,104 @@ pub(super) fn zip(s: &mut Search<'_>) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// The second pass handles single-member archives with surviving headers.
+/// For ZIP the local header must also supply the member's bounds.
+pub(super) fn window(s: &Search<'_>) -> io::Result<Option<chain::Window>> {
+    use chain::{Check, Trailer, Window};
+    if s.key == "gz" {
+        let Some(start) = gzip_start(s)? else {
+            return Ok(None);
+        };
+        if start + 5 > s.block {
+            return Ok(None);
+        }
+        if let Some(n) = stored_len(&s.image, start)? {
+            let data = start + 5;
+            let end = data + n;
+            return Ok((end + 8 <= s.max).then_some(Window {
+                lo: start,
+                hi: end + 8,
+                check: Some(Check {
+                    start: data,
+                    data,
+                    end,
+                    crc: Trailer::Gzip(n),
+                }),
+            }));
+        }
+        return Ok(Some(Window::without_crc(
+            start,
+            s.max.min(24 * s.block + 1),
+        )));
+    }
+
+    let local = read::<30>(&s.image, 0)?;
+    let method = le16(&local[8..]);
+    let start = 30 + le16(&local[26..]) + le16(&local[28..]);
+    let end = start + le32(&local[18..]);
+    let expanded = le32(&local[22..]);
+    if &local[..4] != b"PK\x03\x04"
+        || le16(&local[6..]) & 9 != 0
+        || !matches!(method, 0 | 8)
+        || start > s.block
+        || end + 69 > s.max
+        || expanded > CANDIDATE_WORK
+    {
+        return Ok(None);
+    }
+    let stored = if method == 0 {
+        (end == start + expanded).then_some(start)
+    } else {
+        (end == start + expanded + 5
+            && start + 5 <= s.block
+            && stored_len(&s.image, start)? == Some(expanded))
+        .then_some(start + 5)
+    };
+    Ok(Some(Window {
+        lo: start,
+        hi: end + 1,
+        check: stored.map(|data| Check {
+            start: data,
+            data,
+            end,
+            crc: Trailer::Zip(le32(&local[14..]) as u32),
+        }),
+    }))
+}
+
+pub(super) fn validate(s: &mut Search<'_>, v: &View<'_>, w: &chain::Window) -> io::Result<()> {
+    if s.key == "gz" {
+        let (Some(stream), _) = inflate(s, v, w.lo, v.len())? else {
+            return Ok(());
+        };
+        let size = stream.end + 8;
+        if size <= v.len() {
+            let trailer = read::<8>(v, stream.end)?;
+            if le32(&trailer) == u64::from(stream.crc) && le32(&trailer[4..]) == stream.expanded {
+                s.spend(stream.expanded)?;
+                s.validate(v, Some(size))?;
+            }
+        }
+    } else {
+        let end = w.hi - 1;
+        if end + 46 + 22 > v.len() {
+            return Ok(());
+        }
+        let h = read::<46>(v, end)?;
+        let local = read::<30>(v, 0)?;
+        if &h[..4] != b"PK\x01\x02" || h[8..12] != local[6..10] || h[16..28] != local[14..26] {
+            return Ok(());
+        }
+        let next = end + 46 + le16(&h[28..]) + le16(&h[30..]) + le16(&h[32..]);
+        if next + 22 > v.len() {
+            return Ok(());
+        }
+        let e = read::<22>(v, next)?;
+        if &e[..4] == b"PK\x05\x06" && le16(&e[10..]) == 1 {
+            s.spend(le32(&h[24..]))?;
+            s.validate(v, Some(next + 22 + le16(&e[20..])))?;
+        }
+    }
+    Ok(())
+}

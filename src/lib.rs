@@ -55,9 +55,9 @@ pub struct Options {
     pub extended: bool,
     /// Only scan free runs of the volume starting at offset.
     pub unallocated: bool,
-    /// Try bounded, format-validated recovery across one forward gap.
+    /// Try bounded, format-validated recovery across multiple physical runs.
     pub fragments: bool,
-    /// Allocation unit for both the initial run and the skipped bytes.
+    /// Allocation unit for fragment boundaries and jumps.
     pub fragment_block_size: u64,
     pub ai_model: Option<PathBuf>,
     /// Optional PhotoRec-style text file. All custom hits are estimates.

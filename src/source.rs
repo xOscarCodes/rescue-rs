@@ -1,7 +1,8 @@
-use crate::{Cancel, fragments::Gap, invalid};
+use crate::{Cancel, Fragment, fragments::Gap, invalid};
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
+    sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
 };
 /// Seekable slice of one open read-only file. Positions are relative to this slice.
@@ -12,7 +13,10 @@ pub struct View<'a> {
     len: u64,
     pos: u64,
     cancel: &'a Cancel,
-    gap: Option<Gap>,
+    // Runs use physical offsets relative to start, in logical copy order.
+    // Suffixes and clones share the same immutable run list.
+    runs: Option<Arc<[Fragment]>>,
+    logical_start: u64,
     // Only format probes have a budget. A cloned reader keeps sharing it.
     probe_bytes_left: Option<&'a AtomicU64>,
 }
@@ -35,7 +39,8 @@ impl<'a> View<'a> {
             len,
             pos: 0,
             cancel,
-            gap: None,
+            runs: None,
+            logical_start: 0,
             probe_bytes_left: None,
         })
     }
@@ -46,47 +51,69 @@ impl<'a> View<'a> {
     /// Map a logical file onto two runs of this physical slice. Position
     /// zero and the read budget are preserved, including across reader clones.
     pub(crate) fn skipping(&self, gap: Gap, limit: u64) -> io::Result<Self> {
-        if self.gap.is_some()
-            || gap.split == 0
-            || gap.skip == 0
-            || gap.split >= limit
-            || gap
-                .split
-                .checked_add(gap.skip)
-                .is_none_or(|p| p >= self.len)
+        let offset = gap
+            .split
+            .checked_add(gap.skip)
+            .filter(|&offset| offset < self.len && gap.split < limit)
+            .ok_or_else(|| invalid("invalid fragment mapping"))?;
+        self.mapped(vec![
+            Fragment {
+                offset: 0,
+                size: gap.split,
+            },
+            Fragment {
+                offset,
+                size: (self.len - offset).min(limit - gap.split),
+            },
+        ])
+    }
+
+    /// A run may precede the previous run on disk, but cannot reuse its bytes.
+    pub(crate) fn mapped(&self, runs: Vec<Fragment>) -> io::Result<Self> {
+        if self.runs.is_some()
+            || !(2..=crate::fragments::MAX_RUNS).contains(&runs.len())
+            || runs[0].offset != 0
         {
             return Err(invalid("invalid fragment mapping"));
         }
+        let mut len = 0;
+        for (i, run) in runs.iter().enumerate() {
+            if run.size == 0
+                || run
+                    .offset
+                    .checked_add(run.size)
+                    .is_none_or(|end| end > self.len)
+                || (i > 0 && run.offset == runs[i - 1].offset + runs[i - 1].size)
+                || runs[..i].iter().any(|prev| {
+                    run.offset < prev.offset + prev.size && prev.offset < run.offset + run.size
+                })
+            {
+                return Err(invalid("invalid fragment mapping"));
+            }
+            len += run.size;
+        }
         Ok(Self {
-            gap: Some(gap),
-            len: limit.min(self.len - gap.skip),
+            start: self.start + self.logical_start,
+            logical_start: 0,
+            runs: Some(runs.into()),
+            len,
             pos: 0,
             ..self.clone()
         })
     }
-    pub(crate) fn gap(&self) -> Option<Gap> {
-        self.gap
+    pub(crate) fn runs(&self) -> &[Fragment] {
+        self.runs.as_deref().unwrap_or_default()
     }
-    /// Read a logical suffix with the same budget, cancellation and gap mapping.
+
+    /// Read a logical suffix with the same budget, cancellation and source mapping.
     pub fn suffix(&self, offset: u64) -> io::Result<Self> {
         let len = self
             .len
             .checked_sub(offset)
             .ok_or(io::ErrorKind::UnexpectedEof)?;
-        let mut start = self.start + offset;
-        let gap = self.gap.and_then(|mut g| {
-            if offset >= g.split {
-                start += g.skip;
-                None
-            } else {
-                g.split -= offset;
-                Some(g)
-            }
-        });
         Ok(Self {
-            start,
+            logical_start: self.logical_start + offset,
             len,
-            gap,
             pos: 0,
             ..self.clone()
         })
@@ -109,18 +136,22 @@ impl<'a> View<'a> {
             // allow a rejected request to wrap the counter back to u64::MAX.
             charge(bytes, buf.len() as u64)?;
         }
-        let mut logical = pos;
+        let mut logical = self.logical_start + pos;
         while !buf.is_empty() {
             if self.cancel.cancelled() {
                 return Err(io::Error::other("cancelled"));
             }
             let mut get = buf.len().min(256 * 1024);
             let mut off = self.start + logical;
-            if let Some(gap) = self.gap {
-                if logical < gap.split {
-                    get = (get as u64).min(gap.split - logical) as usize;
-                } else {
-                    off += gap.skip;
+            if let Some(runs) = &self.runs {
+                let mut within = logical;
+                for run in runs.iter() {
+                    if within < run.size {
+                        get = (get as u64).min(run.size - within) as usize;
+                        off = self.start + run.offset + within;
+                        break;
+                    }
+                    within -= run.size;
                 }
             }
             let read = self.file.read_chunk(off, &mut buf[..get]);

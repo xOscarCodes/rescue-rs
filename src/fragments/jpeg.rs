@@ -397,3 +397,40 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Continue the bounded search only if the decoder can reach another
+/// allocation boundary. Re-run from the header to avoid inheriting any
+/// predictor or bit state from a different mapping.
+pub(super) fn advance(
+    s: &mut Search<'_>,
+    v: &View<'_>,
+    first_split: Option<u64>,
+) -> io::Result<Option<chain::Window>> {
+    let mut h = Header::default();
+    let mut r = Input::new(v, 0);
+    let result = h.parse(&mut r).and_then(|()| {
+        require(first_split.is_none_or(|n| h.metadata_end <= n))?;
+        decode(s, &h, &mut r, State::default(), None)
+    });
+    match result {
+        Ok(size) => {
+            if first_split.is_some() {
+                s.validate(v, Some(size))?;
+            }
+            Ok(None)
+        }
+        Err(Error::Io(e)) => Err(e),
+        Err(Error::Unsupported) => Ok(None),
+        Err(Error::Syntax) => {
+            if first_split.is_some_and(|n| h.metadata_end > n) {
+                return Ok(None);
+            }
+            let stop = if r.pos == v.len() { r.pos + 1 } else { r.pos };
+            let lo = (stop.saturating_sub(1) / s.block).saturating_sub(LOOKBACK - 1) * s.block;
+            Ok(Some(chain::Window::without_crc(
+                lo.max(h.metadata_end),
+                stop,
+            )))
+        }
+    }
+}

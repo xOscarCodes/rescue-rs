@@ -24,12 +24,12 @@ struct Record {
 }
 
 impl Record {
-    fn extend(&self, s: &Search<'_>, mut pos: u64, end: u64, state: &mut Hasher) -> io::Result<()> {
+    fn extend(&self, v: &View<'_>, mut pos: u64, end: u64, state: &mut Hasher) -> io::Result<()> {
         let mut buf = [0; 16384];
         while pos < end {
             let n = (end - pos).min(buf.len() as u64) as usize;
             let chunk = &mut buf[..n];
-            s.image.read_at(pos, chunk)?;
+            v.read_at(pos, chunk)?;
             if let Kind::Ogg = self.kind {
                 // Ogg uses the non-reflected polynomial, starts at 0 and
                 // leaves the result uninverted. Zero the checksum field.
@@ -53,18 +53,18 @@ impl Record {
         }
     }
 
-    fn expected(&self, s: &Search<'_>, skip: u64) -> io::Result<u32> {
+    fn expected(&self, v: &View<'_>, skip: u64) -> io::Result<u32> {
         match self.kind {
             Kind::Stored { crc, .. } => Ok(crc),
-            Kind::Png => Ok(u32::from_be_bytes(read(&s.image, self.end + skip)?)),
-            Kind::Ogg => Ok(!u32::from_le_bytes(read(&s.image, self.start + 22)?).reverse_bits()),
+            Kind::Png => Ok(u32::from_be_bytes(read(v, self.end + skip)?)),
+            Kind::Ogg => Ok(!u32::from_le_bytes(read(v, self.start + 22)?).reverse_bits()),
         }
     }
 
-    fn intact(&self, s: &Search<'_>) -> io::Result<bool> {
+    fn intact(&self, v: &View<'_>) -> io::Result<bool> {
         let mut crc = self.initial();
-        self.extend(s, self.start, self.end, &mut crc)?;
-        Ok(crc.finalize() == self.expected(s, 0)?)
+        self.extend(v, self.start, self.end, &mut crc)?;
+        Ok(crc.finalize() == self.expected(v, 0)?)
     }
 
     fn search(&self, s: &mut Search<'_>) -> io::Result<()> {
@@ -96,7 +96,7 @@ impl Record {
         let mut pos = self.start;
         for i in 0..splits + skips {
             let next = first + i * s.block;
-            self.extend(s, pos, next, &mut crc)?;
+            self.extend(&s.image, pos, next, &mut crc)?;
             pos = next;
             prefixes.push(crc.clone().finalize());
         }
@@ -116,10 +116,10 @@ impl Record {
                     continue;
                 }
             }
-            let expected = self.expected(s, skip)?;
+            let expected = self.expected(&s.image, skip)?;
             let last = splits - 1 + k;
             let mut whole = Hasher::new_with_initial(prefixes[last as usize]);
-            self.extend(s, first + last * s.block, end, &mut whole)?;
+            self.extend(&s.image, first + last * s.block, end, &mut whole)?;
             let physical = whole.finalize();
             s.spend(splits * 64)?;
             for i in 0..splits {
@@ -171,72 +171,107 @@ fn short_field(s: &mut Search<'_>, lo: u64, hi: u64) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn png(s: &mut Search<'_>) -> io::Result<()> {
-    let mut pos = 8;
+/// Start at a previously checked record boundary. A mapped tail may
+/// stop short of the next header if it reaches an already used block.
+pub(super) fn damage(
+    s: &Search<'_>,
+    v: &View<'_>,
+    mut pos: u64,
+) -> io::Result<Option<chain::Window>> {
+    use chain::{Check, Trailer, Window};
     for _ in 0..1_000_000 {
-        if pos + 12 > s.max {
-            break;
-        }
-        let header = read::<8>(&s.image, pos)?;
-        let n = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
-        let r = Record {
-            kind: Kind::Png,
-            start: pos + 4,
-            data: pos + 8,
-            end: pos + 8 + n,
-        };
-        let fits = r.end + 4 <= s.max && header[4..].iter().all(u8::is_ascii_alphabetic);
-        if !fits || !r.intact(s)? {
-            short_field(s, pos, r.data)?;
-            if fits && !s.ambiguous {
-                r.search(s)?;
-                if !s.ambiguous {
-                    short_field(s, r.end + 1, r.end + 4)?;
-                }
+        let (record, last, trailer) = if s.key == "png" {
+            if pos + 8 > v.len() {
+                return Ok(Some(Window::without_crc(pos, pos + 8)));
             }
-            break;
+            let header = read::<8>(v, pos)?;
+            let n = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
+            let end = pos + 8 + n;
+            if end + 4 > s.max || !header[4..].iter().all(u8::is_ascii_alphabetic) {
+                return Ok(Some(Window::without_crc(pos, pos + 8)));
+            }
+            (
+                Record {
+                    kind: Kind::Png,
+                    start: pos + 4,
+                    data: pos + 8,
+                    end,
+                },
+                &header[4..] == b"IEND",
+                4,
+            )
+        } else {
+            if pos + 27 > v.len() {
+                return Ok(Some(Window::without_crc(pos, pos + 27)));
+            }
+            let header = read::<27>(v, pos)?;
+            let count = header[26] as usize;
+            let data = pos + 27 + count as u64;
+            if &header[..5] != b"OggS\0" || data > v.len() {
+                return Ok(Some(Window::without_crc(pos, data)));
+            }
+            let mut sizes = [0; 255];
+            v.read_at(pos + 27, &mut sizes[..count])?;
+            let end = data + sizes[..count].iter().map(|&b| u64::from(b)).sum::<u64>();
+            (
+                Record {
+                    kind: Kind::Ogg,
+                    start: pos,
+                    data,
+                    end,
+                },
+                header[5] & 4 != 0,
+                0,
+            )
+        };
+        let next = record.end + trailer;
+        if next > s.max {
+            return Ok(Some(Window::without_crc(pos, record.data)));
         }
-        if &header[4..] == b"IEND" {
-            break;
+        if next > v.len() || !record.intact(v)? {
+            let crc = if trailer == 4 {
+                Trailer::Png
+            } else {
+                Trailer::Ogg(record.expected(v, 0)?)
+            };
+            return Ok(Some(Window {
+                lo: pos,
+                hi: next,
+                check: Some(Check {
+                    start: record.start,
+                    data: record.data,
+                    end: record.end,
+                    crc,
+                }),
+            }));
         }
-        pos = r.end + 4;
+        if last {
+            return Ok(None);
+        }
+        pos = next;
     }
-    Ok(())
+    limited()
 }
 
-pub(super) fn ogg(s: &mut Search<'_>) -> io::Result<()> {
-    let mut pos = 0;
-    for _ in 0..1_000_000 {
-        if pos + 27 > s.max {
-            break;
-        }
-        let header = read::<27>(&s.image, pos)?;
-        let count = header[26] as usize;
-        let data = pos + 27 + count as u64;
-        if &header[..5] != b"OggS\0" || data > s.max {
-            short_field(s, pos, pos + 27)?;
-            break;
-        }
-        let mut sizes = [0; 255];
-        s.image.read_at(pos + 27, &mut sizes[..count])?;
-        let end = data + sizes[..count].iter().map(|&b| u64::from(b)).sum::<u64>();
-        let r = Record {
-            kind: Kind::Ogg,
-            start: pos,
-            data,
-            end,
+pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
+    let pos = if s.key == "png" { 8 } else { 0 };
+    if let Some(w) = damage(s, &s.image, pos)? {
+        let Some(check) = w.check else {
+            return short_field(s, w.lo, w.hi);
         };
-        if end > s.max || !r.intact(s)? {
-            short_field(s, pos, data)?;
-            if end <= s.max && !s.ambiguous {
-                r.search(s)?;
+        short_field(s, w.lo, check.data)?;
+        if !s.ambiguous {
+            let record = Record {
+                kind: if s.key == "png" { Kind::Png } else { Kind::Ogg },
+                start: check.start,
+                data: check.data,
+                end: check.end,
+            };
+            record.search(s)?;
+            if !s.ambiguous && s.key == "png" {
+                short_field(s, record.end + 1, w.hi)?;
             }
-            break;
         }
-        if header[5] & 4 != 0 {
-            break;
-        }
-        pos = end;
     }
     Ok(())
 }
