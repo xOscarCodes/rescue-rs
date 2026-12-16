@@ -103,3 +103,18 @@ The [interoperability test](../tools/mcp_smoke.py) uses the official Python MCP 
 ```sh
 python3 tools/mcp_smoke.py target/release/rescue
 ```
+
+## Check repairs with independent tools on Linux
+
+The [recovery test](../tools/mcp_recovery.py) uses the official SDK and creates temporary regular images. Run it with Python 3.11 or later, the SDK above, util-linux (`sfdisk`), dosfstools, mtools, NTFS-3G and a trusted [TestDisk build](../NOTICE). Allow about 500 MiB of temporary space on a filesystem that supports sparse files.
+
+```sh
+python3 tools/mcp_recovery.py target/release/rescue --testdisk /path/to/testdisk
+```
+
+- Cancel a running scan of a sparse 4 GiB file. Check that the client can continue, the input metadata is unchanged and the output directory is empty.
+- Damage each GPT header and entry array in turn. Compare every recovered image with its original and check both partition ranges with TestDisk, `sfdisk` and Rescue. Check that losing both headers or reusing an output name prevents the write.
+- Erase the main FAT32 boot record. Read through the backup, copy and verify the tree, recover a deleted file and compare the repaired image with its original. Check it with `fsck.fat`, then repeat the listing and undelete through TestDisk scripts.
+- On each of three NTFS geometries, erase the beginning of the master file table, its mirror or both boot records. Compare the recovered file with the original using Rescue and `ntfscat`. The MFT repairs must reproduce the entire image. Boot reconstruction can recreate geometry but cannot replace lost startup code.
+
+These fixtures exercise the CLI through a local MCP client. They require no device grant or mounted volume.
