@@ -123,19 +123,11 @@ fn central(mut b: &[u8], count: u16, central_start: u64) -> Option<Metadata> {
         } else {
             all_utc = false;
         }
-        let (d, t) = (word(h, 14) as i32, word(h, 12) as i32);
-        if (d, t) != (33, 0) {
-            let time = [
-                (d >> 9) + 1980,
-                (d >> 5) & 15,
-                d & 31,
-                t >> 11,
-                (t >> 5) & 63,
-                (t & 31) * 2,
-            ];
-            if Time::new(time, None).is_some() {
-                latest_dos = latest_dos.max(Some(time));
-            }
+        let (d, t) = (word(h, 14), word(h, 12));
+        if (d, t) != (33, 0)
+            && let Some(time) = Time::dos(d, t)
+        {
+            latest_dos = latest_dos.max(Some(time.0));
         }
     }
     if !b.is_empty() {

@@ -50,6 +50,7 @@ pub(super) fn png(v: &View<'_>, out: &mut Metadata) -> io::Result<()> {
 }
 
 pub(super) fn photo(mut b: &[u8], out: &mut Metadata) -> Option<()> {
+    let standalone = !b.starts_with(b"\xff\xd8");
     if let Some(mut jpeg) = b.strip_prefix(b"\xff\xd8") {
         loop {
             jpeg = jpeg.strip_prefix(b"\xff")?;
@@ -74,6 +75,7 @@ pub(super) fn photo(mut b: &[u8], out: &mut Metadata) -> Option<()> {
     let little = match b.get(..4)? {
         b"II*\0" => true,
         b"MM\0*" => false,
+        b"IIRO" | b"IIU\0" | b"II\xbc\x01" if standalone => true,
         _ => return None,
     };
     // Each table is bounded by its APP1 payload or the TIFF prefix. Only
@@ -95,6 +97,9 @@ pub(super) fn photo(mut b: &[u8], out: &mut Metadata) -> Option<()> {
         }) as usize
     };
     let directory = |at: usize| -> Option<&[u8]> {
+        if at < 8 {
+            return None;
+        }
         let raw = b.get(at..)?;
         let n = word(raw.get(..2)?) as usize;
         raw.get(2..2 + 12 * n)

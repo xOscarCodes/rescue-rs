@@ -3,6 +3,7 @@
 use crate::{Cancel, View, source::Snapshot};
 use serde::Serialize;
 use std::{io, path::Path};
+mod callbacks;
 mod containers;
 mod images;
 mod pdf;
@@ -28,24 +29,37 @@ pub fn read(path: &Path, cancel: &Cancel) -> io::Result<Metadata> {
     }
     let input = Snapshot::raw(path)?;
     let v = View::new(&input.file, 0, input.size, cancel)?;
-    let h = bytes(&v, 0, v.len().min(12) as usize)?;
-    let mut out = Metadata::default();
-    if h.starts_with(b"\x89PNG\r\n\x1a\n") {
-        images::png(&v, &mut out)?;
-    } else if h.starts_with(b"RIFF") && h.len() == 12 {
-        containers::riff(&v, &h, &mut out)?;
-    } else if h.starts_with(b"PK\x03\x04") {
-        containers::zip(&v, &mut out)?;
-    } else if h.starts_with(b"\x1f\x8b\x08") {
-        containers::gzip(&bytes(&v, 0, v.len().min(65536) as usize)?, &mut out);
-    } else if h.starts_with(b"%PDF-") {
-        let n = v.len().min(1 << 20);
-        pdf::info(&bytes(&v, v.len() - n, n as usize)?, &mut out);
-    } else if h.starts_with(b"\xff\xd8\xff") || h.starts_with(b"II*\0") || h.starts_with(b"MM\0*") {
-        images::photo(&bytes(&v, 0, v.len().min(512 << 10) as usize)?, &mut out);
-    }
+    let out = read_view(&v)?;
     cancel.check()?;
     input.check()?;
+    Ok(out)
+}
+
+pub(crate) fn read_view(v: &View<'_>) -> io::Result<Metadata> {
+    let h = bytes(v, 0, v.len().min(12) as usize)?;
+    let mut out = Metadata::default();
+    if h.starts_with(b"\x89PNG\r\n\x1a\n") {
+        images::png(v, &mut out)?;
+    } else if h.starts_with(b"RIFF") && h.len() == 12 {
+        containers::riff(v, &h, &mut out)?;
+    } else if h.starts_with(b"PK\x03\x04") {
+        containers::zip(v, &mut out)?;
+    } else if h.starts_with(b"\x1f\x8b\x08") {
+        containers::gzip(&bytes(v, 0, v.len().min(65536) as usize)?, &mut out);
+    } else if h.starts_with(b"%PDF-") {
+        let n = v.len().min(1 << 20);
+        pdf::info(&bytes(v, v.len() - n, n as usize)?, &mut out);
+    } else if h.starts_with(b"\xff\xd8\xff")
+        || h.starts_with(b"II*\0")
+        || h.starts_with(b"MM\0*")
+        || h.starts_with(b"IIRO\x08\0\0\0")
+        || h.starts_with(b"IIU\0")
+        || h.starts_with(b"II\xbc\x01")
+    {
+        images::photo(&bytes(v, 0, v.len().min(512 << 10) as usize)?, &mut out);
+    } else {
+        callbacks::read(v, &h, &mut out)?;
+    }
     Ok(out)
 }
 
@@ -155,6 +169,21 @@ impl Time {
                 num(&b[12..])?,
             ],
             zone,
+        )
+    }
+
+    fn dos(d: u16, t: u16) -> Option<Self> {
+        let (d, t) = (i32::from(d), i32::from(t));
+        Self::new(
+            [
+                (d >> 9) + 1980,
+                (d >> 5) & 15,
+                d & 31,
+                t >> 11,
+                (t >> 5) & 63,
+                (t & 31) * 2,
+            ],
+            None,
         )
     }
 
