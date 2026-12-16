@@ -176,6 +176,45 @@ fn compatible(old: &Header, donor: &Header) -> bool {
     }
 }
 
+// Only called on a bounded view of a proposed placement. A matching pair
+// of headers corroborates a primary. Require separate allocation and tree
+// evidence to recover a start from a surviving alternate.
+// None tells the scanner to skip both interpretations. This is either
+// a known matching pair or an inconclusive read within the probe budget.
+pub(crate) fn validate_placement(
+    v: &View<'_>,
+    h: &Header,
+    alternate: bool,
+) -> io::Result<Option<bool>> {
+    let mut other = [0; 512];
+    v.read_at(if alternate { 1024 } else { v.len() - 1024 }, &mut other)?;
+    if compatible(&other, h) {
+        if plausible(&other) {
+            return Ok((!alternate).then_some(true));
+        }
+    } else if alternate {
+        return Ok(Some(false));
+    }
+    match verify(v, h) {
+        Ok(()) => Ok(Some(true)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(Some(false))
+        }
+        Err(e)
+            if e.get_ref()
+                .is_some_and(|e| e.is::<crate::source::BudgetExceeded>()) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Restore one damaged HFS, HFS+ or HFSX header on a new whole-image copy.
 /// Supply an exact 512-byte-aligned volume range. Exactly one header must
 /// be plausible and match the on-disk metadata. Returns the new image SHA-256.

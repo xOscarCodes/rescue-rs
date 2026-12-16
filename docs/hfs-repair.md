@@ -6,7 +6,7 @@ The following example selects a standalone 64 MiB volume. Replace the offset and
 rescue repair-hfs image.dd --offset 0 --length 67108864 -o new.img
 ```
 
-The library call `rescue::hfs::repair_header(image, dest, base, length, cancel)` returns the lowercase SHA-256 of the complete new raw image. A numbered EWF input produces a raw image too. Both offset and length must be multiples of 512. Select the filesystem itself, excluding partition padding and any surrounding HFS wrapper. Verify these bounds independently. A deep inspection result can point to a surviving secondary header at the wrong offset.
+The library call `rescue::hfs::repair_header(image, dest, base, length, cancel)` returns the lowercase SHA-256 of the complete new raw image. A numbered EWF input produces a raw image too. Both offset and length must be multiples of 512. Select the filesystem itself, excluding partition padding and any surrounding HFS wrapper. Verify these bounds independently. A [deep inspection](deep-backups.md) can infer a start from a surviving alternate and records the header location in the source field. A surviving header may be stale.
 
 ## How the copy is chosen
 

@@ -273,3 +273,76 @@ fn journal_info_block_must_be_allocated_and_disjoint() -> io::Result<()> {
     assert_eq!(fs::read(dest)?, b);
     Ok(())
 }
+
+fn deep(bytes: &[u8], sector: u32) -> io::Result<Vec<rescue::disk::Partition>> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("disk");
+    fs::write(&path, bytes)?;
+    let result = rescue::disk::inspect(&path, sector, true, &Cancel::default())?;
+    assert!(fs::read(&path)? == bytes);
+    Ok(result.partitions)
+}
+
+#[test]
+fn deep_infers_hfs_locations_from_alternates_and_separate_trees() -> io::Result<()> {
+    let base = LEN + 4096;
+    let end = base + LEN;
+    let at = end - 1024;
+    for (fs, signature, bitmap, catalog) in [
+        ("HFS", b"BD".as_slice(), 1536, 5 * 512),
+        ("HFS+", b"H+\0\x04", 4096, 3 * 4096),
+        ("HFSX", b"HX\0\x05", 4096, 3 * 4096),
+    ] {
+        let mut bytes = vec![0; end + LEN];
+        bytes[base..end].copy_from_slice(&fixture(signature)[BASE..BASE + LEN]);
+        for sector in [512, 4096] {
+            let healthy = deep(&bytes, sector)?;
+            assert_eq!(healthy.len(), 1, "{healthy:?}");
+            assert_eq!(healthy[0].offset, base as u64);
+            assert_eq!(healthy[0].source, "volume scan");
+        }
+        bytes[base + 1024..base + 1536].fill(0);
+        for sector in [512, 4096] {
+            for n in [end, bytes.len()] {
+                let found = deep(&bytes[..n], sector)?;
+                assert_eq!(found.len(), 1, "{fs} {sector} {found:?}");
+                assert_eq!(found[0].offset, base as u64);
+                assert_eq!(found[0].size, LEN as u64);
+                assert_eq!(found[0].filesystem.as_deref(), Some(fs));
+                assert_eq!(
+                    found[0].source,
+                    format!("{fs} alternate header at byte {at}")
+                );
+                if fs == "HFS" {
+                    assert_eq!(found[0].name, "Mac");
+                }
+            }
+            assert!(deep(&bytes[..end - 1], sector)?.is_empty());
+        }
+        for pos in [base + bitmap, base + catalog + 8, base + 1024] {
+            bytes[pos] ^= 0xff;
+            assert!(deep(&bytes, 512)?.is_empty());
+            bytes[pos] ^= 0xff;
+        }
+        // The same header could also be a primary for a different range.
+        // Independent metadata at both locations makes the start ambiguous.
+        bytes.copy_within(base + 1536..base + LEN - 1024, at - 1024 + 1536);
+        assert!(deep(&bytes, 512)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn deep_limits_independent_hfs_reads() {
+    let mut bytes = vec![0; 512];
+    bytes[..4].copy_from_slice(b"H+\0\x04");
+    p32(&mut bytes, 40, 512);
+    p32(&mut bytes, 44, 8);
+    let result = deep(&bytes.repeat(256), 512);
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("too many HFS header probes")
+    );
+}

@@ -409,7 +409,7 @@ fn luks(b: &[u8], budget: &mut Probes) -> Option<(&'static str, u64)> {
     }
 }
 
-fn hfs(b: &[u8]) -> Option<(&'static str, u64)> {
+pub(super) fn hfs(b: &[u8]) -> Option<(&'static str, u64)> {
     match &b[..2] {
         b"BD" => {
             let count = be16(b, 18);
@@ -972,7 +972,6 @@ pub(super) fn nested(p: &Partition, b: &[u8], layout_bytes: u64, ss: u64) -> Opt
     }
 }
 
-// An alternate HFS header has the same shape as the primary. Similarly,
 // APFS checkpoints and UFS cylinder groups can contain many valid copies.
 // Record only in-bounds hits. Each map is bounded by the candidate limit.
 #[derive(Default)]
@@ -983,7 +982,6 @@ pub(super) struct Replicas {
 impl Replicas {
     pub(super) fn duplicate(&mut self, b: &[u8], start: u64, fs: &'static str, size: u64) -> bool {
         let backup = match fs {
-            "HFS" | "HFS+" | "HFSX" => Some(size - 2048),
             "F2FS" => Some(4096),
             "JFS" => Some(32768),
             _ => None,

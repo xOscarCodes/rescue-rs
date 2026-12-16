@@ -14,6 +14,7 @@ use std::{
 };
 
 mod backup;
+mod hfs;
 mod legacy;
 mod md;
 
@@ -438,6 +439,7 @@ fn deep_scan(
         v.read_at(offset, &mut buf[..n])?;
         let mut probes = legacy::Probes::new(n, step as u64);
         let mut boot = Probe::new(snapshot, cancel, step as u64);
+        let mut headers = hfs::Probe::new(snapshot, cancel);
         for pos in (0..window.min(n)).step_by(step) {
             let start = offset + pos as u64;
             let b = &buf[pos..n];
@@ -480,7 +482,10 @@ fn deep_scan(
             {
                 add_candidate(l, at, size, "VMFS", String::new(), "volume scan".into())?;
             }
-            if let Some((fs, size)) = probes.probe(b)? {
+            headers.scan(l, &mut known, start, b)?;
+            if let Some((fs, size)) = probes.probe(b)?
+                && !matches!(fs, "HFS" | "HFS+" | "HFSX")
+            {
                 match boot.locate(b, start, fs, size)? {
                     Placement::Backup(base) => from_backup(
                         l,
