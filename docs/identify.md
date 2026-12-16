@@ -40,6 +40,8 @@ to the input.
 
 ## Use fidentify syntax
 
+See the [plain header comparison](identify-raw.md) and [checked results](comparison.md#checked-fidentify-labels) for the differences between identifying and recovering a file.
+
 ```sh
 rescue fidentify --check --time first.jpg second.zip recovered/
 rescue fidentify /check +gif +ctg folder/

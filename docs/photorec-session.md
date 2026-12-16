@@ -74,8 +74,8 @@ an interactive prompt. Rescue runs one bounded scan in source order.
 | --- | --- |
 | `find_offset` | Use the recorded block size, or the logical sector size when absent. Skip PhotoRec's interactive and statistical block size discovery. |
 | `ext2_on`, `ext2_off` | Enable or disable indirect block detection for the saved pass. |
-| `ext2_on_bf`, `ext2_off_bf` | Apply the corresponding indirect block setting and Rescue's [bounded fragment search](fragments.md). |
-| `ext2_on_save_everything`, `ext2_off_save_everything` | Enable partial results where supported and disable general fragment search. |
+| `ext2_on_bf`, `ext2_off_bf` | Apply the corresponding indirect block setting and [bounded fragment search](fragments.md) at saved run starts. For these passes adjacent rows stay separate. |
+| `ext2_on_save_everything`, `ext2_off_save_everything` | Use [block estimates](photorec-cmd.md#block-estimates) for covered families, enable partial results and disable general fragment search. |
 
 FAT `unformat` sessions are unsupported. File validation, partial recovery
 and fragment reconstruction follow Rescue's rules. The importer cannot

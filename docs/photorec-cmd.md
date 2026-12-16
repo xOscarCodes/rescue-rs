@@ -148,6 +148,9 @@ End the script with one of the following forms.
 | --- | --- |
 | `search` | Use the selected options from the partition start |
 | `search,SECTOR` | Use the supplied `blocksize` and begin at an absolute sector |
+| `search,status=find_offset` | Use an explicit block size or discover a search grid |
+| `search,status=ext2_on_bf` or `search,status=ext2_off_bf` | Start fragment checks at run boundaries. After a contiguous recovery, try the next block. |
+| `search,status=ext2_on_save_everything` or `search,status=ext2_off_save_everything` | Skip the final check for [block estimate families](#block-estimates), even with `paranoid`, and enable partial results |
 | `search,status=ext2_on` or `search,status=ext2_off` | Start a recovery pass with indirect block checks on or off, overriding `mode_ext2` |
 | `search,status=ext2_on,SECTOR` or `search,status=ext2_off,SECTOR` | Begin the direct pass at an absolute sector |
 
@@ -158,7 +161,11 @@ contiguous whole-space search. Omit it with `freespace`, `ext2_group` or
 the grid starts at the volume origin, including during free-space scans.
 An explicit starting sector excludes earlier bytes from the whole job.
 
-Direct passes use the search sector size unless a block size or ext target
+The direct `_bf` pass accepts no trailing sector. The reference build can ignore it and read earlier sectors. On a fresh contiguous image the first run begins at the selected partition start. The direct pass stops looking for new headers in a run after an invalid start or a reconstructed file. For a full signature search followed by fragment checks, use `options,paranoid_bf,search`. The Rust search does not retrace the C reverse passes.
+
+On a contiguous whole-space search without a starting sector or a specified block size, `status=find_offset` samples up to ten sector-aligned candidate starts. Rescue halves the grid from 64 KiB down to the logical sector size as needed to include those starts. The grid can begin partway into a partition. A later header off that grid can be missed. The sampling pass uses signature prefilters and available short header checks. PhotoRec can reject different headers. If none match, Rescue uses the logical sector size. Free-space scans, ext selections and saved sessions keep their own grids. Sampling reads up to the whole selection before normal scanning starts. It supports cancellation and produces no recovery output.
+
+Other direct passes use the search sector size unless a block size or ext target
 sets the grid. A fixed sector grid may differ from PhotoRec's automatic
 estimate from the first few headers. These are fresh searches. They do
 not load `photorec.ses`, reconstruct prior runs or switch to interactive
@@ -200,8 +207,8 @@ PNG and Ogg require valid records and checksums. PNG also requires a valid
 pixel stream. Supported sequential and [progressive JPEGs](progressive-jpeg.md) must fail entropy decoding before
 a new layout is considered, then decode successfully. Single-member gzip
 and classic ZIP follow the [fragment search](fragments.md) payload checks.
-ZIP needs intact local sizes, no encryption or descriptor and a STORE or
-DEFLATE member. Other formats, estimates and partial copies keep their
+ZIP supports [multiple STORE or DEFLATE members](zip-members.md)
+and signed descriptors when sizes and checksums can be recovered. Other formats, estimates and partial copies keep their
 ordinary contiguous behavior. The reference C heuristic can skip blocks
 without these checks.
 
@@ -259,7 +266,7 @@ and missing ends. One more script restores `paranoid` before searching.
 
 The tests compare recovered bytes from PhotoRec, the Rust library and the
 default Rust CLI’s `/d … /cmd` form and verify that inputs remain unchanged.
-Of 29 scripts, 28 match byte for byte. In the filename collision case,
+Eight further scripts cover discovery, both direct fragment passes, adjacent file starts and final block estimates. Seven automatic discovery cases compare the inferred grid, offset and recovered files. Of 44 script cases, 43 match byte for byte. In the filename collision case,
 PhotoRec leaves six BMP files and both Rust interfaces preserve all eight.
 The ext comparisons use volumes at offset zero and avoid inode multiples
 at group boundaries. They exclude free-space maps and damaged payloads.

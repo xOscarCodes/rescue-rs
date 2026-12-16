@@ -1,6 +1,6 @@
 # Scattered checksum records
 
-With [fragment search](fragments.md) enabled, Rescue can try separated allocation units in any order for a damaged PNG chunk, Ogg page, stored gzip block or supported single-member ZIP payload. The record length and CRC must be available. The compressed data in an archive must use STORE or a single stored DEFLATE block for this search.
+With [fragment search](fragments.md) enabled, Rescue can try separated allocation units in any order for a damaged PNG chunk, Ogg page, stored gzip block or supported [ZIP member payload](zip-members.md). The record length and CRC must be available. The compressed data in an archive must use STORE or a single stored DEFLATE block for this search.
 
 After the single-jump checks, a record with two or three trailing units can use the whole CRC cache if it covers every possible split. Rescue tries fewer jumps first and checks competing mappings at that depth. For other records, it tries the ordinary bounded search first and uses the checksum combinations if that search cannot advance.
 

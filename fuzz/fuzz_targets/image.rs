@@ -25,6 +25,8 @@ fuzz_target!(|data: &[u8]| {
         photorec_compat: size.is_multiple_of(2),
         tar_blocking_factor: Some(20),
         fragments: true,
+        fragment_pass: size % 22 == 3,
+        paranoid_no: size % 22 == 14,
         embedded: true,
         ..Options::default()
     };

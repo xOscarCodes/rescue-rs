@@ -77,7 +77,8 @@ Run `rescue formats` for 178 default keys and `rescue formats --extended` for al
 - [63 live and deleted files](docs/filesystem-comparison.md) on FAT12, FAT16, FAT32, exFAT, ext2, ext3, ext4 and NTFS matched their originals.
 - [21 repaired or rebuilt partition tables](docs/partition-recovery.md) exposed all 38 expected ranges to both Rescue and TestDisk. The checks included lost primary boot sectors and ext superblocks.
 - [52 of 53 complete files](docs/comparison.md) matched byte for byte with `--extended`. Specifying the TAR writer’s known record size with `--extended --tar-blocking-factor 20` preserved the optional padding for **53 of 53** exact matches.
-- [790 checked identification probes](docs/comparison.md#checked-fidentify-labels) matched the upstream label or unknown result with and without a family filter. A header label can lack a measurable file end.
+- [Multi-member ZIP recovery](docs/zip-members.md) matched all ten fragmented fixtures. In a separate stress test 146 of 156 matched both bytes and original source locations. Ten were omitted.
+- [790 checked identification probes](docs/comparison.md#checked-fidentify-labels) matched the upstream label or unknown result with and without a family filter. The [plain identification checks](docs/identify-raw.md) also matched all 790 in both modes. A header label can lack a measurable file end.
 - [782 isolated carving probes](docs/carving-comparison.md) produced the same results with `--photorec-compat` and PhotoRec. Both saved 181 files with matching bytes and suffixes and skipped 601. Extended mode alone skipped 19 of the 181. [24 nonempty fixtures](docs/variant-checks.md) test the affected families and both QuarkXPress headers.
 
 These generated images test specific inputs. Results from damaged media depend on the surviving metadata and file contents.

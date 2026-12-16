@@ -942,3 +942,75 @@ fn explicit_passes_use_remainder_starts_and_whole_block_estimates() {
 fn compare_photorec_pass_starts() {
     compare_pass_starts(true);
 }
+
+fn discover_offsets(reference: bool) {
+    let cases: &[(&[usize], u32, u64)] = &[
+        (&[1, 9, 17, 25, 33, 41, 49, 57, 65, 73, 78], 4096, 512),
+        (&[8, 16, 24], 4096, 0),
+        (&[3], 32768, 1536),
+        (&[0, 64], 32768, 0),
+        (&[1, 2, 3], 512, 0),
+        (&[0, 8, 16], 4096, 0),
+        (&[65, 129], 32768, 512),
+    ];
+    let script =
+        "partition_none,fileopt,everything,disable,bmp,enable,wholespace,search,status=find_offset";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image");
+    for &(starts, unit, phase) in cases {
+        let mut bytes = vec![0; 1 << 20];
+        for (index, &sector) in starts.iter().enumerate() {
+            let start = sector * 512;
+            bytes[start..start + 198].copy_from_slice(&ext_cmd::bmp());
+            bytes[start + 197] = index as u8;
+        }
+        fs::write(&path, &bytes).unwrap();
+        let cmd = photorec_cmd::parse(script)
+            .unwrap()
+            .with_scan_buffers(2, 2049)
+            .unwrap();
+        let opts = cmd.resolve(&path, 512, &Cancel::default()).unwrap();
+        assert_eq!(
+            (opts.alignment, opts.offset, opts.length),
+            (Some(unit), phase, Some(bytes.len() as u64 - phase))
+        );
+        let expected = starts
+            .iter()
+            .take(10)
+            .map(|n| &bytes[n * 512..n * 512 + 198])
+            .collect();
+        compare_files(&bytes, script, expected, reference);
+        if reference {
+            let output = Command::new(
+                std::path::PathBuf::from(std::env::var_os("REFERENCE_BIN").unwrap())
+                    .join("photorec")
+                    .canonicalize()
+                    .unwrap(),
+            )
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .args(["/log", "/debug", "/d", "probe", "/cmd", "image", script])
+            .output()
+            .unwrap();
+            assert!(output.status.success());
+            let log = fs::read(dir.path().join("photorec.log")).unwrap();
+            let line = format!("blocksize={unit}, offset={phase}");
+            assert!(
+                String::from_utf8_lossy(&log)
+                    .lines()
+                    .any(|s| s.trim() == line)
+            );
+        }
+    }
+}
+
+#[test]
+fn discovery_uses_ten_starts_and_preserves_their_grid_phase() {
+    discover_offsets(false);
+}
+
+#[test]
+#[ignore = "requires pinned PhotoRec"]
+fn compare_photorec_discovery_offsets() {
+    discover_offsets(true);
+}

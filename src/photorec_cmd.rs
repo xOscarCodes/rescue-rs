@@ -43,6 +43,8 @@ pub struct Command {
     pub expert: bool,
     /// Start directly in an ext2_on or ext2_off recovery pass or a variant.
     pub direct_pass: bool,
+    /// Explicit status=find_offset requests a header sampling pass.
+    pub find_offset: bool,
     /// Absolute sector following search or the pass name.
     pub start_sector: Option<u64>,
 }
@@ -152,6 +154,18 @@ impl Command {
                 || self.geometry != Geometry::default())
         {
             self.grid(sector);
+        }
+        if self.find_offset
+            && self.block_size.is_none()
+            && !self.options.unallocated
+            && self.options.ext_selection.is_none()
+            && self.start_sector.is_none()
+        {
+            let (block, origin) =
+                crate::engine::discover_grid(&snapshot, &self.options, sector, cancel)?;
+            self.grid(block);
+            self.options.offset = origin;
+            self.options.length = Some(end - origin);
         }
         snapshot.check()?;
         Ok(self.options)
@@ -272,8 +286,7 @@ fn options(words: &mut &[&str], cmd: &mut Command) -> io::Result<()> {
 /// passes skip the final check even when the preceding options say paranoid.
 pub(crate) fn select_pass(cmd: &mut Command, name: &str) -> io::Result<()> {
     if name == "find_offset" {
-        // With a supplied block size this is PhotoRec's normal grid setup.
-        // Otherwise the script uses sector alignment as a conservative floor.
+        cmd.find_offset = true;
         cmd.direct_pass = true;
         return Ok(());
     }
@@ -373,6 +386,7 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
         lowmem: false,
         expert: false,
         direct_pass: false,
+        find_offset: false,
         start_sector: None,
     };
     if let Some((&first, rest)) = words.split_first()

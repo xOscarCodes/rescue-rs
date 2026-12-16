@@ -382,6 +382,78 @@ impl Scanner {
     }
 }
 
+// phbs.c samples ten starts. photorec.c:find_blocksize halves the
+// candidate unit on each disagreement and updates its phase to that of
+// the disagreeing header. Revisit earlier starts whenever the grid changes.
+pub(crate) fn discover_grid(
+    snapshot: &source::Snapshot,
+    opts: &Options,
+    sector: u64,
+    cancel: &Cancel,
+) -> io::Result<(u64, u64)> {
+    let len = opts
+        .length
+        .ok_or_else(|| invalid("missing discovery length"))?;
+    let range = View::new(&snapshot.file, opts.offset, len, cancel)?;
+    let scanner = Scanner::configured(opts)?;
+    let stride = opts.chunk_size.min(1 << 20) as u64;
+    let mut chunk = Chunk::default();
+    let mut pos = 0;
+    let mut starts = Vec::with_capacity(10);
+    'sample: while pos < len {
+        cancel.check()?;
+        let core = stride.min(len - pos);
+        let size = (core + scanner.overlap as u64).min(len - pos);
+        chunk.data.resize(size as usize, 0);
+        range.read_at(pos, &mut chunk.data)?;
+        scanner.search(&mut chunk, core as usize, pos, cancel)?;
+        let source = ChunkSource {
+            image: &snapshot.file,
+            start: opts.offset + pos,
+            data: &chunk.data,
+        };
+        for group in chunk.hits.chunk_by(|a, b| a.0 == b.0) {
+            cancel.check()?;
+            let at = pos + u64::from(group[0].0);
+            let view = View::new(&source, opts.offset + at, (len - at).min(65536), cancel)?;
+            for &(_, index) in group {
+                let sig = &scanner.signatures[index as usize];
+                // Reuse the short header checks without running the final
+                // file decoder or creating recovery output during discovery.
+                if compat::paranoid_no::handles(sig)
+                    && compat::paranoid_no::probe(sig, &view, None)?.is_none()
+                {
+                    continue;
+                }
+                starts.push(at);
+                if starts.len() == 10 {
+                    break 'sample;
+                }
+                break;
+            }
+        }
+        pos += core;
+    }
+    cancel.check()?;
+    if starts.is_empty() {
+        return Ok((sector, opts.offset));
+    }
+    let mut unit = 65536;
+    let mut phase = 0;
+    loop {
+        let old = unit;
+        for &at in &starts {
+            if unit > sector && at % unit != phase {
+                unit /= 2;
+                phase = at % unit;
+            }
+        }
+        if unit == old {
+            return Ok((unit, opts.offset + phase));
+        }
+    }
+}
+
 enum EstimateReader {
     Native,
     Compatibility,
