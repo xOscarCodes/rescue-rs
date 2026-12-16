@@ -9,6 +9,25 @@ fn check(key: &str, bytes: &[u8]) -> io::Result<Option<Extent>> {
 }
 
 #[test]
+fn bpg_rejects_reserved_colors_and_nonzero_grayscale_color_space() -> io::Result<()> {
+    let mut bytes = *b"BPG\xfb\x53\x40\x20\x10\x04data";
+    for (format, color, accepted) in [
+        (0x53, 0x40, true),
+        (0x53, 0x50, false),
+        (0x00, 0x10, false),
+        (0x00, 0x00, true),
+    ] {
+        bytes[4] = format;
+        bytes[5] = color;
+        assert_eq!(check("bpg", &bytes)?.is_some(), accepted);
+    }
+    // The noise benchmark hit this header. Reject it before trusting its length.
+    let noise = b"BPG\xfb\x53\x9f\x42\xbc\x6c\xf1\xb4\x75\x20";
+    assert!(check("bpg", noise)?.is_none());
+    Ok(())
+}
+
+#[test]
 fn all_registrations_reject_missing_bytes_or_stay_in_bounds() -> io::Result<()> {
     for rule in RULES {
         assert!(!rule.magic.is_empty() && rule.magic.len() <= 256);

@@ -107,7 +107,11 @@ pub(super) fn bpg(v: &View<'_>) -> Size {
         Ok(None)
     }
     let flags = read::<2>(v, 4)?;
-    require!(flags[0] >> 5 <= 5 && flags[0] & 15 <= 6);
+    let pixel_format = flags[0] >> 5;
+    let color_space = flags[1] >> 4;
+    require!(pixel_format <= 5 && flags[0] & 15 <= 6);
+    // BPG §3.2 reserves color spaces 5–15 and requires zero for grayscale.
+    require!(color_space <= 4 && (pixel_format != 0 || color_space == 0));
     let mut pos = 6;
     for _ in 0..2 {
         require!(value(v, &mut pos)?.is_some_and(|x| x > 0));
