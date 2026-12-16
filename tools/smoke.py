@@ -121,6 +121,7 @@ with tempfile.TemporaryDirectory() as directory:
     scheme = "partition_none,analyse"
     layout = run("/cmd", "demo.dd", scheme)[0]
     assert layout == run("testdisk", "demo.dd", scheme)[0]
+    assert run("/nolog", "-lu", "demo.dd") == run("inspect", "--lba", "demo.dd")
     assert layout["partitions"][0]["size"] == len(packed)
     pick = "partition_none,fileopt,everything,disable,png,enable,search"
     selected = run("/d", "selected", "/cmd", "demo.dd", pick)
@@ -148,7 +149,11 @@ with tempfile.TemporaryDirectory() as directory:
     typed = [r["identification"] for r in labels if r["identification"]]
     assert sorted(t["extension"] for t in typed) == ["jpg", "png"]
     assert all(t["size"] == t["file_size"] for t in typed)
-    print("TestDisk image export and checked fidentify directory selection passed.")
+    # A QCOW header may have a C label with no usable payload or boundary.
+    (root / "header.raw").write_bytes(b"QFI\xfb\0\0\0\x02" + b"\xa5" * 504)
+    label = run("fidentify", "/check", "+cow", "header.raw")[0]["identification"]
+    assert label["extension"] == "cow" and label["integrity"] is None and label["size"] is None
+    print("Classic TestDisk listing, image export and checked fidentify selection passed.")
 
     # The release executable contains the MCP server. Listing files is a
     # synchronous tool, so EOF can never race a foreground recovery here.
