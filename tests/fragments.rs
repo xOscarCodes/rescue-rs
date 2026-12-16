@@ -446,11 +446,11 @@ fn an_estimate_in_the_gap_stops_at_the_second_run() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("image");
     let mut foreign = [0u8; 512];
-    foreign[7..14].copy_from_slice(b"BLENDER");
+    foreign[7..14].copy_from_slice(b"8BCB\x00\x01\x0b");
     let raw = png(&[], 2048);
     fs::write(&path, gap(&raw, 512, &foreign))?;
     let opts = Options {
-        formats: vec!["png".into(), "blend".into()],
+        formats: vec!["png".into(), "acb".into()],
         extended: true,
         ..options("png")
     };

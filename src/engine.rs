@@ -19,6 +19,7 @@ struct Scanner {
     signatures: Vec<Signature>,
     matcher: AhoCorasick,
     overlap: usize,
+    aligned: Vec<Vec<usize>>,
 }
 
 // Relative offsets fit under the scan buffer cap. Aho-Corasick pattern
@@ -31,6 +32,19 @@ struct Chunk {
     // (file start relative to this chunk, signature priority)
     hits: Vec<Hit>,
     error: Option<io::Error>,
+}
+
+// Common single-byte patterns, blank sectors and weak filesystem signatures
+// are only candidates at 512-byte boundaries relative to the selected range.
+// Custom signatures always retain byte-granular matching.
+fn block_only(s: &Signature) -> bool {
+    s.structured
+        && (s.magic.len() == 1
+            || matches!(
+                s.key.as_str(),
+                "dovecot" | "ecryptfs" | "fat" | "ext2" | "xfs" | "dta" | "myi"
+            )
+            || (s.key == "crw" && s.magic.len() == 2))
 }
 
 impl Scanner {
@@ -50,7 +64,11 @@ impl Scanner {
         }
         let overlap = signatures
             .iter()
-            .map(|s| s.offset.saturating_add(s.magic.len() - 1))
+            .map(|s| {
+                s.offset
+                    .saturating_add(s.magic.len() - 1)
+                    .max(if block_only(s) { 511 } else { 0 })
+            })
             .max()
             .unwrap_or(0);
         if opts.chunk_size.saturating_add(overlap) > MAX_SCAN_MEMORY / opts.threads {
@@ -58,17 +76,31 @@ impl Scanner {
         }
         // Long patterns disambiguate common prefixes. Preserve registration
         // order for ties and always try a parser before a signature estimate.
-        signatures.sort_by_key(|s| (!s.structured, Reverse(s.magic.len())));
-        let matcher =
-            AhoCorasick::new(signatures.iter().map(|s| &s.magic)).map_err(io::Error::other)?;
+        signatures.sort_by_key(|s| (block_only(s), !s.structured, Reverse(s.magic.len())));
+        let split = signatures.partition_point(|s| !block_only(s));
+        let mut aligned = Vec::new();
+        if split != signatures.len() {
+            aligned.resize_with(257, Vec::new);
+            for (i, s) in signatures.iter().enumerate().skip(split) {
+                aligned[if s.offset == 0 {
+                    s.magic[0] as usize
+                } else {
+                    256
+                }]
+                .push(i);
+            }
+        }
+        let matcher = AhoCorasick::new(signatures[..split].iter().map(|s| &s.magic))
+            .map_err(io::Error::other)?;
         Ok(Self {
             signatures,
             matcher,
+            aligned,
             overlap,
         })
     }
 
-    fn search(&self, chunk: &mut Chunk, core: usize, cancel: &Cancel) -> io::Result<()> {
+    fn search(&self, chunk: &mut Chunk, core: usize, base: u64, cancel: &Cancel) -> io::Result<()> {
         chunk.hits.clear();
         for m in self.matcher.find_overlapping_iter(&chunk.data) {
             if cancel.cancelled() {
@@ -87,6 +119,37 @@ impl Scanner {
                     ));
                 }
                 chunk.hits.push((pos as u32, m.pattern().as_u32()));
+            }
+        }
+        if !self.aligned.is_empty() {
+            let first = ((512 - base % 512) % 512) as usize;
+            for pos in (first..core).step_by(512) {
+                if cancel.cancelled() {
+                    return Ok(());
+                }
+                let prefix = &chunk.data[pos..];
+                for &id in self.aligned[prefix[0] as usize]
+                    .iter()
+                    .chain(&self.aligned[256])
+                {
+                    let sig = &self.signatures[id];
+                    if prefix
+                        .get(sig.offset..)
+                        .is_none_or(|data| !data.starts_with(&sig.magic))
+                    {
+                        continue;
+                    }
+                    if !catalog::prefilter(&sig.key, prefix) {
+                        continue;
+                    }
+                    if chunk.hits.len() == MAX_HITS {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "too many aligned signatures, reduce chunk size or filter formats",
+                        ));
+                    }
+                    chunk.hits.push((pos as u32, id as u32));
+                }
             }
         }
         chunk.hits.sort_unstable();
@@ -121,7 +184,7 @@ impl Scanner {
                 chunk.data.resize(size, 0);
                 chunk.error = image
                     .read_at(pos, &mut chunk.data)
-                    .and_then(|()| self.search(chunk, available.min(stride) as usize, cancel))
+                    .and_then(|()| self.search(chunk, available.min(stride) as usize, pos, cancel))
                     .err();
             };
             if let Some(pool) = &pool {
@@ -292,6 +355,16 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             .with_probe_budget(&self.probe_bytes_left);
         for (index, &(_, id)) in hits.iter().enumerate() {
             let sig = &scanner.signatures[id as usize];
+            if matches!(sig.key.as_str(), "txt" | "fasttxt" | "snz")
+                && self.pending.as_ref().is_some_and(|c| {
+                    matches!(
+                        c.extent.extension.as_str(),
+                        "txt" | "xml" | "snz" | "mbox" | "html" | "sh" | "php" | "rtf" | "eml"
+                    )
+                })
+            {
+                continue;
+            }
             let minimum = (sig.offset + sig.magic.len()) as u64;
             if minimum > limit
                 || hits[..index].iter().any(|&(_, prev)| {
@@ -304,7 +377,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 continue;
             }
             let integrity = if sig.structured {
-                let (mut extent, truncated) = match extra::probe(&sig.key, &view) {
+                let (mut extent, truncated) = match catalog::probe(sig, &view) {
                     Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => (None, true),
                     Err(e) => return Err(e),
                     Ok(v) => (v.filter(|e| (minimum..=limit).contains(&e.size)), false),
@@ -336,7 +409,23 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         }
                     }
                 }
-                if let Some(extent) = extent {
+                if let Some(mut extent) = extent {
+                    if extent.integrity == Integrity::Estimated {
+                        if !self.opts.extended {
+                            continue;
+                        }
+                        extent.size = extent.size.min(ESTIMATE_LIMIT);
+                        if let Some((&boundary, _)) = self.covered.future.first_key_value() {
+                            extent.size = extent.size.min(boundary - offset);
+                        }
+                        fallback.get_or_insert(Candidate {
+                            offset,
+                            minimum,
+                            extent,
+                            gap: None,
+                        });
+                        continue;
+                    }
                     return Ok(Some(Candidate {
                         offset,
                         minimum,
@@ -472,9 +561,46 @@ pub fn run(
         pending: None,
     };
     recovery.progress(true);
-    let result = scanner.scan(&selected, opts, cancel, |start, core, hits| {
-        recovery.consume(start, core, hits, &scanner)
-    });
+    let result = if opts.unallocated {
+        let end = opts.offset + total;
+        let mut sub = opts.clone();
+        let result = filesystem::free_ranges(image, opts.offset, cancel, |at, len| {
+            if cancel.cancelled() {
+                return Err(io::Error::other("cancelled"));
+            }
+            if at >= end {
+                return Ok(());
+            }
+            let cursor = opts.offset + recovery.stats.scanned;
+            if at < cursor {
+                return Err(invalid("overlapping allocation runs"));
+            }
+            recovery.stats.skipped_allocated += at - cursor;
+            recovery.stats.scanned = at - opts.offset;
+            let len = len.min(end - at);
+            sub.offset = at;
+            recovery.end = at + len;
+            let run = View::new(file, at, len, cancel)?;
+            scanner.scan(&run, &sub, cancel, |start, core, hits| {
+                recovery.consume(start, core, hits, &scanner)
+            })?;
+            if cancel.cancelled() {
+                return Err(io::Error::other("cancelled"));
+            }
+            recovery.flush_pending(recovery.end)?;
+            recovery.progress(false);
+            Ok(())
+        });
+        if result.is_ok() && !cancel.cancelled() {
+            recovery.stats.skipped_allocated += total - recovery.stats.scanned;
+            recovery.stats.scanned = total;
+        }
+        result
+    } else {
+        scanner.scan(&selected, opts, cancel, |start, core, hits| {
+            recovery.consume(start, core, hits, &scanner)
+        })
+    };
     if let Err(error) = result
         && !(cancel.cancelled()
             && error.kind() == io::ErrorKind::Other
@@ -539,12 +665,12 @@ mod tests {
             data: b"AAAA".to_vec(),
             ..Chunk::default()
         };
-        scanner.search(&mut chunk, 4, &Cancel::default())?;
+        scanner.search(&mut chunk, 4, 0, &Cancel::default())?;
         assert_eq!(chunk.hits, [(0, 0), (0, 1), (1, 0), (1, 1), (2, 1)]);
         chunk.data.resize(MAX_HITS, b'A');
         assert!(
             scanner
-                .search(&mut chunk, MAX_HITS, &Cancel::default())
+                .search(&mut chunk, MAX_HITS, 0, &Cancel::default())
                 .is_err()
         );
         assert_eq!(chunk.hits.len(), MAX_HITS);
@@ -554,9 +680,9 @@ mod tests {
     #[test]
     fn estimates_span_chunks_and_stop_on_cancellation() -> io::Result<()> {
         let mut image = tempfile::NamedTempFile::new()?;
-        image.write_all(b"...BLENDER123BLENDER4567")?;
+        image.write_all(b"...8BCB\x00\x01\x0b1238BCB\x00\x01\x0b4567")?;
         let opts = Options {
-            formats: vec!["blend".into()],
+            formats: vec!["acb".into()],
             extended: true,
             threads: 3,
             chunk_size: 2,
@@ -587,8 +713,8 @@ mod tests {
     #[test]
     fn dense_second_chunk_keeps_the_same_committed_prefix() -> io::Result<()> {
         let mut image = tempfile::NamedTempFile::new()?;
-        let dense = b"BLENDER".repeat(MAX_HITS + 1);
-        image.write_all(b"BLENDER")?;
+        let dense = b"8BCB\x00\x01\x0b".repeat(MAX_HITS + 1);
+        image.write_all(b"8BCB\x00\x01\x0b")?;
         image.as_file().set_len(dense.len() as u64)?;
         std::io::Seek::seek(&mut image, io::SeekFrom::End(0))?;
         image.write_all(&dense)?;
@@ -599,7 +725,7 @@ mod tests {
             let opts = Options {
                 threads,
                 chunk_size: dense.len(),
-                formats: vec!["blend".into()],
+                formats: vec!["acb".into()],
                 extended: true,
                 max_file_size: 7,
                 ..Options::default()
@@ -612,7 +738,7 @@ mod tests {
             assert_eq!((only.offset, only.size), (0, 7));
             assert_eq!(
                 std::fs::read(dest.join(only.filename.unwrap()))?,
-                b"BLENDER"
+                b"8BCB\x00\x01\x0b"
             );
             assert!(!dest.join("summary.json").exists());
             manifests.push(manifest);

@@ -12,6 +12,7 @@ use std::{
 mod source;
 pub use source::View;
 pub mod ai;
+mod archive;
 mod catalog;
 mod custom;
 pub mod disk;
@@ -22,9 +23,13 @@ pub mod fat;
 pub mod fatvol;
 pub mod filesystem;
 mod formats;
-pub mod ntfs;
 mod fragments;
+mod headers;
+mod media;
+pub mod ntfs;
 mod output;
+mod technical;
+mod translated;
 pub use engine::run;
 pub use output::{Verification, verify};
 
@@ -41,6 +46,8 @@ pub struct Options {
     pub embedded: bool,
     pub partial: bool,
     pub extended: bool,
+    /// Only scan free runs of the volume starting at offset.
+    pub unallocated: bool,
     /// Try bounded, format-validated recovery across one forward gap.
     pub fragments: bool,
     /// Allocation unit for both the initial run and the skipped bytes.
@@ -65,6 +72,7 @@ impl Default for Options {
             embedded: false,
             partial: false,
             extended: false,
+            unallocated: false,
             fragments: false,
             fragment_block_size: 512,
             ai_model: None,
@@ -118,7 +126,11 @@ pub struct Stats {
     #[serde(default)]
     pub in_flight_bytes: u64,
     pub total: u64,
+    /// Progress through the selected byte range, including excluded regions.
     pub scanned: u64,
+    /// Bytes excluded by filesystem allocation metadata.
+    #[serde(default)]
+    pub skipped_allocated: u64,
     pub candidates: u64,
     pub rejected: u64,
     pub files: u64,

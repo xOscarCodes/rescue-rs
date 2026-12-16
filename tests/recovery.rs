@@ -391,21 +391,21 @@ fn extended_signature_with_offset_stops_at_the_next_file() -> io::Result<()> {
     let image = d.path().join("source.img");
     let dir = d.path().join("out");
     // An invalid GIF inside the estimate cannot establish a new boundary.
-    let mobi = [&[b'.'; 60][..], b"BOOKMOBIGIF89a\0\0xyz"].concat();
-    fs::write(&image, [&b".."[..], &mobi, GIF].concat())?;
+    let diskimage = [&[b'.'; 12][..], b"SPCIGIF89a\0\0xyz"].concat();
+    fs::write(&image, [&b".."[..], &diskimage, GIF].concat())?;
     let mut opts = Options {
-        formats: vec!["mobi".into(), "gif".into()],
+        formats: vec!["diskimage".into(), "gif".into()],
         chunk_size: 3,
         ..options()
     };
     assert!(run(&image, None, &opts, &Cancel::default(), |_| {}).is_err());
     opts.extended = true;
     let found = scan(&image, Some(&dir), &opts)?;
-    assert_eq!(offsets(&found), [2, 2 + mobi.len() as u64]);
+    assert_eq!(offsets(&found), [2, 2 + diskimage.len() as u64]);
     assert_eq!(found[0].integrity, Integrity::Estimated);
     assert_eq!(
-        fs::read(dir.join("f0000000000000002.estimated.mobi"))?,
-        mobi
+        fs::read(dir.join("f0000000000000002.estimated.diskimage"))?,
+        diskimage
     );
     assert_eq!(found[1].sha256.as_deref(), Some(GIF_HASH));
     Ok(())

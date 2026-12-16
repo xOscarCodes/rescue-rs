@@ -7,11 +7,28 @@ struct Rule {
     offset: usize,
     hex: String,
     description: String,
+    recover: bool,
 }
 
-fn registry(extended: bool) -> (BTreeMap<String, Format>, Vec<Signature>) {
+type Registry = (BTreeMap<String, Format>, Vec<Signature>);
+
+fn registry(extended: bool) -> Registry {
+    use std::sync::OnceLock;
+    static CATALOGS: [OnceLock<Registry>; 2] = [OnceLock::new(), OnceLock::new()];
+    CATALOGS[extended as usize]
+        .get_or_init(|| build(extended))
+        .clone()
+}
+
+fn build(extended: bool) -> Registry {
     let mut sigs = formats::signatures();
     sigs.extend(extra::signatures());
+    sigs.extend(media::signatures());
+    sigs.extend(
+        translated::signatures()
+            .into_iter()
+            .filter(|s| extended || !matches!(s.key.as_str(), "msa" | "fds" | "nes")),
+    );
     let mut list = BTreeMap::new();
     for s in &sigs {
         list.entry(s.key.clone()).or_insert_with(|| Format {
@@ -29,46 +46,84 @@ fn registry(extended: bool) -> (BTreeMap<String, Format>, Vec<Signature>) {
                 "7z" => "7-Zip archive",
                 "tar" => "Tape archive",
                 "gz" => "gzip stream",
-                _ => extra::description(&s.key).unwrap_or(&s.key),
+                _ => extra::description(&s.key)
+                    .or_else(|| media::description(&s.key))
+                    .or_else(|| translated::description(&s.key))
+                    .unwrap_or(&s.key),
             }
             .to_string(),
             structured: true,
         });
     }
-    if extended {
-        let rules: Vec<Rule> = serde_json::from_str(include_str!("signatures.json"))
-            .expect("checked-in signature catalogue");
-        for r in rules {
-            let key = r.key;
-            if list.get(&key).is_some_and(|f| f.structured) {
-                continue;
-            }
-            let magic: Vec<u8> = r
-                .hex
-                .as_bytes()
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
-                .collect();
-            if sigs
-                .iter()
-                .any(|s| s.structured && s.offset == r.offset && magic.starts_with(&s.magic))
-            {
-                continue;
-            }
-            list.entry(key.clone()).or_insert(Format {
-                extension: key.clone(),
-                description: r.description,
-                structured: false,
-            });
-            sigs.push(Signature {
-                key,
-                offset: r.offset,
-                magic,
-                structured: false,
-            });
+    let rules: Vec<Rule> = serde_json::from_str(include_str!("signatures.json"))
+        .expect("checked-in PhotoRec registration inventory");
+    let native: std::collections::BTreeSet<_> = list.keys().cloned().collect();
+    for r in rules {
+        let key = r.key;
+        if !r.recover || native.contains(&key) || matches!(key.as_str(), "msa" | "fds" | "nes") {
+            continue;
         }
+        let exact = matches!(
+            key.as_str(),
+            "ace"
+                | "axx"
+                | "bac"
+                | "bz2"
+                | "class"
+                | "jks"
+                | "lzh"
+                | "lzo"
+                | "torrent"
+                | "jsonlz4"
+                | "xm"
+                | "x4a"
+                | "wdp"
+                | "bvr"
+                | "che"
+                | "crw"
+                | "dad"
+                | "dv"
+                | "fits"
+                | "hdf"
+                | "idx"
+                | "indd"
+                | "mig"
+                | "mlv"
+                | "mxf"
+                | "nk2"
+                | "pdb"
+                | "snag"
+                | "spf"
+                | "vault"
+        );
+        if !extended && !exact {
+            continue;
+        }
+        let magic = r
+            .hex
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
+            .collect();
+        list.entry(key.clone()).or_insert_with(|| Format {
+            extension: key.clone(),
+            description: if r.description.is_empty() {
+                key.clone()
+            } else {
+                r.description
+            },
+            structured: exact,
+        });
+        // All built-ins have a callback, including those whose end must
+        // be estimated. User .sig rules alone bypass callbacks.
+        sigs.push(Signature {
+            key,
+            offset: r.offset,
+            magic,
+            structured: true,
+        });
     }
     (list, sigs)
 }
@@ -78,10 +133,11 @@ pub(crate) fn list(extended: bool) -> Vec<Format> {
 pub(crate) fn signatures(opts: &Options) -> io::Result<Vec<Signature>> {
     let (mut list, mut sigs) = registry(opts.extended);
     if let Some(path) = &opts.signature_file {
+        let builtin: std::collections::BTreeSet<_> = list.keys().cloned().collect();
         for rule in custom::load(path)? {
-            if list.get(&rule.key).is_some_and(|f| f.structured) {
+            if builtin.contains(&rule.key) {
                 return Err(invalid(format!(
-                    "custom signature name {} conflicts with a structured parser",
+                    "custom signature name {} conflicts with a built-in parser",
                     rule.key
                 )));
             }
@@ -105,13 +161,130 @@ pub(crate) fn signatures(opts: &Options) -> io::Result<Vec<Signature>> {
     }
     Ok(sigs)
 }
+pub(crate) fn probe(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
+    let key = s.key.as_str();
+    if matches!(
+        key,
+        "jpg"
+            | "png"
+            | "gif"
+            | "zip"
+            | "pdf"
+            | "riff"
+            | "mp4"
+            | "bmp"
+            | "sqlite"
+            | "7z"
+            | "tar"
+            | "gz"
+    ) || extra::description(key).is_some()
+        || media::description(key).is_some()
+        || translated::description(key).is_some()
+    {
+        return extra::probe(key, v);
+    }
+    if matches!(
+        key,
+        "3dm"
+            | "ado"
+            | "afdesign"
+            | "ahn"
+            | "amd"
+            | "ari"
+            | "cdt"
+            | "cow"
+            | "dar"
+            | "dbn"
+            | "ddf"
+            | "dmp"
+            | "ds2"
+            | "dsstore"
+            | "dss"
+            | "dump"
+            | "dvr"
+            | "edb"
+            | "exs"
+            | "fdb"
+            | "fob"
+            | "gho"
+            | "gpx"
+            | "hds"
+            | "ibd"
+            | "it"
+            | "ldf"
+            | "luks"
+            | "mat"
+            | "maxis"
+            | "mcd"
+            | "mdf"
+            | "mk5"
+            | "myi"
+            | "nd2"
+            | "nds"
+            | "nsf"
+            | "prd"
+            | "ptb"
+            | "pzh"
+            | "qdf"
+            | "reg"
+            | "rvl"
+            | "steuer2014"
+            | "v2i"
+            | "vmdk"
+            | "wdp"
+            | "wld"
+            | "x3f"
+            | "x4a"
+            | "xcf"
+            | "xfs"
+            | "xm"
+            | "xv"
+            | "z2d"
+            | "zpr"
+    ) {
+        return technical::probe(key, v);
+    }
+    if matches!(
+        key,
+        "ace"
+            | "axx"
+            | "bac"
+            | "bfa"
+            | "bz2"
+            | "class"
+            | "exe"
+            | "gpg"
+            | "jks"
+            | "lzh"
+            | "lz"
+            | "lzo"
+            | "rpm"
+            | "torrent"
+            | "xar"
+            | "jsonlz4"
+            | "plist"
+            | "prc"
+            | "pyc"
+    ) {
+        return archive::probe(key, v);
+    }
+    headers::probe(s, v)
+}
+pub(crate) fn prefilter(_key: &str, _prefix: &[u8]) -> bool {
+    true
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn checked_in_rules() {
         let (list, sigs) = registry(true);
-        assert!(list.len() > 175);
+        assert!(list.len() >= 342);
+        let inventory: Vec<Rule> = serde_json::from_str(include_str!("signatures.json")).unwrap();
+        assert_eq!(inventory.len(), 790);
+        for rule in inventory.into_iter().filter(|r| r.recover) {
+            assert!(list.contains_key(&rule.key), "missing family {}", rule.key);
+        }
         for s in sigs {
             assert!(s.key.bytes().all(|c| c.is_ascii_alphanumeric()));
             assert!(!s.magic.is_empty() && s.offset + s.magic.len() <= 65535);

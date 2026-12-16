@@ -174,6 +174,8 @@ pub fn probe(key: &str, v: &View<'_>) -> Probe {
             }
             found(v, key, end)
         }
+        _ if crate::media::description(key).is_some() => crate::media::probe(key, v),
+        _ if crate::translated::description(key).is_some() => crate::translated::probe(key, v),
         _ => crate::formats::probe(key, v),
     }
 }

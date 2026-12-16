@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "rescue-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rescue-rs",
  "serde",
@@ -2395,12 +2395,13 @@ dependencies = [
 
 [[package]]
 name = "rescue-rs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "crc32fast",
  "flate2",
  "memchr",
+ "quick-xml",
  "rayon",
  "serde",
  "serde_json",

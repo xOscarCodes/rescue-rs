@@ -1,6 +1,6 @@
 {
   "productName": "Rescue",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "org.rescue-rs.desktop",
   "build": {
     "frontendDist": "dist",

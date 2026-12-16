@@ -62,6 +62,30 @@ impl<'a> View<'a> {
     pub(crate) fn gap(&self) -> Option<Gap> {
         self.gap
     }
+    /// Read a logical suffix with the same budget, cancellation and gap mapping.
+    pub fn suffix(&self, offset: u64) -> io::Result<Self> {
+        let len = self
+            .len
+            .checked_sub(offset)
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        let mut start = self.start + offset;
+        let gap = self.gap.and_then(|mut g| {
+            if offset >= g.split {
+                start += g.skip;
+                None
+            } else {
+                g.split -= offset;
+                Some(g)
+            }
+        });
+        Ok(Self {
+            start,
+            len,
+            gap,
+            pos: 0,
+            ..self.clone()
+        })
+    }
     pub fn len(&self) -> u64 {
         self.len
     }

@@ -50,7 +50,9 @@ impl Output {
     pub fn new(dst: Option<&Path>, opts: &Options) -> io::Result<Self> {
         let model = opts.ai_model.as_deref().map(ai::Model::open).transpose()?;
         let dest = if let Some(path) = dst {
-            let mut dir = fs::DirBuilder::new();
+            let dir = fs::DirBuilder::new();
+            #[cfg(unix)]
+            let mut dir = dir;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt;
