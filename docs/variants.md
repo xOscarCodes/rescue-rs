@@ -44,8 +44,8 @@ guarantee the contents will open.
 * Plain Netpbm uses PhotoRec's comment-prefixed triggers and reads up to
   256 MiB after the two-byte type. The MPEG-4 Visual scan requires a layer
   within the initial 64 KiB search and a sequence end within 512 MiB.
-* WinZip uses the classic single-volume ZIP validator. Spanned archives
-  and ZIP64 offsets are outside this handler.
+* WinZip uses the [single-volume ZIP and ZIP64 validator](zip64.md).
+  Spanned archives remain unsupported.
 
 Run `cargo test --lib --no-default-features variants::` for in-memory
 fixtures covering primary dispatch isolation, short reads, invalid records,

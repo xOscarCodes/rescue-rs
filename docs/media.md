@@ -4,10 +4,10 @@ Select a family by the key in the first column, for example `rescue scan disk.im
 
 | Family keys | Boundary checks and coverage |
 | --- | --- |
-| `mp3`, `aac` | MPEG-1, 2 and 2.5 Layer III frames, including variable bit rates, or ADTS AAC frames. Requires three compatible frames, or two with an ID3v2 prefix for MP3. Free-format MP3 is excluded. Can include a trailing APEv2 header and footer or ID3v1 tag. |
+| `mp3`, `aac` | MPEG-1, 2 and 2.5 Layer III frames, including variable bit rates, or ADTS AAC frames. Requires three compatible frames, or two with an ID3v2 prefix for MP3. For [free-format MP3](codecs.md), three matching headers establish the frame spacing. Can include a trailing APEv2 header and footer or ID3v1 tag. |
 | `flac` | Native FLAC with a known sample count. Checks metadata lengths, frame headers, subframe and residual layouts, CRC-8 and CRC-16. Does not decode audio or verify the PCM MD5. |
 | `amr`, `caf`, `ape`, `wv` | Good AMR or AMR-WB speech frames, CAF with a sized data chunk, Monkey's Audio versions 3.98–5.00, WavPack with a known 32-bit sample count. |
-| `asf`, `mkv` | ASF file properties, stream types and data object yield ASF, WMA or WMV. EBML document type and a sized segment containing Info, Tracks and Cluster yield MKV or WebM. Live streams with unknown segment lengths are excluded. |
+| `asf`, `mkv` | ASF file properties, stream types and data object yield ASF, WMA or WMV. EBML document type and a sized segment containing Info, Tracks and Cluster yield MKV or WebM. The [streamed reader](codecs.md) handles unknown-size Segments and Clusters. |
 | `mpg`, `ts`, `m2ts` | MPEG program streams and elementary video with a sequence end. For transport streams the first recovered packet must begin a PAT or SDT. Requires a PAT, payload and at least five consecutive 188-byte or timestamped 192-byte packets. Earlier packets can be omitted. |
 | `flv`, `swf`, `rm` | FLV tag sizes and back pointers, SWF lengths and RealMedia packet sizes. CWS uses a zlib stream with a 256 MiB decompressed limit. ZWS uses its length and LZMA properties without decompressing. |
 | `doc` | OLE compound files v3 and v4. Checks DIFAT, FAT, mini-FAT and directory chains. Stream names suggest DOC, XLS, PPT, VSD, MSG or StarOffice types. Other files use OLE. Output ends at the highest allocated sector. Each allocation table is capped at 4,194,304 entries. |
