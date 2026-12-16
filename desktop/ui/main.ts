@@ -83,6 +83,23 @@ async function action(work: () => Promise<void>) {
   catch (err) { error(err); }
   finally { lock(false); }
 }
+function clearRange() {
+  range.replaceChildren();
+  range.hidden = true;
+  text("#layout", "");
+}
+function clearReport() {
+  state.hasReport = false;
+  results([], null);
+  get<HTMLProgressElement>("progress").value = 0;
+  text("#percent", "0%");
+  text("#files", "0");
+  text("#bytes", "0 B");
+  text("#speed", "—");
+  text("#elapsed", "00:00");
+  text("#emptyTitle", "No files yet");
+  text("#emptyText", "Recovered files will appear here when you start the scan.");
+}
 for (const id of ["image", "destination", "model"] as const) {
   button(id).onclick = () => action(async () => {
     const path = await invoke<string | null>("choose", { target: id });
@@ -91,9 +108,8 @@ for (const id of ["image", "destination", "model"] as const) {
     text("#" + id + " span", path.split(/[\\/]/).pop() || path);
     button(id).title = path;
     if (id === "image") {
-      range.replaceChildren();
-      range.hidden = true;
-      text("#inspect", "Inspect partitions");
+      clearRange();
+      clearReport();
     }
     if (id === "model") button("clearModel").hidden = false;
   });
@@ -121,8 +137,10 @@ document.querySelectorAll("dialog").forEach(el => {
 const sector = get<HTMLSelectElement>("#sector");
 function inspect() {
   return action(async () => {
+    clearRange();
     text("#layout", "Reading the partition table…");
-    const layout = await invoke<Layout>("inspect", { sector: Number(sector.value) });
+    const layout = await invoke<Layout>("inspect", { sector: Number(sector.value) })
+      .finally(() => text("#layout", ""));
     const list = layout.partitions;
     range.replaceChildren(new Option("Whole image · " + size(layout.size), ""));
     list.forEach((p, i) => {

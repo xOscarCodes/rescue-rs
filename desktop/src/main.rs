@@ -53,6 +53,14 @@ struct Session {
     report: Report,
 }
 
+impl Session {
+    fn select_image(&mut self, path: PathBuf) {
+        self.image = Some(path);
+        self.layout = None;
+        self.report = Report::default();
+    }
+}
+
 #[derive(Default, Clone)]
 struct Workspace(Arc<Mutex<Session>>);
 
@@ -87,6 +95,17 @@ impl Workspace {
         tauri::async_runtime::spawn_blocking(move || work(&guard.0, cancel))
             .await
             .map_err(|e| e.to_string())?
+    }
+
+    fn inspect(&self, sector: u32, cancel: Cancel) -> Reply<disk::Layout> {
+        let image = {
+            let mut s = self.lock();
+            s.layout = None;
+            s.image.clone().ok_or("Choose an image first.")?
+        };
+        let layout = disk::inspect(&image, sector, false, &cancel).map_err(|e| e.to_string())?;
+        self.lock().layout = Some(layout.clone());
+        Ok(layout)
     }
 
     fn recover(&self, config: Settings, cancel: Cancel) -> Reply<Report> {
@@ -193,10 +212,7 @@ async fn choose(
                 .to_owned();
             let mut s = ws.lock();
             match target {
-                Target::Image => {
-                    s.image = Some(path);
-                    s.layout = None;
-                }
+                Target::Image => s.select_image(path),
                 Target::Destination => s.parent = Some(path),
                 Target::Model => s.model = Some(path),
             }
@@ -215,13 +231,7 @@ fn clear_model(state: State<'_, Workspace>) -> Reply<()> {
 #[tauri::command]
 async fn inspect(state: State<'_, Workspace>, sector: u32) -> Reply<disk::Layout> {
     state
-        .worker(move |ws, cancel| {
-            let image = ws.lock().image.clone().ok_or("Choose an image first.")?;
-            let layout =
-                disk::inspect(&image, sector, false, &cancel).map_err(|e| e.to_string())?;
-            ws.lock().layout = Some(layout.clone());
-            Ok(layout)
-        })
+        .worker(move |ws, cancel| ws.inspect(sector, cancel))
         .await
 }
 
@@ -346,6 +356,27 @@ mod tests {
         assert_eq!(report.recent.len(), RECENT);
         assert_eq!(report.recent[0].offset, 114);
         assert_eq!(report.recent[99].offset, 15);
+    }
+
+    #[test]
+    fn failed_reinspection_and_new_image_invalidate_cached_state() {
+        let ws = Workspace::default();
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("first.img");
+        std::fs::write(&image, [0u8; 4096]).unwrap();
+        ws.lock().select_image(image);
+        ws.inspect(512, Cancel::default()).unwrap();
+        assert!(ws.lock().layout.is_some());
+        assert!(ws.inspect(3, Cancel::default()).is_err());
+        assert!(ws.lock().layout.is_none());
+        ws.inspect(512, Cancel::default()).unwrap();
+        let mut s = ws.lock();
+        s.report.stats.files = 4;
+        s.report.output = Some(dir.path().join("previous"));
+        s.select_image(dir.path().join("second.img"));
+        assert!(s.layout.is_none());
+        assert_eq!(s.report.stats.files, 0);
+        assert!(s.report.output.is_none());
     }
 
     #[test]
