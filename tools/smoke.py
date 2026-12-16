@@ -99,7 +99,24 @@ with tempfile.TemporaryDirectory() as directory:
         assert (hit["offset"], hit["size"], hit["sha256"]) == (offset, size, digest)
         assert (root / "demo-files" / hit["filename"]).read_bytes() == packed[offset:offset + size]
     assert run("verify", "demo-files")[0]["completed"]
-    print("All 13 release sample files recovered and verified.")
+    padded = run("recover", "demo.dd", "-o", "padded", "--extended", "--tar-blocking-factor", "20")
+    padded_hits = [r["data"] for r in padded if r["event"] == "found"]
+    assert [(r["offset"], r["size"], r["sha256"]) for r in padded_hits] == [
+        (offset, size, digest) for offset, _, size, digest in truth]
+    assert run("verify", "padded")[0]["completed"]
+    print("All 13 release samples verified, including exact hashes with known TAR padding.")
+
+    # Check the compatibility reader on an incomplete header across an actual
+    # output, not just format discovery. No header-only match is verified.
+    (root / "weak.dd").write_bytes(b"FDS\x1a" + bytes(1020))
+    strict = run("scan", "weak.dd", "--formats", "fds", "--extended")
+    assert strict[-1]["data"]["files"] == 0
+    weak = run("recover", "weak.dd", "--formats", "fds", "--photorec-compat", "-o", "weak")
+    estimate = weak[0]["data"]
+    assert (estimate["extension"], estimate["size"], estimate["integrity"]) == ("fds", 16, "estimated")
+    assert (root / "weak" / estimate["filename"]).read_bytes() == (root / "weak.dd").read_bytes()[:16]
+    assert run("verify", "weak")[0]["completed"]
+    print("PhotoRec compatibility requires explicit selection and labels estimates.")
 
     scheme = "partition_none,analyse"
     layout = run("/cmd", "demo.dd", scheme)[0]
