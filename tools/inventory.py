@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Audit PhotoRec registrations and generate docs/formats.md with Python 3.9+.
+"""Audit PhotoRec registrations and generate docs/formats.md and docs/callbacks.md.
 
-Read C declarations only. No upstream program is built or executed. Run the
-Rust CLI built from this source tree, since its JSON exposes keys and flags
-but not individual signatures. See NOTICE for the reference revision.
+Requires Python 3.9 or later. No upstream program is built or executed.
+Run the Rust CLI built from this source tree. Its JSON exposes keys and
+flags but omits individual signatures. See NOTICE for the source revision.
 """
 
 import argparse
@@ -16,9 +16,15 @@ import re
 import subprocess
 import sys
 
+if __package__:
+    from . import callbacks
+else:
+    import callbacks
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 DOC = ROOT / "docs" / "formats.md"
+CHECKS = DOC.with_name("callbacks.md")
 LIST_SHA256 = "b120f9b4f4d3183a29afa65073a832b9655040fb8c0f80a99b314f7600bab05a"
 EXTRA_KEYS = set("aac jp2 qoi rtf".split())
 
@@ -26,6 +32,11 @@ EXTRA_KEYS = set("aac jp2 qoi rtf".split())
 # either a structural extent or an estimate. Review these when changing probes.
 MIXED = set("ecryptfs exe fasttxt gpg lz orf pct plist r3d rpm tib txt xfs".split())
 ESTIMATED_VARIANTS = set("dat drw mb pst qbb".split())
+# Additional readers in src/boundaries.rs run before older dispatch groups.
+# Add keys to the appropriate set, e.g. set("foo bar".split()). Keep CLI
+# structured true for boundary-only probes and false for mixed probes here.
+BOUNDARY_PROBES = set()
+MIXED_PROBES = set()
 STRUCTURAL = {
     "archive": "ace axx bac bz2 class jks jsonlz4 lzh lzo torrent",
     "remain": "bvr che crw dad dv fits hdf idx indd mdat mig mlv mxf nk2 pdb snag spf vault",
@@ -36,6 +47,7 @@ LINKS = {
     "formats": "../src/formats/mod.rs",
     "extra": "../src/extra.rs",
     "headers": "../src/headers.rs",
+    "boundaries": "../src/boundaries.rs",
     "media": "media.md",
     "translated": "translated.md",
     "technical": "technical.md",
@@ -156,11 +168,20 @@ def rust_patterns():
     # have specialized handlers rather than hardcoding their membership twice.
     for choices, module in re.findall(
             r'if matches!\(\s*key,\s*([^)]+)\)\s*\{\s*return (\w+)::probe\(key, v\);', catalog):
+        if module == "boundaries":
+            continue
         for key in re.findall(r'"(\w+)"', choices):
             require(key not in modules, f"duplicate dispatch for {key}")
             modules[key] = module
     for module, keys in STRUCTURAL.items():
         require(all(modules.get(k) == module for k in keys.split()), f"review {module} dispatch")
+    overrides = BOUNDARY_PROBES | MIXED_PROBES
+    require(not BOUNDARY_PROBES & MIXED_PROBES and not overrides & patterns.keys(),
+            "ambiguous boundaries.rs classifications")
+    if overrides:
+        source = (SRC / "boundaries.rs").read_text(encoding="utf8")
+        require(all(f'"{k}"' in source for k in overrides), "review boundaries.rs dispatch")
+        modules.update(dict.fromkeys(overrides, "boundaries"))
     return patterns, variants, modules
 
 
@@ -194,7 +215,8 @@ def audit(executable, rows):
     compare_sets(set(full), recovery | EXTRA_KEYS, "CLI and registration keys")
     patterns, variants, modules = rust_patterns()
     boundaries = set(patterns) | {key for group in STRUCTURAL.values() for key in group.split()}
-    mixed = MIXED | (ESTIMATED_VARIANTS & variants.keys())
+    boundaries = (boundaries - MIXED_PROBES) | BOUNDARY_PROBES
+    mixed = (MIXED - BOUNDARY_PROBES) | MIXED_PROBES | (ESTIMATED_VARIANTS & variants.keys())
     require(modules.keys() <= full.keys() and mixed <= modules.keys(), "review key dispatch")
     compare_sets({k for k, f in full.items() if f["structured"]}, boundaries,
                  "CLI structured flags and reviewed probes")
@@ -229,7 +251,7 @@ DESCRIPTIONS = {
     "mdat": "Standalone QuickTime media data",
     "mdb": "Microsoft Access database",
     "mpl": "AVCHD playlist",
-    "nes": "iNES ROM image, excluding NES 2.0",
+    "nes": "Nintendo Entertainment System ROM image",
     "png": "PNG, JNG and MNG images",
     "pnm": "Binary and ASCII Netpbm images",
     "pst": "Outlook PST, DBX and WAB",
@@ -246,8 +268,7 @@ def key_list(keys):
     return ", ".join(f"`{k}`" for k in sorted(keys))
 
 
-def render(full, variants, rows):
-    revision = re.search(r"Revision ([a-f0-9]{40})", (ROOT / "NOTICE").read_text(encoding="utf8"))[1]
+def render(full, variants, rows, revision):
     static = {r["id"] for r in rows}
     recovery = [r for r in rows if r["recover"]]
     by_key = defaultdict(Counter)
@@ -264,6 +285,8 @@ def render(full, variants, rows):
     modes = [Counter(r[f"{mode}_trigger"] for r in rows) for mode in ("default", "extended")]
     c_optin = {r["key"] for r in recovery if not r["default"]}
     callback_count = len({(r["source"], r["callback"]) for r in rows})
+    c_checks = {r["key"] for r in recovery if r["upstream"]["evidence"] == "Callback"}
+    estimated = {k for k, info in full.items() if info["end"] == "Estimate"}
     lines = [f"""# PhotoRec format inventory
 
 Use the [key index](#key-index) to choose filters for `scan` and `recover`.
@@ -287,7 +310,7 @@ rescue scan disk.img --extended --formats txt,fasttxt
 
 - **Boundary** uses format evidence such as a fixed size, length, record sequence, footer or checksum. Valid lengths can describe damaged content. A record walk can end at a valid prefix or join adjacent streams.
 - **Mixed** uses a boundary for some variants and estimates others. Built-in estimates require `--extended`. Check the `integrity` of each finding. The CLI’s `structured` flag is true for {flags} keys in the extended catalog and cannot distinguish every mixed case.
-- **Estimate** relies on a header and sometimes secondary checks. Rescue caps estimates at 16 MiB and can shorten them at a later accepted start, the selected range or another limit. Expect false positives, truncated files and unrelated trailing bytes.
+- **Estimate** relies on a header and sometimes secondary checks. Rescue usually caps estimates at 16 MiB, with format-specific exceptions. It can shorten estimates at a later accepted start, the selected range or another limit. Expect false positives, truncated files and unrelated trailing bytes.
 
 `--extended` adds {len(extra)} keys and can change the variants accepted under a default key.
 `--partial` separately retains some candidates when a parser runs out of bytes.
@@ -308,6 +331,15 @@ Rescue also exposes {key_list(EXTRA_KEYS)} as separate selectors. Some overlap
 existing families, such as `rtf` with `fasttxt` and `jp2` with `mov` in PhotoRec.
 Upstream enables a different set by default. Its opt-in recovery hints map to
 {key_list(c_optin)}. Of these, Rescue enables {key_list(c_optin & default)} by default.
+
+### Upstream end checks
+
+For {len(estimated - c_checks)} of the {len(estimated)} estimate-only keys, PhotoRec’s registered
+headers assign neither a data check nor a final file check. Some still
+set minimum sizes. For {key_list(estimated & c_checks)}, PhotoRec assigns checks
+that can validate a prefix, impose bounds or stop on a heuristic.
+The [callback inventory](callbacks.md) compares the evidence for each header,
+including mixed families and variants sharing the same C source.
 
 ### Search patterns
 
@@ -341,18 +373,17 @@ TrueType adds a table count and search parameters to the five-byte prefix.
 One-byte built-in patterns and selected weak signatures only match on 512-byte
 boundaries relative to the scan range. See the [scanner](../src/engine.rs).
 
-### Variant limits
+### Additional variants
 
 [Additional variants](../src/variants.rs) use {sum(map(len, variants.values()))} extended triggers under
 {key_list(variants)}. In particular, `drw` uses the Pro/ENGINEER
 footer by default. Designer DRW, Windows Address Book, Maya MPLE, Sybase QBW and
 the extra DAT variants have estimated ends in extended mode. Extended mode also
-adds JNG and MNG, ASCII Netpbm, additional QuickTime starts, RIFX with `Egg!`
+adds JNG and MNG, ASCII Netpbm, additional QuickTime starts, RIFX with `Egg!`,
 single-page Ogg, additional PCX headers and the WinZip `PK00` prefix.
 
-Unsupported variants include encrypted RAR headers, NES 2.0, ZIP64,
-free-format MP3 and unknown-length Matroska segments. A standalone `mdat` can
-lack playback metadata. Estimates cannot recreate original sizes reliably.
+A standalone `mdat` can lack playback metadata. Estimates cannot recreate
+original sizes reliably. See the [format notes](media.md) for reader limits.
 This comparison does not execute the C callbacks or establish behavioral parity.
 
 ### Hints without a built-in recovery key
@@ -372,21 +403,25 @@ for Rescue’s supported subset of the PhotoRec syntax. Custom rules yield estim
 ## Reproduce the inventory
 
 Build the CLI from this tree and supply the TestDisk checkout listed in [NOTICE](../NOTICE).
-The script uses Python 3.9 or later. It reads the C hint declarations, joins
-them to the checked-in data by source and extension, and compares both CLI
-catalogs. It reads search literals from the Rust source. End classifications
-also use a reviewed list of handlers and mixed return paths in the script.
+The script uses Python 3.9 or later. It joins the C hint declarations to the
+checked-in data by source and extension, checks the C source fingerprints
+and compares both CLI catalogs. It reads search literals from the Rust source.
+End classifications also use reviewed lists of handlers and mixed return paths
+in [inventory.py](../tools/inventory.py). [callbacks.py](../tools/callbacks.py)
+collects C assignments and supplies notes on the remaining estimates.
 
 ```sh
 cargo build --locked
-python3 tools/inventory.py /path/to/testdisk --check
-python3 tools/inventory.py /path/to/testdisk --json > registrations.json
+python3 -B tools/inventory.py /path/to/testdisk --check
+python3 -B tools/inventory.py /path/to/testdisk --json > registrations.json
 ```
 
-Omit `--check` to regenerate this page. Use `--rescue PATH` to select another
+Omit `--check` to regenerate both inventories. Use `--rescue PATH` to select another
 build of the same source. The JSON includes each registration’s C hint,
 callback, offset, bytes and search comparison for both modes. `key_end`
-describes the entire extended key, including any other variants.
+describes the entire extended key, including any other variants. The
+`upstream` object gives the header function, source location, helper names,
+size field flags and data and file check assignments for each registration.
 
 ## Key index
 
@@ -413,22 +448,29 @@ def main():
     parser.add_argument("--rescue", type=Path, default=ROOT / "target" / "debug" / binary,
                         help="CLI path (default target/debug/rescue)")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="fail if docs/formats.md is stale")
+    mode.add_argument("--check", action="store_true", help="fail if either inventory is stale")
     mode.add_argument("--json", action="store_true", help="print registration details instead")
     args = parser.parse_args()
     try:
         rows = registrations(args.testdisk)
+        callbacks.extract(args.testdisk, rows)
         full, variants = audit(args.rescue, rows)
         if args.json:
             print(json.dumps(rows, indent=2))
             return
-        result = render(full, variants, rows)
-        if args.check:
-            require(DOC.read_text(encoding="utf8") == result,
-                    "docs/formats.md is stale. Regenerate without --check")
-        else:
-            DOC.write_bytes(result.encode("utf8"))
-        print(f"docs/formats.md covers {len(rows)} registrations and {len(full)} keys")
+        notice = (ROOT / "NOTICE").read_text(encoding="utf8")
+        revision = re.search(r"Revision ([a-f0-9]{40})", notice)[1]
+        pages = {
+            DOC: render(full, variants, rows, revision),
+            CHECKS: callbacks.render(full, rows, revision),
+        }
+        for page, result in pages.items():
+            if args.check:
+                require(page.read_text(encoding="utf8") == result,
+                        f"docs/{page.name} is stale. Regenerate without --check")
+            else:
+                page.write_bytes(result.encode("utf8"))
+        print(f"Format and callback inventories cover {len(rows)} registrations and {len(full)} keys")
     except (OSError, ValueError, IndexError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"inventory: {error}\n")
 

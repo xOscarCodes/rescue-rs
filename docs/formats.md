@@ -21,7 +21,7 @@ rescue scan disk.img --extended --formats txt,fasttxt
 
 - **Boundary** uses format evidence such as a fixed size, length, record sequence, footer or checksum. Valid lengths can describe damaged content. A record walk can end at a valid prefix or join adjacent streams.
 - **Mixed** uses a boundary for some variants and estimates others. Built-in estimates require `--extended`. Check the `integrity` of each finding. The CLI’s `structured` flag is true for 186 keys in the extended catalog and cannot distinguish every mixed case.
-- **Estimate** relies on a header and sometimes secondary checks. Rescue caps estimates at 16 MiB and can shorten them at a later accepted start, the selected range or another limit. Expect false positives, truncated files and unrelated trailing bytes.
+- **Estimate** relies on a header and sometimes secondary checks. Rescue usually caps estimates at 16 MiB, with format-specific exceptions. It can shorten estimates at a later accepted start, the selected range or another limit. Expect false positives, truncated files and unrelated trailing bytes.
 
 `--extended` adds 168 keys and can change the variants accepted under a default key.
 `--partial` separately retains some candidates when a parser runs out of bytes.
@@ -42,6 +42,15 @@ Rescue also exposes `aac`, `jp2`, `qoi`, `rtf` as separate selectors. Some overl
 existing families, such as `rtf` with `fasttxt` and `jp2` with `mov` in PhotoRec.
 Upstream enables a different set by default. Its opt-in recovery hints map to
 `dbf`, `dovecot`, `dta`, `ext2`, `fat`, `fds`, `gsm`, `http`, `mdat`, `msa`, `nes`, `ts`. Of these, Rescue enables `ts` by default.
+
+### Upstream end checks
+
+For 140 of the 147 estimate-only keys, PhotoRec’s registered
+headers assign neither a data check nor a final file check. Some still
+set minimum sizes. For `bfa`, `dovecot`, `fh5`, `fp7`, `rw2`, `snz`, `win`, PhotoRec assigns checks
+that can validate a prefix, impose bounds or stop on a heuristic.
+The [callback inventory](callbacks.md) compares the evidence for each header,
+including mixed families and variants sharing the same C source.
 
 ### Search patterns
 
@@ -71,18 +80,17 @@ TrueType adds a table count and search parameters to the five-byte prefix.
 One-byte built-in patterns and selected weak signatures only match on 512-byte
 boundaries relative to the scan range. See the [scanner](../src/engine.rs).
 
-### Variant limits
+### Additional variants
 
 [Additional variants](../src/variants.rs) use 39 extended triggers under
 `dat`, `drw`, `m2ts`, `mb`, `mp4`, `mpg`, `ogg`, `pcx`, `png`, `pnm`, `pst`, `qbb`, `riff`, `ts`, `zip`. In particular, `drw` uses the Pro/ENGINEER
 footer by default. Designer DRW, Windows Address Book, Maya MPLE, Sybase QBW and
 the extra DAT variants have estimated ends in extended mode. Extended mode also
-adds JNG and MNG, ASCII Netpbm, additional QuickTime starts, RIFX with `Egg!`
+adds JNG and MNG, ASCII Netpbm, additional QuickTime starts, RIFX with `Egg!`,
 single-page Ogg, additional PCX headers and the WinZip `PK00` prefix.
 
-Unsupported variants include encrypted RAR headers, NES 2.0, ZIP64,
-free-format MP3 and unknown-length Matroska segments. A standalone `mdat` can
-lack playback metadata. Estimates cannot recreate original sizes reliably.
+A standalone `mdat` can lack playback metadata. Estimates cannot recreate
+original sizes reliably. See the [format notes](media.md) for reader limits.
 This comparison does not execute the C callbacks or establish behavioral parity.
 
 ### Hints without a built-in recovery key
@@ -105,21 +113,25 @@ for Rescue’s supported subset of the PhotoRec syntax. Custom rules yield estim
 ## Reproduce the inventory
 
 Build the CLI from this tree and supply the TestDisk checkout listed in [NOTICE](../NOTICE).
-The script uses Python 3.9 or later. It reads the C hint declarations, joins
-them to the checked-in data by source and extension, and compares both CLI
-catalogs. It reads search literals from the Rust source. End classifications
-also use a reviewed list of handlers and mixed return paths in the script.
+The script uses Python 3.9 or later. It joins the C hint declarations to the
+checked-in data by source and extension, checks the C source fingerprints
+and compares both CLI catalogs. It reads search literals from the Rust source.
+End classifications also use reviewed lists of handlers and mixed return paths
+in [inventory.py](../tools/inventory.py). [callbacks.py](../tools/callbacks.py)
+collects C assignments and supplies notes on the remaining estimates.
 
 ```sh
 cargo build --locked
-python3 tools/inventory.py /path/to/testdisk --check
-python3 tools/inventory.py /path/to/testdisk --json > registrations.json
+python3 -B tools/inventory.py /path/to/testdisk --check
+python3 -B tools/inventory.py /path/to/testdisk --json > registrations.json
 ```
 
-Omit `--check` to regenerate this page. Use `--rescue PATH` to select another
+Omit `--check` to regenerate both inventories. Use `--rescue PATH` to select another
 build of the same source. The JSON includes each registration’s C hint,
 callback, offset, bytes and search comparison for both modes. `key_end`
-describes the entire extended key, including any other variants.
+describes the entire extended key, including any other variants. The
+`upstream` object gives the header function, source location, helper names,
+size field flags and data and file check assignments for each registration.
 
 ## Key index
 
@@ -337,7 +349,7 @@ separate Rescue key without its own upstream hint.
 | `myo` | Default | [Boundary](translated.md) | `myo` (1) | Mind Your Own Business |
 | `nd2` | Extended | [Estimate](technical.md) | `nd2` (1) | NIS-Elements |
 | `nds` | Extended | [Estimate](technical.md) | `nds` (1) | Nintendo DS Game ROM Image |
-| `nes` | Extended | [Boundary](translated.md) | `nes` (1) | iNES ROM image, excluding NES 2.0 |
+| `nes` | Extended | [Boundary](translated.md) | `nes` (1) | Nintendo Entertainment System ROM image |
 | `njx` | Default | [Boundary](translated.md) | `njx` (1) | NJStar Document |
 | `nk2` | Default | [Boundary](remain.md) | `nk2` (1) | Outlook Nickfile |
 | `nsf` | Extended | [Estimate](technical.md) | `nsf` (1) | Lotus Notes |
