@@ -2,7 +2,7 @@
 //! See docs/boot.md and docs/fat-rebuild.md for limits and required evidence.
 mod companions;
 mod fat;
-pub use fat::{compare_fat, rebuild_fat, repair_fat};
+pub use fat::{compare_fat, compare_fat_report, rebuild_fat, repair_fat};
 
 use crate::{Cancel, View, invalid, source::Snapshot};
 use std::{

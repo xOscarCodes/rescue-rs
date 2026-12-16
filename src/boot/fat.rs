@@ -246,6 +246,18 @@ pub fn compare_fat(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<String> {
+    Ok(compare_fat_report(image, base, length, sector, cancel)?.0)
+}
+
+/// Return the inspection summary and whether there is a unique donor.
+/// Repair repeats the checks against a newly opened snapshot.
+pub fn compare_fat_report(
+    image: &Path,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<(String, bool)> {
     let source = Snapshot::open(image)?;
     let v = Volume::open(&source, base, length, sector, cancel)?;
     let c = Comparison::read(&v)?;
@@ -254,7 +266,8 @@ pub fn compare_fat(
     let status = c
         .checked
         .map(|e| if e.is_some() { "passed" } else { "failed" });
-    let advice = match c.donor() {
+    let donor = c.donor();
+    let advice = match donor {
         Some(0) => "table 1 can repair table 2",
         Some(_) => "table 2 can repair table 1",
         _ if c.differences == 0 => "identical tables",
@@ -264,9 +277,12 @@ pub fn compare_fat(
     if cancel.cancelled() {
         return Err(io::Error::other("cancelled"));
     }
-    Ok(format!(
-        "FAT{} table 1 at byte {a} {}, table 2 at byte {b} {}, {} differing sectors, {advice}",
-        c.fat.bits, status[0], status[1], c.differences
+    Ok((
+        format!(
+            "FAT{} table 1 at byte {a} {}, table 2 at byte {b} {}, {} differing sectors, {advice}",
+            c.fat.bits, status[0], status[1], c.differences
+        ),
+        donor.is_some(),
     ))
 }
 
