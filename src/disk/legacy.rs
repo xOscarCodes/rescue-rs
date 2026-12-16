@@ -30,10 +30,10 @@ fn valid_xor(b: &[u8]) -> bool {
 
 fn partition(
     source: &str,
+    order: u32,
     kind: String,
     name: String,
-    start: u64,
-    count: u64,
+    (start, count): (u64, u64),
     unit: u64,
     bytes: u64,
 ) -> Option<Partition> {
@@ -42,6 +42,7 @@ fn partition(
         return None;
     }
     Some(Partition {
+        order: Some(order),
         offset: start * unit,
         size: count * unit,
         kind,
@@ -97,10 +98,10 @@ fn apple(view: &View<'_>, head: &[u8]) -> io::Result<Option<Vec<Partition>>> {
         }
         let Some(p) = partition(
             "APM",
+            i as u32,
             kind,
             text(&block[16..48]),
-            start,
-            size,
+            (start, size),
             unit,
             view.len(),
         ) else {
@@ -129,10 +130,10 @@ fn sun(b: &[u8], unit: u64, bytes: u64) -> Option<Vec<Partition>> {
         let start = be32(b, 444 + i * 8) as u64 * sectors;
         entries.push(partition(
             "Sun",
+            i as u32,
             format!("0x{tag:02x}"),
             format!("s{i}"),
-            start,
-            count,
+            (start, count),
             unit,
             bytes,
         )?);
@@ -160,10 +161,10 @@ fn solaris(head: &[u8], bytes: u64) -> Option<Vec<Partition>> {
         }
         entries.push(partition(
             "Solaris VTOC",
+            i as u32,
             format!("0x{tag:02x}"),
             format!("s{i}"),
-            le32(e, 4) as u64,
-            count,
+            (le32(e, 4) as u64, count),
             unit,
             bytes,
         )?);
@@ -220,10 +221,10 @@ fn bsd(head: &[u8], ss: u64, bytes: u64) -> Option<(Vec<Partition>, bool)> {
             let name = char::from(b'a' + i as u8).to_string();
             entries.push(partition(
                 "BSD disklabel",
+                i as u32,
                 format!("0x{tag:02x}"),
                 name,
-                int(e, 4) as u64,
-                int(e, 0) as u64,
+                (int(e, 4) as u64, int(e, 0) as u64),
                 unit,
                 bytes,
             )?);
@@ -249,7 +250,11 @@ fn xbox(view: &View<'_>, head: &[u8]) -> io::Result<Option<Vec<Partition>>> {
         0xabe80000,
         view.len(),
     ];
-    for (pair, letter) in offsets.windows(2).zip(["X", "Y", "Z", "C", "E"]) {
+    for (i, (pair, letter)) in offsets
+        .windows(2)
+        .zip(["X", "Y", "Z", "C", "E"])
+        .enumerate()
+    {
         let start = pair[0];
         let size = pair[1].min(view.len()).saturating_sub(start);
         if size < 4096 {
@@ -259,6 +264,7 @@ fn xbox(view: &View<'_>, head: &[u8]) -> io::Result<Option<Vec<Partition>>> {
         view.read_at(start, &mut b)?;
         found |= fatx(&b);
         entries.push(Partition {
+            order: Some(i as u32 + 1),
             offset: start,
             size,
             kind: "FATX".into(),
@@ -281,7 +287,7 @@ fn humax(b: &[u8], unit: u64, bytes: u64) -> Option<Vec<Partition>> {
         word.reverse();
     }
     let mut entries = Vec::new();
-    for e in sector[446..510].as_chunks::<16>().0 {
+    for (i, e) in sector[446..510].as_chunks::<16>().0.iter().enumerate() {
         let count = be32(e, 4) as u64;
         if count == 0 {
             continue;
@@ -292,10 +298,10 @@ fn humax(b: &[u8], unit: u64, bytes: u64) -> Option<Vec<Partition>> {
         }
         entries.push(partition(
             "Humax",
+            i as u32 + 1,
             "Humax".into(),
             String::new(),
-            start,
-            count,
+            (start, count),
             unit,
             bytes,
         )?);
@@ -303,7 +309,7 @@ fn humax(b: &[u8], unit: u64, bytes: u64) -> Option<Vec<Partition>> {
     Some(entries)
 }
 
-pub(super) fn tables(view: &View<'_>, layout: &mut Layout) -> io::Result<()> {
+pub(super) fn tables(view: &View<'_>, layout: &mut Layout, arch: Architecture) -> io::Result<()> {
     if view.len() < 512 {
         return Ok(());
     }
@@ -312,23 +318,35 @@ pub(super) fn tables(view: &View<'_>, layout: &mut Layout) -> io::Result<()> {
     view.read_at(0, head)?;
     let unit = layout.sector_size as u64;
     let first = &head[..512];
-    let (scheme, mut entries) = if let Some(ps) = apple(view, head)? {
-        ("APM", ps)
-    } else if let Some(ps) = sun(first, unit, view.len()) {
-        ("Sun", ps)
-    } else if let Some(ps) = solaris(head, view.len()) {
-        ("Solaris VTOC", ps)
-    } else if let Some((ps, alpha)) = bsd(head, unit, view.len()) {
+    let (scheme, mut entries) = if arch.accepts(Architecture::Apm)
+        && let Some(ps) = apple(view, head)?
+    {
+        (Architecture::Apm, ps)
+    } else if arch.accepts(Architecture::Sun)
+        && let Some(ps) = sun(first, unit, view.len())
+    {
+        (Architecture::Sun, ps)
+    } else if arch.accepts(Architecture::Solaris)
+        && let Some(ps) = solaris(head, view.len())
+    {
+        (Architecture::Solaris, ps)
+    } else if arch.accepts(Architecture::Bsd)
+        && let Some((ps, alpha)) = bsd(head, unit, view.len())
+    {
         if alpha {
             layout.warnings.push(
                 "BSD label checksum mismatch. Used the valid Alpha boot block checksum.".into(),
             );
         }
-        ("BSD", ps)
-    } else if let Some(ps) = xbox(view, head)? {
-        ("Xbox", ps)
-    } else if let Some(ps) = humax(first, unit, view.len()) {
-        ("Humax", ps)
+        (Architecture::Bsd, ps)
+    } else if arch.accepts(Architecture::Xbox)
+        && let Some(ps) = xbox(view, head)?
+    {
+        (Architecture::Xbox, ps)
+    } else if arch.accepts(Architecture::Humax)
+        && let Some(ps) = humax(first, unit, view.len())
+    {
+        (Architecture::Humax, ps)
     } else {
         return Ok(());
     };
@@ -336,15 +354,15 @@ pub(super) fn tables(view: &View<'_>, layout: &mut Layout) -> io::Result<()> {
     if entries.is_empty() || overlaps(&entries) {
         return Ok(());
     }
-    if scheme == "APM" && &head[..2] != b"ER" {
+    if scheme == Architecture::Apm && &head[..2] != b"ER" {
         layout
             .warnings
             .push("Missing Apple driver descriptor. Assumed 512-byte map blocks.".into());
     }
-    if scheme == "Xbox" {
+    if scheme == Architecture::Xbox {
         layout.warnings.push("Assumed standard Xbox partition boundaries through the end of the image. Check for custom layouts before export.".into());
     }
-    layout.scheme = scheme.into();
+    layout.scheme = scheme.name().into();
     layout.partitions = entries;
     Ok(())
 }

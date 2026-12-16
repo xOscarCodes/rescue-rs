@@ -1,8 +1,6 @@
 //! TestDisk backup.log and header.log formats (savehdr.c). A loaded log
 //! supplies candidate ranges only. Never use its contents as a write plan.
-use super::{
-    Gpt, Layout, MAX_PARTS, Partition, identify, le32, le64, overlaps, sector_size, tables,
-};
+use super::{Layout, MAX_PARTS, Partition, identify, overlaps, sector_size, tables};
 use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -259,6 +257,7 @@ pub fn load_backup(
         index.insert((offset, size), i);
         matched.insert(i);
         layout.partitions.push(Partition {
+            order: None,
             offset,
             size,
             kind,
@@ -288,24 +287,6 @@ pub fn load_backup(
     log.check()?;
     snapshot.check()?;
     Ok(layout)
-}
-
-// Called only with a fully validated GPT. Preserve the original slot even
-// when partition starts are out of table order. TestDisk has no GPT byte ID.
-pub(super) fn gpt_slots(g: &Gpt, rows: &mut Vec<Record>) {
-    let width = le32(&g.header, 84) as usize;
-    for (slot, e) in g.entries.chunks_exact(width).enumerate() {
-        if e[..16] != [0; 16] {
-            let start = le64(e, 32);
-            rows.push(Record::new(
-                slot + 1,
-                'P',
-                0,
-                start,
-                le64(e, 40) + 1 - start,
-            ));
-        }
-    }
 }
 
 fn apple_id(p: &Partition) -> u8 {
@@ -340,29 +321,22 @@ fn records(view: &View<'_>, sector: u32, ss: u64) -> io::Result<(String, Vec<Rec
     if layout.scheme == "MBR" && !layout.warnings.is_empty() {
         return Err(invalid("incomplete, inconsistent or ambiguous MBR"));
     }
-    if !matches!(layout.scheme.as_str(), "MBR" | "GPT") {
+    if layout.scheme != "MBR" {
         rows.clear();
-        for (i, p) in layout.partitions.iter().enumerate() {
+        for p in &layout.partitions {
             if !p.offset.is_multiple_of(ss) || !p.size.is_multiple_of(ss) {
                 return Err(invalid("partition not aligned to the selected sector size"));
             }
-            let id = if layout.scheme == "APM" {
-                apple_id(p)
-            } else {
-                p.kind
+            let id = match layout.scheme.as_str() {
+                "APM" => apple_id(p),
+                "GPT" => 0, // No byte type for GPT entries in backup.log.
+                _ => p
+                    .kind
                     .strip_prefix("0x")
                     .and_then(|h| u8::from_str_radix(h, 16).ok())
-                    .unwrap_or(0)
+                    .unwrap_or(0),
             };
-            let order = match layout.scheme.as_str() {
-                "Sun" | "Solaris VTOC" => p
-                    .name
-                    .strip_prefix('s')
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(i),
-                "BSD" => usize::from(p.name.as_bytes()[0] - b'a'),
-                _ => i + 1,
-            };
+            let order = p.order.ok_or_else(|| invalid("missing partition slot"))? as usize;
             rows.push(Record::new(order, 'P', id, p.offset / ss, p.size / ss));
         }
     }

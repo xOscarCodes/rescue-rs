@@ -130,7 +130,7 @@ fn checked_table(
         return Err(invalid("expected a consistent, nonempty legacy MBR"));
     }
     let expected = std::mem::take(&mut layout.partitions);
-    legacy::tables(view, &mut layout)?;
+    legacy::tables(view, &mut layout, super::Architecture::Auto)?;
     if !layout.partitions.is_empty() {
         return Err(invalid("conflicting disk label alongside MBR"));
     }

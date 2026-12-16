@@ -444,6 +444,54 @@ fn deep(disk: &[u8], ss: usize) -> io::Result<Vec<rescue::disk::Partition>> {
 }
 
 #[test]
+fn forced_whole_volume_probes_primary_and_validated_copies_without_deep_scan() -> io::Result<()> {
+    use rescue::disk::{Architecture, inspect_as};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("volume.img");
+    for (fs, ss, erased, mut volume) in [
+        ("FAT32", SS, 1, fat32(SS, 6)),
+        ("FAT32", 4096, 1, fat32(4096, 6)),
+        ("NTFS", SS, 1, ntfs()),
+        ("exFAT", SS, 12, exfat(SS)),
+        ("exFAT", 4096, 12, exfat(4096)),
+    ] {
+        let inspect = |bytes: &[u8]| -> io::Result<_> {
+            fs::write(&path, bytes)?;
+            let mut layout = inspect_as(
+                &path,
+                ss as u32,
+                false,
+                Architecture::None,
+                &Cancel::default(),
+            )?;
+            assert_eq!(layout.scheme, "None");
+            assert_eq!(layout.partitions.len(), 1);
+            let p = layout.partitions.pop().unwrap();
+            assert_eq!((p.offset, p.size), (0, bytes.len() as u64));
+            assert_eq!(fs::read(&path)?, bytes);
+            Ok(p)
+        };
+        let healthy = inspect(&volume)?;
+        assert_eq!(healthy.filesystem.as_deref(), Some(fs));
+        assert_eq!(healthy.source, "whole image");
+        volume[..erased * ss].fill(0);
+        let from_backup = inspect(&volume)?;
+        assert_eq!(from_backup.filesystem.as_deref(), Some(fs));
+        assert!(from_backup.source.contains("backup boot sector"));
+        // A missing final byte invalidates the inferred extent.
+        assert!(inspect(&volume[..volume.len() - 1])?.filesystem.is_none());
+        let bad = match fs {
+            "FAT32" => 48 * ss + 8,
+            "NTFS" => 64 * ss + 510,
+            _ => 23 * ss,
+        };
+        volume[bad] ^= 1;
+        assert!(inspect(&volume)?.filesystem.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn deep_discovers_embedded_boot_copies_without_forward_duplicates() -> io::Result<()> {
     for (fs, ss, copy, sectors, volume) in [
         ("FAT32", SS, 6, 1, fat32(SS, 6)),

@@ -2,7 +2,7 @@
 //! host filesystem utilities, or external image files are required.
 use rescue::{
     Cancel,
-    disk::{Layout, inspect},
+    disk::{Architecture, Layout, inspect, inspect_as},
 };
 use sha2::{Digest, Sha256};
 use std::{fs, io};
@@ -45,6 +45,23 @@ fn read(b: &[u8], ss: u32, deep: bool) -> io::Result<Layout> {
     result
 }
 
+// A mixed image can have a valid DOS entry as well as a second label.
+// Explicit selection must still run that label's own checks.
+fn check_mixed(b: &[u8], ss: u32, arch: Architecture, expected: &Layout) -> io::Result<()> {
+    let mut mixed = b.to_vec();
+    mbr(&mut mixed, 0x83, 1, 2);
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("mixed.img");
+    fs::write(&path, &mixed)?;
+    let cancel = Cancel::default();
+    assert_eq!(inspect(&path, ss, false, &cancel)?.scheme, "MBR");
+    let selected = inspect_as(&path, ss, false, arch, &cancel)?;
+    assert_eq!(selected.scheme, expected.scheme);
+    assert_eq!(selected.partitions, expected.partitions);
+    assert_eq!(fs::read(path)?, mixed);
+    Ok(())
+}
+
 fn mbr(b: &mut [u8], kind: u8, start: u32, len: u32) {
     b[450] = kind;
     le32(b, 454, start);
@@ -81,6 +98,7 @@ fn apple_physical_blocks_map_fallback_and_invalid_entries() -> io::Result<()> {
         hfs_plus(&mut b[8 * unit..], false);
         let l = read(&b, 512, true)?;
         assert_eq!(l.scheme, "APM");
+        check_mixed(&b, 512, Architecture::Apm, &l)?;
         assert!(l.warnings.is_empty());
         assert_eq!(l.partitions.len(), 2);
         let p = &l.partitions[1];
@@ -148,6 +166,7 @@ fn sun_labels_require_checksums_and_sane_geometry() -> io::Result<()> {
     checksum(s, 510);
     let l = read(&b, 512, false)?;
     assert_eq!(l.scheme, "Solaris VTOC");
+    check_mixed(&b, 512, Architecture::Solaris, &l)?;
     assert_eq!(l.partitions[0].offset, 2048);
     assert_eq!(l.partitions[0].size, 40960);
     b[1023] ^= 1;
@@ -180,6 +199,7 @@ fn bsd_label_endianness_nested_slices_and_checksums() -> io::Result<()> {
         let ss = if pos == 4096 { 4096 } else { 512 };
         let l = read(&b, ss, false)?;
         assert_eq!(l.scheme, "BSD");
+        check_mixed(&b, ss, Architecture::Bsd, &l)?;
         assert_eq!(l.partitions.len(), 2);
         assert_eq!(l.partitions[0].name, "a");
         assert_eq!(l.partitions[0].offset, 4096);

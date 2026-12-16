@@ -82,6 +82,61 @@ fn fixture(bs: usize, compat: usize, ro: usize) -> Vec<u8> {
 }
 
 #[test]
+fn forced_whole_image_checks_ext_group_three_location_and_checksum() -> io::Result<()> {
+    use rescue::disk::{Architecture, inspect_as};
+    use std::io::{Seek, SeekFrom, Write};
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("ext.img");
+    for bs in [1024usize, 2048, 4096] {
+        let first = usize::from(bs == 1024);
+        let bpg = bs * 8;
+        let at = (first + 3 * bpg) * bs;
+        let blocks = first + 4 * bpg;
+        let mut sb = [0; 1024];
+        for (offset, value) in [
+            (0, 4 * IPG),
+            (4, blocks),
+            (20, first),
+            (24, bs.ilog2() as usize - 10),
+            (28, bs.ilog2() as usize - 10),
+            (32, bpg),
+            (36, bpg),
+            (40, IPG),
+            (76, 1),
+            (96, 0xc0),
+            (100, 0x401),
+        ] {
+            put32(&mut sb, offset, value);
+        }
+        put16(&mut sb, 56, 0xef53);
+        put16(&mut sb, 88, 128);
+        put16(&mut sb, 90, 3);
+        put16(&mut sb, 254, 64);
+        sb[373] = 1;
+        sb[120..125].copy_from_slice(b"saved");
+        seal(&mut sb);
+        for valid in [true, false] {
+            if !valid {
+                sb[121] ^= 1;
+            }
+            let mut f = fs::File::create(&path)?;
+            f.set_len((blocks * bs) as u64)?;
+            f.seek(SeekFrom::Start(at as u64))?;
+            f.write_all(&sb)?;
+            drop(f);
+            let layout = inspect_as(&path, 4096, false, Architecture::None, &Cancel::default())?;
+            let p = &layout.partitions[0];
+            assert_eq!(p.filesystem.as_deref(), valid.then_some("ext4"));
+            if valid {
+                assert_eq!(p.name, "saved");
+                assert!(p.source.contains("group 3"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn sparse_dense_and_sparse2_candidates_and_absolute_offsets() -> io::Result<()> {
     let d = tempfile::tempdir()?;
     let image = d.path().join("disk");

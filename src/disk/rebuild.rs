@@ -298,15 +298,9 @@ fn mbr_patches(view: &View<'_>, ss: u64, list: &[Volume]) -> io::Result<Vec<Patc
     if list.iter().filter(|v| v.active).count() > 1 || list.iter().any(|v| v.active && v.logical) {
         return Err(invalid("only one primary partition may be active"));
     }
-    let mut old = Layout {
-        scheme: String::new(),
-        sector_size: ss as u32,
-        size: view.len(),
-        partitions: Vec::new(),
-        warnings: Vec::new(),
-    };
+    let mut old = Layout::empty(view.len(), ss as u32);
     if logical != 0 {
-        mbr(view, ss, &mut old, &mut |_| {})?;
+        mbr(view, ss, &mut old, false, TableUse::Inspect)?;
     }
     let mut group = None;
     let mut slot = 0;
