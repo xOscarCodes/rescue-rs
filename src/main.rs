@@ -275,6 +275,9 @@ enum Command {
         /// Comma-separated absolute byte offsets of all selected volumes.
         #[arg(long, value_delimiter = ',', required = true)]
         volumes: Vec<u64>,
+        /// Absolute byte offsets of validated backup boot records or ext superblocks for lost primaries.
+        #[arg(long, value_delimiter = ',')]
+        backup_record: Vec<u64>,
         /// MBR volumes to place in a logical partition chain, by byte offset.
         #[arg(long, value_delimiter = ',')]
         logical: Vec<u64>,
@@ -1472,39 +1475,38 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             image,
             scheme,
             volumes,
+            backup_record,
             logical,
             active,
             mbr_type,
             sector_size,
             dst,
         } => {
-            let name = match scheme {
+            let (name, table) = match scheme {
                 Scheme::Gpt => {
                     if !logical.is_empty() || active.is_some() || !mbr_type.is_empty() {
                         return Err(io::Error::other(
                             "logical, active and mbr-type require --scheme mbr",
                         ));
                     }
-                    disk::rebuild(
-                        &image,
-                        &dst.output,
-                        sector_size,
-                        disk::Table::Gpt,
-                        &volumes,
-                        cancel,
-                    )?;
-                    "GPT"
+                    ("GPT", disk::Table::Gpt)
                 }
-                Scheme::Mbr => {
-                    let selection = mbr_selection(&volumes, &logical, active, &mbr_type)?;
-                    disk::rebuild_mbr(&image, &dst.output, sector_size, &selection, cancel)?;
-                    "MBR"
-                }
+                Scheme::Mbr => ("MBR", disk::Table::Mbr),
             };
+            let selection = mbr_selection(&volumes, &logical, active, &mbr_type)?;
+            disk::rebuild_with_backups(
+                &image,
+                &dst.output,
+                sector_size,
+                table,
+                &selection,
+                &backup_record,
+                cancel,
+            )?;
             if json {
                 line(
                     out,
-                    &json!({"rebuilt":true,"scheme":name,"volumes":volumes,"logical":logical,"active":active,"mbr_type":mbr_type}),
+                    &json!({"rebuilt":true,"scheme":name,"volumes":volumes,"backup_record":backup_record,"logical":logical,"active":active,"mbr_type":mbr_type}),
                 )?;
             } else {
                 writeln!(

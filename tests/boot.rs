@@ -639,3 +639,79 @@ fn deep_limits_independent_reads_for_dense_untrusted_boot_records() {
     let err = deep(&disk, SS).unwrap_err();
     assert!(err.to_string().contains("too many boot-copy probes"));
 }
+
+#[test]
+fn table_rebuild_requires_matching_independent_backup_evidence() -> io::Result<()> {
+    use rescue::disk::{MbrPartition, Table, inspect, rebuild_with_backups};
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("image");
+    let cancel = Cancel::default();
+    for (idx, (ss, at, erased, mut volume)) in [
+        (SS, 6, 1, fat32(SS, 6)),
+        (4096, 10, 1, fat32(4096, 10)),
+        (SS, BLOCKS - 1, 1, ntfs()),
+        (SS, 12, 12, exfat(SS)),
+        (4096, 12, 12, exfat(4096)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = 64 * ss;
+        let mut disk = vec![0; start + volume.len() + 64 * ss];
+        let offset = start as u64;
+        let record = (start + at * ss) as u64;
+        let part = MbrPartition {
+            offset,
+            ..Default::default()
+        };
+        let attempt = |file: &str, table, parts: &[MbrPartition], records: &[u64], c: &Cancel| {
+            let dst = dir.path().join(format!("{idx}-{file}"));
+            let result = rebuild_with_backups(&image, &dst, ss as u32, table, parts, records, c);
+            if result.is_err() {
+                assert!(!dst.exists());
+            }
+            result.map(|()| dst)
+        };
+        disk[start..start + volume.len()].copy_from_slice(&volume);
+        fs::write(&image, &disk)?;
+        assert!(attempt("healthy", Table::Gpt, &[part], &[record], &cancel).is_err());
+        volume[..erased * ss].fill(0);
+        disk[start..start + volume.len()].copy_from_slice(&volume);
+        fs::write(&image, &disk)?;
+        for records in [
+            &[][..],
+            &[offset],
+            &[record + 1],
+            &[u64::MAX],
+            &[record, record],
+        ] {
+            assert!(attempt("invalid", Table::Mbr, &[part], records, &cancel).is_err());
+        }
+        let wrong = MbrPartition {
+            offset: offset + ss as u64,
+            ..part
+        };
+        assert!(attempt("unmatched", Table::Mbr, &[wrong], &[record], &cancel).is_err());
+        let stop = Cancel::default();
+        stop.cancel();
+        assert!(attempt("cancel", Table::Gpt, &[part], &[record], &stop).is_err());
+        for (name, table) in [("GPT", Table::Gpt), ("MBR", Table::Mbr)] {
+            let dst = attempt(name, table, &[part], &[record], &cancel)?;
+            let layout = inspect(&dst, ss as u32, true, &cancel)?;
+            assert_eq!(layout.scheme, name);
+            let p = &layout.partitions[0];
+            assert_eq!((p.offset, p.size), (offset, volume.len() as u64));
+            assert!(p.source.contains("backup boot sector"), "{p:?}");
+            assert_eq!(&fs::read(&dst)?[start..start + volume.len()], volume);
+            assert!(
+                rebuild_with_backups(&image, &dst, ss as u32, table, &[part], &[record], &cancel)
+                    .is_err()
+            );
+            assert_eq!(fs::read(&image)?, disk);
+        }
+        disk[record as usize + 510] = 0;
+        fs::write(&image, disk)?;
+        assert!(attempt("damaged", Table::Gpt, &[part], &[record], &cancel).is_err());
+    }
+    Ok(())
+}

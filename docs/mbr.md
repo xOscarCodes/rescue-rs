@@ -40,3 +40,20 @@ Only bytes 446 through 511 of sector zero and of each selected EBR can change. E
 Before publication, the engine compares the staged table bytes and inspects the new image again. It checks every selected offset, length, type, primary or logical status and filesystem identification. It refuses existing destinations, checks for cancellation and checks source metadata before publication. Use a stable image and verify recovered content independently.
 
 Run `cargo test --no-default-features --test mbr` for portable tests across 512, 1024, 2048 and 4096-byte sectors. Add `-- --include-ignored` with `mkfs.fat`, `testdisk` and `sfdisk` supporting `--sector-size` on PATH to check C TestDisk listings, sfdisk JSON and verification, and a separate 4 KiB-sector layout.
+
+## Rebuild when the primary volume header is lost
+
+Deep inspection can locate a FAT32, exFAT or NTFS backup boot sector or an ext2/3/4 alternate superblock. Review both the inferred volume start and the absolute position of the backup. In this FAT32 example the volume starts at 1 MiB and the backup occupies sector six within the volume. Use your own offsets.
+
+```sh
+rescue inspect disk.img --deep
+rescue rebuild disk.img --scheme gpt --volumes 1048576 \
+  --backup-record 1051648 -o with-table.img
+rescue inspect with-table.img --deep
+```
+
+Both `--scheme mbr` and `--scheme gpt` accept `--backup-record`. For multiple damaged volumes use a comma-separated list of absolute byte offsets. Include healthy starts in `--volumes` only. Rescue derives the volume start, size and type again for each record, requires exactly one matching selected start, and checks the evidence again on the staged copy. It refuses a conflicting primary, an unmatched or duplicate backup, or an overlapping or out-of-bounds extent. Do not use this option to override a recognizable primary. The Rust entry point is `disk::rebuild_with_backups`.
+
+The output still has the original boot damage. Use read-only backup access or perform a separate filesystem repair on a new copy. Deep search can find remnants from prior layouts. Independently verify the expected files before trusting any reconstruction.
+
+When a single GPT copy survives, `repair-gpt` requires a version 1.0 header with at least 16,384 bytes of partition entries. Inspection warns on unrecognized revisions and undersized arrays even if both checksums match.

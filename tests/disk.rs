@@ -243,3 +243,33 @@ fn rebuild_selected_volumes_and_restore_missing_backup() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn nonstandard_gpt_is_visible_but_cannot_be_a_repair_donor() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("image");
+    let dst = d.path().join("output");
+    let c = Cancel::default();
+    for (revision, count, warning) in [(0x10000, 1, "16384"), (0x20000, 128, "revision")] {
+        let mut bytes = fixture(512);
+        let (disk, h) = bytes.split_at_mut(127 * 512);
+        put32(h, 8, revision);
+        put32(h, 80, count);
+        put32(
+            h,
+            88,
+            crc32fast::hash(&disk[95 * 512..95 * 512 + 128 * count as usize]),
+        );
+        put32(h, 16, 0);
+        let crc = crc32fast::hash(&h[..92]);
+        put32(h, 16, crc);
+        fs::write(&image, &bytes)?;
+        let l = inspect(&image, 512, false, &c)?;
+        assert_eq!(l.scheme, "GPT");
+        assert!(l.warnings.iter().any(|msg| msg.contains(warning)));
+        assert!(repair_gpt(&image, &dst, 512, &c).is_err());
+        assert!(!dst.exists());
+        assert_eq!(fs::read(&image)?, bytes);
+    }
+    Ok(())
+}

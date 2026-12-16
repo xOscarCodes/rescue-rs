@@ -80,7 +80,7 @@ fn classify(arg: &clap::Arg) -> Kind {
         "photorec_cmd" | "script" => Kind::Script,
         "formats" | "mbr_type" | "hints" => Kind::Names,
         "inputs" => Kind::Paths,
-        "volumes" | "logical" | "ext_group" | "ext_inode" => Kind::Numbers,
+        "volumes" | "backup_record" | "logical" | "ext_group" | "ext_inode" => Kind::Numbers,
         "path" | "sha256" | "format" => Kind::Text,
         "active"
         | "heads"

@@ -745,6 +745,15 @@ fn tables_as(
     } else {
         (None, None)
     };
+    for copy in primary.iter().chain(backup.iter()) {
+        if copy.entries.len() < 16384 {
+            l.warnings
+                .push("GPT entry array is below the 16384-byte UEFI minimum".into());
+        }
+        if le32(&copy.header, 8) != 0x10000 {
+            l.warnings.push("Unrecognized GPT revision".into());
+        }
+    }
     if let Some(g) = primary {
         l.scheme = "GPT".into();
         if let Some(b) = backup {
@@ -910,6 +919,11 @@ pub fn repair_gpt(
         (Some(_), Some(_)) => return Err(invalid("both GPT copies validate")),
         _ => return Err(invalid("neither GPT copy validates")),
     };
+    if source.entries.len() < 16384 || le32(&source.header, 8) != 0x10000 {
+        return Err(invalid(
+            "GPT repair requires a version 1.0 donor with at least 16384 bytes of entries",
+        ));
+    }
     let last = size / ss - 1;
     let span = (source.entries.len() as u64).div_ceil(ss);
     let (at, other, table) = if primary {
@@ -941,7 +955,9 @@ pub fn repair_gpt(
 }
 
 mod rebuild;
-pub use rebuild::{MbrPartition, Table, layout_from_file, rebuild, rebuild_mbr};
+pub use rebuild::{
+    MbrPartition, Table, layout_from_file, rebuild, rebuild_mbr, rebuild_with_backups,
+};
 
 mod mbr_ops;
 mod testdisk_boot;

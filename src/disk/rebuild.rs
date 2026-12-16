@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::ops::Range;
 
 mod manual;
+mod records;
 pub use manual::layout_from_file;
 
 /// Partition table to create on the new image.
@@ -98,6 +99,7 @@ fn volumes(
     selections: &[MbrPartition],
     ss: u64,
     table: Table,
+    backups: &records::Records,
 ) -> io::Result<Vec<Volume>> {
     let mut free = usable(view, ss, table, selections.len())?;
     let mut starts = selections.to_vec();
@@ -114,8 +116,17 @@ fn volumes(
         let mut b = [0; 2048];
         let n = (view.len() - start).min(b.len() as u64) as usize;
         view.read_at(start, &mut b[..n])?;
-        let (label, bytes) = filesystem(&b[..n])
-            .ok_or_else(|| invalid(format!("unrecognised volume at byte {start}")))?;
+        let primary = filesystem(&b[..n]);
+        let (label, bytes) = match (primary, backups.get(&start)) {
+            (None, Some(record)) => (record.label, record.bytes),
+            (Some(geometry), None) => geometry,
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    "a primary volume is recognizable at the backup's inferred start",
+                ));
+            }
+            (None, None) => return Err(invalid(format!("unrecognised volume at byte {start}"))),
+        };
         let (start, count) = place(&mut free, ss, table, start, bytes)?;
         let kind = match label {
             "FAT12" => 1,
@@ -129,7 +140,7 @@ fn volumes(
             start,
             count,
             kind: selection.kind.unwrap_or(kind),
-            filesystem: Some(label),
+            filesystem: primary.map(|(label, _)| label),
             gpt_type: detected_gpt_type(kind),
             name: label.into(),
             logical: selection.logical,
@@ -395,7 +406,7 @@ pub fn rebuild(
             ..Default::default()
         })
         .collect::<Vec<_>>();
-    rebuild_selected(image, destination, sector, table, &selections, cancel)
+    rebuild_with_backups(image, destination, sector, table, &selections, &[], cancel)
 }
 
 /// Reconstruct a DOS table on a fresh whole-image copy. Logical volumes
@@ -408,22 +419,59 @@ pub fn rebuild_mbr(
     volumes: &[MbrPartition],
     cancel: &Cancel,
 ) -> io::Result<()> {
-    rebuild_selected(image, destination, sector, Table::Mbr, volumes, cancel)
+    rebuild_with_backups(image, destination, sector, Table::Mbr, volumes, &[], cancel)
 }
 
-fn rebuild_selected(
+/// Rebuild from primary volume headers and explicitly selected backup records.
+/// `records` contains absolute offsets reported by a deep scan for FAT32, exFAT,
+/// NTFS or ext2/3/4. Each must validate at a selected start whose primary is lost.
+/// This operation replaces only partition metadata on a new image.
+pub fn rebuild_with_backups(
     image: &Path,
     destination: &Path,
     sector: u32,
     table: Table,
     selections: &[MbrPartition],
+    records: &[u64],
     cancel: &Cancel,
 ) -> io::Result<()> {
     let ss = sector_size(sector)?;
+    if records.len() > selections.len() || records.len() > 515 {
+        return Err(invalid("too many backup records"));
+    }
+    if table == Table::Gpt
+        && selections
+            .iter()
+            .any(|v| v.logical || v.active || v.kind.is_some())
+    {
+        return Err(invalid("MBR flags cannot be applied to GPT"));
+    }
     let snapshot = crate::source::Snapshot::open(image)?;
     let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
-    let list = volumes(&view, selections, ss, table)?;
-    let (out, _) = prepare(&snapshot, destination, sector, table, &list, cancel)?;
+    let backups = records::validate(&snapshot, records, ss, cancel)?;
+    if !backups
+        .keys()
+        .all(|base| selections.iter().any(|v| v.offset == *base))
+    {
+        return Err(invalid(
+            "backup record does not belong to a selected volume",
+        ));
+    }
+    let list = volumes(&view, selections, ss, table, &backups)?;
+    let (out, layout) = prepare(&snapshot, destination, sector, table, &list, cancel)?;
+    if !backups.is_empty() {
+        let staged = Snapshot::raw(out.path())?;
+        if layout
+            .partitions
+            .iter()
+            .any(|p| backups.contains_key(&p.offset) && p.filesystem.is_some())
+            || records::validate(&staged, records, ss, cancel)? != backups
+        {
+            return Err(invalid(
+                "backup evidence changed or conflicts with a primary filesystem",
+            ));
+        }
+    }
     crate::filesystem::publish(out, destination, &snapshot, cancel)
 }
 

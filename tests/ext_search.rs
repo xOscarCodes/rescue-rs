@@ -483,3 +483,41 @@ fn deep_recovers_ext_starts_from_eligible_groups_only() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rebuild_from_alternate_superblock_rechecks_group_and_checksum() -> io::Result<()> {
+    use rescue::disk::{MbrPartition, Table, inspect, rebuild_with_backups};
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("input");
+    let start = 64 * 4096;
+    let at = |group| (start + at(1024, group) - BASE) as u64;
+    let src = fixture(1024, 0, 0x401);
+    let mut disk = vec![0; start + src.len() - BASE + 64 * 4096];
+    disk[start + 2048..start + src.len() - BASE].copy_from_slice(&src[BASE + 2048..]);
+    fs::write(&image, &disk)?;
+    let cancel = Cancel::default();
+    let part = MbrPartition {
+        offset: start as u64,
+        ..Default::default()
+    };
+    let rebuild = |dst: &str, records: &[u64]| {
+        let dst = dir.path().join(dst);
+        let result =
+            rebuild_with_backups(&image, &dst, 4096, Table::Gpt, &[part], records, &cancel);
+        if result.is_err() {
+            assert!(!dst.exists());
+        }
+        result.map(|()| dst)
+    };
+    assert!(rebuild("sparse", &[at(2)]).is_err());
+    let dst = rebuild("valid", &[at(1)])?;
+    let layout = inspect(&dst, 4096, true, &cancel)?;
+    let p = &layout.partitions[0];
+    assert_eq!((p.offset, p.size), (part.offset, (src.len() - BASE) as u64));
+    assert_eq!(p.filesystem.as_deref(), Some("ext4"));
+    assert_eq!(fs::read(&image)?, disk);
+    disk[at(1) as usize + 119] ^= 1;
+    fs::write(&image, disk)?;
+    assert!(rebuild("corrupt", &[at(1)]).is_err());
+    Ok(())
+}
