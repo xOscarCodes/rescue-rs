@@ -181,7 +181,25 @@ impl Job {
                 let report = entry
                     .as_object_mut()
                     .ok_or_else(|| io::Error::other("invalid disk layout"))?;
-                if let Some(parts) = report.remove("partitions") {
+                if let Some(mut parts) = report.remove("partitions") {
+                    // Keep each optional CHS range with its own paged partition
+                    // instead of letting the geometry summary exceed a page.
+                    if let Some(ranges) = report
+                        .get_mut("geometry")
+                        .and_then(Value::as_object_mut)
+                        .and_then(|g| g.remove("ranges"))
+                    {
+                        let rows = parts
+                            .as_array_mut()
+                            .ok_or_else(|| io::Error::other("missing partitions"))?;
+                        let ranges = match ranges {
+                            Value::Array(ranges) if ranges.len() == rows.len() => ranges,
+                            _ => return Err(io::Error::other("mismatched geometry")),
+                        };
+                        for (partition, range) in rows.iter_mut().zip(ranges) {
+                            partition["chs"] = range;
+                        }
+                    }
                     state.push_all(parts)?;
                 }
                 if let Some(warnings) = report.get_mut("warnings").and_then(Value::as_array_mut)

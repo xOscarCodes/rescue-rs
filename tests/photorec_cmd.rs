@@ -133,3 +133,60 @@ fn explicit_alignment_respects_volume_origin_across_chunks() {
         assert!(run(&path, None, &opts, &Cancel::default(), |_| {}).is_err());
     }
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn cli_supports_classic_syntax_and_never_writes_for_an_invalid_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rescue"))
+            .current_dir(dir.path())
+            .args(["--quiet", "--json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let image = fixture();
+    fs::write(dir.path().join("source.img"), &image).unwrap();
+    let script = "partition_none,fileopt,everything,disable,png,enable,blocksize,4096,search";
+    let out = run(&["/d", "--not-a-flag", "/cmd", "source.img", script]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let event: serde_json::Value =
+        serde_json::from_slice(out.stdout.split(|b| *b == 10).next().unwrap()).unwrap();
+    let saved = dir
+        .path()
+        .join("--not-a-flag")
+        .join(event["data"]["filename"].as_str().unwrap());
+    assert_eq!(fs::read(saved).unwrap(), image[4096..4165]);
+    for bad in [
+        "partition_none,advanced,list",
+        "partition_gpt,4,search",
+        "partition_none,1,search",
+        "partition_none,fileopt,everything,disable,search",
+        "partition_none,search,write",
+    ] {
+        assert!(
+            !run(&["/d", "bad", "/cmd", "source.img", bad])
+                .status
+                .success()
+        );
+        assert!(!dir.path().join("bad").exists());
+    }
+    assert!(
+        !run(&[
+            "scan",
+            "source.img",
+            "--photorec-cmd",
+            script,
+            "--formats",
+            "jpg"
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(fs::read(dir.path().join("source.img")).unwrap(), image);
+}

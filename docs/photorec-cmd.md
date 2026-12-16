@@ -11,6 +11,18 @@ separate from the script. Quote scripts that contain shell wildcard characters.
 | `partition_gpt,3,fileopt,everything,disable,mov,enable,freespace,search` | MOV family in unallocated space of GPT slot 3 |
 | `partition_i386,1,blocksize,4096,options,keep_corrupted_file,search` | First MBR slot, 4 KiB alignment, allow partial results |
 
+## Run a script
+
+```sh
+rescue --json scan disk.img --photorec-cmd 'partition_none,fileopt,everything,disable,png,enable,search'
+rescue recover disk.img -o saved --photorec-cmd 'partition_gpt,3,blocksize,4096,search'
+rescue /d saved /cmd disk.img 'partition_none,search'
+```
+
+Choose one recovery command and a new destination. The last form is a positional alias for `recover`. It writes directly into the named new directory. Unlike PhotoRec's numbered directories, a previous directory is never reused. The CLI's `--sector-size` sets the table reader's sector size for `--photorec-cmd`. Use `--alignment` for the corresponding start grid outside scripts. All grids are relative to the chosen volume origin even in a free-space scan.
+
+MCP clients can supply `photorec_cmd` on `rescue_scan` or `rescue_recover`. The former always runs a dry scan. The latter requires the normal output grant. Use `rescue::photorec_cmd::parse(script)?.resolve(image, 512, cancel)?` for resolved Rust options.
+
 ## Selection rules
 
 The optional first token can be `partition_none`, `partition_i386` (MBR),

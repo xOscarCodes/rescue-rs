@@ -328,3 +328,41 @@ fn ordinary_image_write_scope_does_not_grant_devices() {
         assert!(!root.path().join("out/new").exists());
     }
 }
+
+#[test]
+fn forced_architecture_geometry_and_scoped_photorec_scripts() {
+    let tmp = dirs();
+    let src = tmp.path().join("src/table.dd");
+    let mut disk = vec![0u8; 1024 * 1024];
+    let slot = 446 + 16 * 2;
+    disk[slot + 4] = 0x83;
+    disk[slot + 8..slot + 12].copy_from_slice(&38u32.to_le_bytes());
+    disk[slot + 12..slot + 16].copy_from_slice(&80u32.to_le_bytes());
+    disk[510..512].copy_from_slice(&[85, 170]);
+    fs::write(src, &disk).unwrap();
+    let mut client = Client::start(tmp.path(), false);
+    let layout = client.call(
+        "inspect",
+        json!({"image":"table.dd","architecture":"mbr","heads":8,"sectors_per_track":4}),
+        false,
+    );
+    assert_eq!(layout["records"][0]["order"], 3);
+    assert_eq!(layout["records"][0]["chs"]["start_lba"], 38);
+    assert_eq!(layout["records"][0]["chs"]["end_lba"], 117);
+    assert_eq!(layout["summary"]["geometry"]["heads"], 8);
+    let scan=client.call("scan",json!({"image":"table.dd","photorec_cmd":"partition_i386,3,blocksize,512,fileopt,everything,disable,png,enable,search"}),false);
+    assert_eq!(scan["summary"]["range_offset"], 38 * 512);
+    assert_eq!(scan["summary"]["scanned"], 80 * 512);
+    client.call(
+        "scan",
+        json!({"image":"table.dd","photorec_cmd":"partition_i386,1,search"}),
+        true,
+    );
+    client.call(
+        "scan",
+        json!({"image":"table.dd","photorec_cmd":"partition_none,search,../../image"}),
+        true,
+    );
+    client.call("inspect", json!({"image":"table.dd","heads":0}), true);
+    assert_eq!(fs::read_dir(tmp.path().join("out")).unwrap().count(), 0);
+}

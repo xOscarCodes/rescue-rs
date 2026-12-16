@@ -17,6 +17,8 @@ enum Kind {
     Text,
     Names,
     Scheme,
+    Architecture,
+    Script,
     Map,
 }
 struct Field {
@@ -73,10 +75,14 @@ fn classify(arg: &clap::Arg) -> Kind {
         "output" => Kind::Output,
         "map" => Kind::Map,
         "scheme" => Kind::Scheme,
+        "architecture" => Kind::Architecture,
+        "photorec_cmd" => Kind::Script,
         "formats" | "mbr_type" => Kind::Names,
         "volumes" | "logical" | "ext_group" | "ext_inode" => Kind::Numbers,
         "path" | "sha256" | "format" => Kind::Text,
         "active"
+        | "heads"
+        | "sectors_per_track"
         | "alignment"
         | "offset"
         | "length"
@@ -127,6 +133,10 @@ pub(super) fn build(writes: bool, devices: &[rescue::devices::Device]) -> Tools 
                 Kind::Numbers => json!({"type":"array","items":num(),"minItems":1,"maxItems":515}),
                 Kind::Names => {
                     json!({"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":515})
+                }
+                Kind::Script => json!({"type":"string","minLength":1,"maxLength":65536}),
+                Kind::Architecture => {
+                    json!({"type":"string","enum":["auto","mbr","gpt","humax","apm","none","sun","xbox","bsd","solaris"]})
                 }
                 Kind::Scheme => json!({"type":"string","enum":["mbr","gpt"]}),
                 Kind::Map => {
@@ -296,7 +306,14 @@ impl Tool {
                     }
                     names.join(",").into()
                 }
-                Kind::Text | Kind::Scheme => text(v)?.into(),
+                Kind::Script => v
+                    .as_str()
+                    .filter(|s| {
+                        (1..=65536).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
+                    })
+                    .ok_or("expected a bounded printable command")?
+                    .into(),
+                Kind::Text | Kind::Scheme | Kind::Architecture => text(v)?.into(),
             };
             if let Some(long) = &field.long {
                 let mut opt = OsString::from(format!("--{long}"));

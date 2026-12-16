@@ -156,6 +156,15 @@ enum Command {
         /// Logical sector size in bytes.
         #[arg(long, default_value_t = 512)]
         sector_size: u32,
+        /// Select a partition table reader, or none to inspect a whole volume.
+        #[arg(long, value_enum, default_value = "auto")]
+        architecture: disk::Architecture,
+        /// Display CHS with this many heads (1 to 255).
+        #[arg(long)]
+        heads: Option<u32>,
+        /// Display CHS with this many sectors per track.
+        #[arg(long)]
+        sectors_per_track: Option<u32>,
         /// Search for filesystem traces beyond partition table entries.
         #[arg(long)]
         deep: bool,
@@ -527,6 +536,12 @@ struct Search {
     /// Bytes to scan (default through end of image).
     #[arg(long)]
     length: Option<u64>,
+    /// Interpret a supported PhotoRec /cmd selection. Ends with search.
+    #[arg(long,conflicts_with_all=["formats","offset","length","unallocated","fragments","alignment","extended","partial","ext_group","ext_inode"])]
+    photorec_cmd: Option<String>,
+    /// Logical sector size for the table reader selected by --photorec-cmd.
+    #[arg(long, requires = "photorec_cmd")]
+    sector_size: Option<u32>,
     /// Only examine file starts on this byte grid relative to --offset (512 to 65536).
     #[arg(long)]
     alignment: Option<u32>,
@@ -588,7 +603,7 @@ fn search(
     quiet: bool,
     cancel: &Cancel,
 ) -> io::Result<()> {
-    let opts = Options {
+    let mut opts = Options {
         offset: args.offset,
         length: args.length,
         alignment: args.alignment,
@@ -607,6 +622,23 @@ fn search(
         ai_model: args.ai_model,
         signature_file: args.signature_file,
     };
+    if let Some(script) = &args.photorec_cmd {
+        let command =
+            rescue::photorec_cmd::parse_with_signatures(script, opts.signature_file.take())?;
+        let selected = command.resolve(&args.image, args.sector_size.unwrap_or(512), cancel)?;
+        // Resource limits, user-selected output policy and the optional
+        // classifier are independent of PhotoRec's search script.
+        opts = Options {
+            threads: opts.threads,
+            chunk_size: opts.chunk_size,
+            max_file_size: opts.max_file_size,
+            max_files: opts.max_files,
+            max_output_bytes: opts.max_output_bytes,
+            embedded: opts.embedded,
+            ai_model: opts.ai_model,
+            ..selected
+        };
+    }
     let bar = if quiet || json {
         ProgressBar::hidden()
     } else {
@@ -722,8 +754,31 @@ fn show_layout(out: &mut impl Write, json: bool, l: disk::Layout) -> io::Result<
             "{}  {} bytes  {} bytes/sector",
             l.scheme, l.size, l.sector_size
         )?;
-        writeln!(out, "Offset\tBytes\tKind\tFilesystem\tSource\tName")?;
-        for p in l.partitions {
+        if let Some(g) = &l.geometry {
+            writeln!(
+                out,
+                "CHS geometry  {}/{}/{}",
+                g.cylinders, g.heads, g.sectors_per_track
+            )?;
+        }
+        let coordinates = if l.geometry.is_some() {
+            "Start CHS\tEnd CHS\t"
+        } else {
+            ""
+        };
+        writeln!(
+            out,
+            "Slot\t{coordinates}Offset\tBytes\tKind\tFilesystem\tSource\tName"
+        )?;
+        for (i, p) in l.partitions.into_iter().enumerate() {
+            write!(
+                out,
+                "{}\t",
+                p.order.map_or_else(|| "-".into(), |s| s.to_string())
+            )?;
+            if let Some(range) = l.geometry.as_ref().and_then(|g| g.ranges.get(i)) {
+                write!(out, "{}\t{}\t", range.start, range.end)?;
+            }
             writeln!(
                 out,
                 "{}\t{}\t{}\t{}\t{}\t{:?}",
@@ -1024,9 +1079,16 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
         Inspect {
             image,
             sector_size,
+            architecture,
+            heads,
+            sectors_per_track,
             deep,
         } => {
-            show_layout(out, json, disk::inspect(&image, sector_size, deep, cancel)?)?;
+            let mut layout = disk::inspect_as(&image, sector_size, deep, architecture, cancel)?;
+            if heads.is_some() || sectors_per_track.is_some() {
+                layout.set_geometry(heads.unwrap_or(255), sectors_per_track.unwrap_or(63))?;
+            }
+            show_layout(out, json, layout)?;
         }
         ClearMbr(d) => action(
             out,
@@ -1723,8 +1785,34 @@ fn main() -> ExitCode {
     }
 }
 
+// Preserve PhotoRec's positional /d and /cmd form without ever feeding
+// filesystem arguments back into the option parser as flags.
+fn command_line(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let first = 1 + argv
+        .iter()
+        .skip(1)
+        .take_while(|s| *s == "--quiet" || *s == "--json")
+        .count();
+    let Some(tail) = argv.get(first..) else {
+        return argv;
+    };
+    if let [d, dest, cmd, image, script] = tail
+        && d == "/d"
+        && cmd == "/cmd"
+    {
+        let mut output = std::ffi::OsString::from("--output=");
+        output.push(dest);
+        let mut option = std::ffi::OsString::from("--photorec-cmd=");
+        option.push(script);
+        let args = ["recover".into(), output, option, "--".into(), image.clone()];
+        argv.truncate(first);
+        argv.extend(args);
+    }
+    argv
+}
+
 fn cli_main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(command_line(std::env::args_os().collect()));
     if let Command::Mcp(config) = cli.command {
         return match mcp::serve(config) {
             Ok(()) => ExitCode::SUCCESS,

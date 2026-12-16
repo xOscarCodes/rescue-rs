@@ -466,11 +466,13 @@ mod tests {
             s.image = Some(image.clone());
             s.parent = Some(root.path().into());
             s.layout = Some(disk::Layout {
+                geometry: None,
                 scheme: "test".into(),
                 size: data.len() as u64,
                 sector_size: 512,
                 warnings: vec![],
                 partitions: vec![disk::Partition {
+                    order: None,
                     offset: gif.len() as u64,
                     size: gif.len() as u64,
                     filesystem: None,

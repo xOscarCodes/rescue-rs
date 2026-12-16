@@ -45,6 +45,17 @@ pub enum Architecture {
 }
 
 impl Architecture {
+    /// Resolve canonical scheme names from a parsed command.
+    pub fn from_name(scheme: Option<&str>) -> io::Result<Self> {
+        match scheme {
+            None => Ok(Self::Auto),
+            Some(name) => Self::deserialize(serde::de::value::StrDeserializer::<
+                serde::de::value::Error,
+            >::new(name))
+            .map_err(|_| invalid("unknown partition architecture")),
+        }
+    }
+
     pub(super) fn accepts(self, candidate: Self) -> bool {
         self == Self::Auto || self == candidate
     }

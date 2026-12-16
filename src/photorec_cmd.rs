@@ -14,6 +14,26 @@ pub struct Command {
     pub block_size: Option<u64>,
 }
 
+impl Command {
+    /// Resolve the requested table slot on the named, stable image. Restrict
+    /// subsequent scanning to that range. A missing explicit slot is an error.
+    pub fn resolve(
+        mut self,
+        image: &std::path::Path,
+        sector: u32,
+        cancel: &crate::Cancel,
+    ) -> io::Result<Options> {
+        let scheme = crate::disk::Architecture::from_name(self.scheme.as_deref())?;
+        let p = match self.partition {
+            Some(n) => crate::disk::select_partition(image, sector, scheme, n, cancel)?,
+            None => crate::disk::default_partition(image, sector, scheme, cancel)?,
+        };
+        self.options.offset = p.offset;
+        self.options.length = Some(p.size);
+        Ok(self.options)
+    }
+}
+
 #[derive(Deserialize)]
 struct Registration {
     hint: &'static str,
