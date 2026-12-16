@@ -244,7 +244,13 @@ The parser reads case-sensitive `hint` names and default settings from the
 built-in recovery keys by default, including [extended formats](formats.md)
 that can produce estimates. For example, `mov` maps to `mp4`, `mov/mdat`
 to `mdat`, and `tx?` to `fasttxt`. A family may cover several output suffixes.
-Rescue combines `DB` and `db`, so both must finish in the same state.
+Scripts and saved sessions select `DB` and `db` independently. For example,
+`fileopt,everything,disable,DB,enable` selects the byte-zero signature and
+writes `.DB` estimates. Use `db,enable` for little-endian Berkeley DB at byte
+12. The corresponding single-registration filters in `Options::formats`
+and `--extended --formats` are `+DB` and `+db`. When both are enabled,
+Rescue keeps the combined native `db` filter and its lowercase suffix by
+default. Add `--photorec-compat` to preserve both original spellings.
 Non-recovery hints are unsupported. A separate signature file enables
 `custom` by default. The script never supplies a path or loads user settings.
 

@@ -184,6 +184,9 @@ pub(crate) fn priority(s: &Signature) -> (Option<usize>, Reverse<usize>) {
 }
 
 fn select(opts: &Options, (mut list, mut sigs): Registry) -> io::Result<Vec<Signature>> {
+    // A custom rule can be named db in a non-extended registry, but it
+    // must never enable the case-sensitive built-in registration aliases.
+    let builtin_db = list.contains_key("db");
     if let Some(path) = &opts.signature_file {
         let builtin: std::collections::BTreeSet<_> = list.keys().cloned().collect();
         for rule in custom::load(path)? {
@@ -206,18 +209,37 @@ fn select(opts: &Options, (mut list, mut sigs): Registry) -> io::Result<Vec<Sign
     let all_custom = opts.signature_file.is_some()
         && !list.contains_key("custom")
         && opts.formats.iter().any(|key| key == "custom");
+    let mut upper_db = false;
+    let mut berkeley = false;
     for key in &opts.formats {
-        if all_custom && key == "custom" {
-            continue;
-        }
-        if !list.contains_key(key) {
-            return Err(invalid(format!(
-                "unknown or disabled format '{key}', see 'rescue formats'"
-            )));
+        match key.as_str() {
+            "custom" if all_custom => (),
+            "+DB" if builtin_db => upper_db = true,
+            "+db" if builtin_db => berkeley = true,
+            _ if list.contains_key(key) => (),
+            _ => {
+                return Err(invalid(format!(
+                    "unknown or disabled format '{key}', see 'rescue formats'"
+                )));
+            }
         }
     }
     if !opts.formats.is_empty() {
-        sigs.retain(|s| (all_custom && !s.structured) || opts.formats.contains(&s.key))
+        sigs.retain_mut(|s| {
+            if (all_custom && !s.structured) || opts.formats.contains(&s.key) {
+                return true;
+            }
+            // Split before building the scanner and fingerprinting its rules.
+            // The byte-zero header has its own suffix and no Berkeley page check.
+            match (s.key.as_str(), s.offset) {
+                ("db", 0) if upper_db => {
+                    s.key = "DB".into();
+                    true
+                }
+                ("db", 12) => berkeley,
+                _ => false,
+            }
+        });
     }
     Ok(sigs)
 }
@@ -416,6 +438,25 @@ pub(crate) fn prefilter(key: &str, prefix: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_db_cannot_enable_builtin_database_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("custom.sig");
+        std::fs::write(&path, "DB 0 0x1234").unwrap();
+        let mut opts = Options {
+            signature_file: Some(path),
+            formats: vec!["db".into()],
+            ..Options::default()
+        };
+        assert!(!signatures(&opts).unwrap()[0].structured);
+        for alias in ["+db", "+DB"] {
+            opts.formats = vec![alias.into()];
+            assert!(signatures(&opts).is_err());
+        }
+        opts.extended = true;
+        assert!(signatures(&opts).is_err());
+    }
+
     #[test]
     fn tga_is_extended_for_scanning_and_always_available_for_identification() {
         let mut opts = Options {

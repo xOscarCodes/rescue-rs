@@ -515,10 +515,14 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
         (_, Some(0)) => return Err(invalid("specify a valid partition number")),
         _ => (),
     }
-    if enabled.remove("DB") != enabled.contains("db") {
-        return Err(invalid(
-            "Rescue combines DB and db. Set both to the same state",
-        ));
+    // Preserve the native combined key for defaults and existing replays.
+    // A single registration needs a distinct filter even for saved sessions.
+    if enabled.remove("DB") {
+        if !enabled.contains("db") {
+            enabled.insert("+DB");
+        }
+    } else if enabled.remove("db") {
+        enabled.insert("+db");
     }
     // An empty Rescue filter means all formats, so never pass an empty set.
     if enabled.is_empty() {
@@ -548,6 +552,19 @@ mod tests {
         let selected = parse("partition_none,fileopt,everything,disable,mov,enable,tx?,enable,fileopt,mov,disable,mov/mdat,enable,search").unwrap();
         assert_eq!(selected.options.formats, ["fasttxt", "mdat"]);
         assert_eq!(selected.partition, None);
+    }
+
+    #[test]
+    fn database_disables_preserve_other_defaults() {
+        for (disabled, enabled) in [("db", "+DB"), ("DB", "+db")] {
+            let cmd = parse(&format!("fileopt,{disabled},disable,search")).unwrap();
+            assert_eq!(cmd.options.formats.len(), 330);
+            assert!(cmd.options.formats.iter().any(|key| key == enabled));
+            assert!(!cmd.options.formats.iter().any(|key| key == "db"));
+        }
+        let both = parse("fileopt,everything,disable,db,enable,DB,enable,search").unwrap();
+        assert_eq!(both.options.formats, ["db"]);
+        assert!(parse("fileopt,everything,disable,DB,enable,DB,disable,search").is_err());
     }
 
     #[test]
@@ -691,7 +708,7 @@ mod tests {
             "4294967296,search",
             "fileopt,everything,disable,search",
             "fileopt,unknown,enable,search",
-            "fileopt,db,disable,search",
+            "fileopt,Db,disable,search",
             "fileopt,png,search",
             "fileopt,search",
             "fileopt,png,enable,foo,search",
