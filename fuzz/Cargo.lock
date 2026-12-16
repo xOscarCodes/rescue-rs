@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "rescue-rs"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "aho-corasick",
  "crc32fast",

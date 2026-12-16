@@ -1,6 +1,6 @@
 [package]
 name = "rescue-rs"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 license = "GPL-2.0-or-later"
 description = "Read-only disk image analysis and file recovery inspired by TestDisk and PhotoRec"

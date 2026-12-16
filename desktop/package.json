@@ -1,6 +1,6 @@
 {
   "name": "rescue-desktop",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
   "scripts": {
     "build": "tsc --noEmit && esbuild ui/main.ts --bundle --format=esm --target=es2020 --outdir=dist && node -e \"require('node:fs').copyFileSync('ui/index.html', 'dist/index.html'); require('node:fs').copyFileSync('icons/mark.svg', 'dist/mark.svg')\""
