@@ -415,8 +415,25 @@ pub fn rebuild_boot(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<BootReport> {
-    let snapshot = Snapshot::open(image)?;
-    let p = plan(&snapshot, base, length, sector, cancel)?;
+    rebuild_boot_in(
+        &Snapshot::open(image)?,
+        destination,
+        base,
+        length,
+        sector,
+        cancel,
+    )
+}
+
+pub(crate) fn rebuild_boot_in(
+    snapshot: &Snapshot,
+    destination: &Path,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<BootReport> {
+    let p = plan(snapshot, base, length, sector, cancel)?;
     let mut out = filesystem::stage(destination)?;
     let input = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
     let mut reader = io::BufReader::with_capacity(256 * 1024, input);
@@ -449,6 +466,6 @@ pub fn rebuild_boot(
     {
         return Err(io::Error::other("rebuilt NTFS metadata failed validation"));
     }
-    filesystem::publish(out, destination, &snapshot, cancel)?;
+    filesystem::publish(out, destination, snapshot, cancel)?;
     Ok(p.report)
 }

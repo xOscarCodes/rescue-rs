@@ -33,6 +33,7 @@ The [MCP tools](mcp.md) are `rescue_testdisk` and `rescue_testdisk_copy`. Librar
 | `partition_none,advanced,boot,list` | List FAT or NTFS files with a validated boot record |
 | `partition_none,advanced,boot,backupfat` | Restore the FAT32 primary from its backup in a new image |
 | `partition_gpt,advanced,3,superblock,originalhfsp` | Restore the alternate HFS header from the primary in a new image |
+| `partition_i386,advanced,2,boot,rebuildbs,write` | Reconstruct missing FAT or NTFS boot metadata in a new image |
 | `partition_none,advanced,list` | List the root of a filesystem image |
 | `partition_i386,advanced,5,list,recursive,fullpathname,filecopy` | List paths recursively and request a copy from logical partition 5 |
 | `partition_gpt,advanced,3,undelete,allundelete` | Request recovery of deleted files from GPT slot 3 |
@@ -61,7 +62,6 @@ A cylinder count must agree with the image size rounded up to the next full cyli
   `fullpathname` affects its text display. JSON always includes the path.
   Tree exports follow [strict copy rules](fs-copy.md) and create a manifest.
   For a partially reused NTFS stream use [individual recovery](ntfs.md).
-
 - `boot,list` accepts the same options as `list`. It uses the validated
   primary boot record when possible. If only a FAT32 or NTFS backup survives,
   the reader supplies those bytes in memory while browsing or copying files.
@@ -124,9 +124,31 @@ The operation holds the image open read-only through staging and validation. Bef
 
 The JSON summary and Rust `Report::Repaired` include the command in `repair`, total bytes in `bytes`, the volume's absolute `offset` and `length` in bytes, and a `detail` message. HFS reports the entire output's `sha256`. NTFS MFT repairs include the pre-repair comparison in `mft`.
 
+## Reconstruct missing boot records
+
+If neither boot record survives, an MBR entry can still indicate which reconstruction to try. Verify the volume boundaries and logical sector size independently. For example, to reconstruct the filesystem in MBR slot 2, then list it, use the following commands.
+
+```sh
+rescue testdisk-copy disk.img 'partition_i386,advanced,2,boot,rebuildbs,write' -o /mnt/recovery/rebuilt.img
+rescue testdisk /mnt/recovery/rebuilt.img 'partition_i386,advanced,2,list'
+```
+
+The script requires an MBR layout without warnings, including no overlapping data partitions. It accepts primary and logical slots. The following MBR types select the reconstruction and constrain the result.
+
+| Type codes (hex) | Additional evidence |
+| --- | --- |
+| `01`, `11` | FAT12 with matching allocation tables and directory evidence |
+| `04`, `06`, `0e`, `14`, `16`, `1e` | FAT16 with matching tables and directory evidence |
+| `0b`, `0c`, `1b`, `1c` | FAT32 with matching tables and a verified root |
+| `07`, `17` | NTFS with matching MFT records, volume extent and directory index evidence |
+
+The type alone cannot establish a filesystem. A surviving exFAT backup, for example, blocks NTFS reconstruction even in type `07`. A failed check ends the operation. For GPT slots and standalone volumes, use [rebuild-fat](fat-rebuild.md) or [rebuild-ntfs](ntfs-rebuild.md) with independently verified bounds.
+
+The final `write` token requests publication of the new raw image. The spelling `boot,rebuildbs,noconfirm,write` has the same behavior and safeguards. Bare `rebuildbs`, standalone `write` and table-writing scripts are unsupported. The report's `repair` field is `rebuildbs`. **Do not boot the result.** Reconstruction supplies filesystem access metadata and cannot recreate lost boot code.
+
 ## Compare with upstream
 
-Run `cargo test --test testdisk_advanced --test testdisk_repairs` for portable fixtures. To include native checks, set `REFERENCE_BIN` to the absolute directory containing a noninteractive TestDisk build at the [pinned revision](../NOTICE). Ensure `mkfs.ext2`, `mkfs.ext3`, `mkfs.ext4`, `mkfs.fat`, `mkfs.exfat` and `mkfs.ntfs` are on PATH.
+Run `cargo test --test testdisk_advanced --test testdisk_repairs` for portable fixtures. To include native checks, set `REFERENCE_BIN` to the absolute directory containing a noninteractive TestDisk build at the [pinned revision](../NOTICE). Ensure `mkfs.ext2`, `mkfs.ext3`, `mkfs.ext4`, `mkfs.fat`, `mkfs.exfat`, `mkfs.ntfs`, `ntfscp`, `mmd` and `mcopy` are on PATH.
 
 ```sh
 cargo test --test testdisk_advanced --test testdisk_repairs -- --include-ignored
@@ -134,4 +156,6 @@ cargo test --test testdisk_advanced --test testdisk_repairs -- --include-ignored
 
 The reference changes only generated temporary images. The tests check header status, compare a 32 MiB partition export and compare complete repaired images for both directions of NTFS, exFAT and HFS header restoration. The pinned `thfs.c` reads one character too few from both HFS keywords and reports a trailing `p` after copying. The comparison checks this diagnostic and the resulting bytes. Rescue accepts only the full spellings.
 
-For the other repair comparisons, also set `REFERENCE_REPAIR_BIN` to the directory containing TestDisk built with ncurses and NTFS-3G, and put `ntfscp` on PATH. This build enables confirmation prompts and the associated C writes for FAT32, MFT and FAT12 root recovery. The tests answer the prompts on private copies and check the full byte streams.
+Reconstruction tests compare the inferred placement and geometry fields for FAT12/16/32 and NTFS, then export a known file from each rebuilt Rust image and compare its contents. The generated OEM, boot code, legacy geometry and serial fields can differ. Use the noninteractive reference build for these searches because keystrokes can interrupt cluster discovery.
+
+For the other repair comparisons, also set `REFERENCE_REPAIR_BIN` to the directory containing TestDisk built with ncurses and NTFS-3G. This build enables confirmation prompts and the associated C writes for FAT32, MFT and FAT12 root recovery. The tests answer the prompts on private copies and check the full byte streams.

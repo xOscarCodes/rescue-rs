@@ -18,6 +18,7 @@ mod mft;
 pub(crate) use mft::repair_mft_from;
 pub use mft::{MftReport, MftStatus, check_mft, check_mft_in, repair_mft, repair_mft_in};
 mod rebuild;
+pub(crate) use rebuild::rebuild_boot_in;
 pub use rebuild::{BootReport, inspect_boot_rebuild, rebuild_boot};
 mod record;
 mod stream;

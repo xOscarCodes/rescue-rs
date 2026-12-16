@@ -8,7 +8,7 @@ use crate::{
     source::Snapshot,
 };
 use serde::Serialize;
-use std::{io, path::Path};
+use std::{io, ops::Range, path::Path};
 
 /// One copy-only repair. "Original" and "backup" identify the donor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -27,6 +27,7 @@ pub enum Repair {
     RepairMft,
     RepairFat,
     InitRoot,
+    RebuildBs,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,6 +65,9 @@ impl Repair {
             ["boot", "repairmft"] => Ok(Self::RepairMft),
             ["boot", "repairfat"] => Ok(Self::RepairFat),
             ["boot", "initroot"] => Ok(Self::InitRoot),
+            ["boot", "rebuildbs", "write"] | ["boot", "rebuildbs", "noconfirm", "write"] => {
+                Ok(Self::RebuildBs)
+            }
             _ => Err(invalid("unsupported TestDisk boot or superblock command")),
         }
     }
@@ -72,11 +76,13 @@ impl Repair {
         self,
         source: &Snapshot,
         destination: &Path,
-        base: u64,
-        length: u64,
+        volume: Range<u64>,
         sector: u32,
+        mbr_type: Option<&str>,
         cancel: &Cancel,
     ) -> io::Result<RepairReport> {
+        let base = volume.start;
+        let length = volume.end - base;
         let restore = |kind, donor| {
             boot::repair_in(
                 source,
@@ -126,6 +132,9 @@ impl Repair {
             Self::InitRoot => {
                 boot::init_fat_root_in(source, destination, base, length, sector, cancel)?
             }
+            Self::RebuildBs => {
+                rebuild(source, destination, base, length, sector, mbr_type, cancel)?
+            }
             Self::RepairMft => {
                 // The MFT reader can handle padding and infer a sector size.
                 // Here both must agree with the selected script geometry.
@@ -172,4 +181,45 @@ impl Repair {
             mft,
         })
     }
+}
+
+// adv.c selects a single reconstruction from the partition type. The MBR
+// narrows the search but cannot prove a filesystem or its geometry. Never
+// try another reader when validation fails.
+fn rebuild(
+    source: &Snapshot,
+    destination: &Path,
+    base: u64,
+    length: u64,
+    sector: u32,
+    mbr_type: Option<&str>,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let bits = match mbr_type {
+        Some("0x01" | "0x11") => 12,
+        Some("0x04" | "0x06" | "0x0e" | "0x14" | "0x16" | "0x1e") => 16,
+        Some("0x0b" | "0x0c" | "0x1b" | "0x1c") => 32,
+        Some("0x07" | "0x17") => {
+            boot::check_missing_boot(source, base, length, sector, cancel)?;
+            let r = ntfs::rebuild_boot_in(source, destination, base, length, sector, cancel)?;
+            return Ok(format!(
+                "Rebuilt NTFS headers at bytes {} and {} from MFT at byte {} ({} bytes/cluster). For data recovery only. Do not boot the image.",
+                r.primary_offset, r.backup_offset, r.mft_offset, r.cluster_size
+            ));
+        }
+        _ => {
+            return Err(invalid(
+                "rebuildbs needs an unambiguous FAT or NTFS MBR slot",
+            ));
+        }
+    };
+    boot::rebuild_fat_in(
+        source,
+        destination,
+        base,
+        length,
+        sector,
+        cancel,
+        Some(bits),
+    )
 }

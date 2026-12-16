@@ -306,8 +306,27 @@ pub fn rebuild_fat(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let source = Snapshot::open(image)?;
-    let v = Volume::open(&source, base, length, sector, cancel)?;
+    rebuild_fat_in(
+        &Snapshot::open(image)?,
+        destination,
+        base,
+        length,
+        sector,
+        cancel,
+        None,
+    )
+}
+
+pub(crate) fn rebuild_fat_in(
+    source: &Snapshot,
+    destination: &Path,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+    required_bits: Option<u32>,
+) -> io::Result<String> {
+    let v = Volume::open(source, base, length, sector, cancel)?;
     if v.blocks > u64::from(u32::MAX) || v.start > u64::from(u32::MAX) {
         return Err(invalid("selected volume exceeds FAT boot parameter limits"));
     }
@@ -330,11 +349,16 @@ pub fn rebuild_fat(
         Candidate::signature(&v, primary)?
     };
     let f = candidate.fat;
+    if required_bits.is_some_and(|bits| bits != f.bits) {
+        return Err(invalid(
+            "inferred FAT width disagrees with the MBR partition type",
+        ));
+    }
     let mut patches = vec![(0, boot.as_slice())];
     if f.bits == 32 && le16(&boot, 50) == 6 {
         patches.push((6 * v.sector, boot.as_slice()));
     }
-    v.publish(&source, destination, &patches, cancel, |staged| {
+    v.publish(source, destination, &patches, cancel, |staged| {
         let mut actual = vec![0; boot.len()];
         for &(at, _) in &patches {
             staged.disk.read_at(at, &mut actual)?;

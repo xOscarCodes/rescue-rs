@@ -20,6 +20,8 @@ mod hfs;
 mod ntfs;
 
 use boot::{SS, exfat, fat32, put16, put32};
+const REBUILD: &str = "partition_i386,advanced,2,boot,rebuildbs,write";
+const REBUILD_NO_CONFIRM: &str = "partition_i386,advanced,2,boot,rebuildbs,noconfirm,write";
 const ROOT: &str = "partition_none,options,expert,advanced,boot,initroot";
 
 fn run(script: &str, src: &Path, dst: &Path, bytes: u64) -> io::Result<RepairReport> {
@@ -30,10 +32,12 @@ fn run(script: &str, src: &Path, dst: &Path, bytes: u64) -> io::Result<RepairRep
         panic!("{report:?}")
     };
     assert_eq!(r.bytes, bytes);
-    assert_eq!(
-        serde_json::to_value(r.repair)?,
+    let action = if script.ends_with(",write") {
+        "rebuildbs"
+    } else {
         script.rsplit(',').next().unwrap()
-    );
+    };
+    assert_eq!(serde_json::to_value(r.repair)?, action);
     Ok(r)
 }
 
@@ -383,24 +387,34 @@ fn boot_listing_reads_a_validated_backup_without_changing_raw_output() -> io::Re
 
 // Give C its own disposable copy. Explicitly avoid discovery of other disks
 // and never pass the reference implementation a caller-controlled image.
-fn compare_native(script: &str, damaged: &[u8], expected: &[u8]) -> io::Result<()> {
+fn native(script: &str, damaged: &[u8]) -> io::Result<Vec<u8>> {
     let dir = tempfile::tempdir()?;
     let reference = dir.path().join("testdisk.img");
     fs::write(&reference, damaged)?;
-    let bin = std::env::var_os("REFERENCE_REPAIR_BIN")
-        .or_else(|| std::env::var_os("REFERENCE_BIN"))
-        .expect("set REFERENCE_BIN to the absolute directory containing TestDisk");
+    let prompts = !script.ends_with(",noconfirm,write");
+    let bin = if prompts {
+        std::env::var_os("REFERENCE_REPAIR_BIN")
+    } else {
+        None
+    }
+    .or_else(|| std::env::var_os("REFERENCE_BIN"))
+    .expect("set REFERENCE_BIN to the absolute directory containing TestDisk");
     let mut child = Command::new(Path::new(&bin).join("testdisk"))
         .env("TERM", "xterm")
         .current_dir(dir.path())
         .args(["/safe", "/log", "/cmd"])
         .arg(&reference)
         .arg(script)
-        .stdin(Stdio::piped())
+        .stdin(if prompts {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .spawn()?;
     // ncurses builds ask for confirmation, then sometimes an acknowledgment.
-    if let Err(e) = child.stdin.take().unwrap().write_all(b"Y\nY\nY\n")
+    if let Some(mut input) = child.stdin.take()
+        && let Err(e) = input.write_all(b"Y\nY\nY\n")
         && e.kind() != io::ErrorKind::BrokenPipe
     {
         return Err(e);
@@ -425,7 +439,11 @@ fn compare_native(script: &str, damaged: &[u8], expected: &[u8]) -> io::Result<(
     } else {
         assert!(syntax.is_empty(), "{script}\n{log}");
     }
-    assert!(fs::read(&reference)? == expected, "{script}\n{log}");
+    fs::read(&reference)
+}
+
+fn compare_native(script: &str, damaged: &[u8], expected: &[u8]) -> io::Result<()> {
+    assert!(native(script, damaged)? == expected, "{script}");
     success(script, damaged, expected)?;
     Ok(())
 }
@@ -523,6 +541,191 @@ fn native_testdisk_boot_and_table_copies() -> io::Result<()> {
                 &pristine,
             )?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn rebuild_requires_an_unambiguous_mbr_and_matching_fat_width() -> io::Result<()> {
+    let base = 2 * SS;
+    let mut volume = fat32(SS, 6);
+    for table in [48, 49] {
+        put32(&mut volume, table * SS + 12, 4);
+        put32(&mut volume, table * SS + 16, 0x0fff_ffff);
+    }
+    let root = &mut volume[50 * SS..];
+    root[..11].copy_from_slice(b"READ    TXT");
+    root[11] = 0x20;
+    put16(root, 26, 3);
+    put32(root, 28, SS + 1);
+    volume[..SS].fill(0);
+    refuse(REBUILD, &embedded(&volume, SS, base, 0x0c))?; // one backup survives
+    volume[6 * SS..7 * SS].fill(0);
+    refuse("partition_none,advanced,boot,rebuildbs,write", &volume)?;
+    for kind in [1, 6, 7, 0x83] {
+        refuse(REBUILD_NO_CONFIRM, &embedded(&volume, SS, base, kind))?;
+    }
+    let mut disk = embedded(&volume, SS, base, 0x0c);
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dst = tmp.path().join("result");
+    fs::write(&src, &disk)?;
+    let r = run(REBUILD, &src, &dst, disk.len() as u64)?;
+    assert!(r.detail.contains("FAT32"));
+    let mut restored = fs::read(&dst)?;
+    assert_eq!(restored[base + 13], 1);
+    assert_eq!(restored[base + 44], 2);
+    assert_eq!(
+        restored[base..base + SS],
+        restored[base + 6 * SS..base + 7 * SS]
+    );
+    restored[base..base + SS].fill(0);
+    restored[base + 6 * SS..base + 7 * SS].fill(0);
+    assert!(restored == disk);
+    assert!(fs::read(&src)? == disk);
+    disk[450] = 0x83;
+    put32(&mut disk, 454, 2);
+    put32(&mut disk, 458, 1);
+    refuse(REBUILD, &disk)?; // overlapping slot
+    disk[450] = 0;
+    disk[base + 48 * SS + 12] ^= 1;
+    refuse(REBUILD, &disk)
+}
+
+#[test]
+fn rebuild_ntfs_checks_mirror_and_stays_within_the_selected_volume() -> io::Result<()> {
+    use ntfs::{BASE, CLUSTERS, MIRROR};
+    let last = BASE + CLUSTERS * SS;
+    let fixture = ntfs::fixture(SS);
+    let mut disk = embedded(&fixture[BASE..last + SS], SS, BASE, 7);
+    refuse(REBUILD, &disk)?;
+    disk[BASE..BASE + SS].fill(0);
+    refuse(REBUILD, &disk)?;
+    disk[last..last + SS].fill(0);
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dst = tmp.path().join("copy");
+    fs::write(&src, &disk)?;
+    let c = Cancel::default();
+    let bytes = disk.len() as u64;
+    let cmd = parse(REBUILD_NO_CONFIRM)?;
+    assert!(cmd.execute(&src, None, 1, bytes, &c, |_| Ok(())).is_err());
+    assert!(
+        cmd.execute(&src, Some(&dst), 1, bytes - 1, &c, |_| Ok(()))
+            .is_err()
+    );
+    assert!(!dst.exists());
+    let r = run(REBUILD_NO_CONFIRM, &src, &dst, bytes)?;
+    assert!(r.detail.contains("NTFS"));
+    let mut restored = fs::read(&dst)?;
+    assert_eq!(restored[BASE..BASE + SS], restored[last..last + SS]);
+    assert_eq!(&restored[BASE + 3..BASE + 11], b"NTFS    ");
+    restored[BASE..BASE + SS].fill(0);
+    restored[last..last + SS].fill(0);
+    assert!(restored == disk);
+    assert!(fs::read(&src)? == disk);
+    disk[BASE + MIRROR * SS + 510] ^= 1;
+    refuse(REBUILD_NO_CONFIRM, &disk)
+}
+
+#[test]
+#[ignore = "requires REFERENCE_BIN, mkfs.ntfs, ntfscp, mkfs.fat, mmd and mcopy"]
+fn native_rebuild_geometry_matches_and_new_copy_restores_access() -> io::Result<()> {
+    const BASE: usize = 1 << 20;
+    for (size, tool, args, kind) in [
+        (1440 << 10, "mkfs.fat", &["-F", "12"][..], 1),
+        (32 << 20, "mkfs.fat", &["-F", "16"], 6),
+        (64 << 20, "mkfs.fat", &["-F", "32"], 0x0c),
+        (32 << 20, "mkfs.ntfs", &["-F", "-Q"], 7),
+    ] {
+        let d = tempfile::tempdir()?;
+        let volume = d.path().join("volume");
+        let src = d.path().join("source");
+        let dst = d.path().join("copy");
+        fs::File::create_new(&volume)?.set_len(size)?;
+        let out = Command::new(tool).args(args).arg(&volume).output()?;
+        assert!(out.status.success(), "{out:?}");
+        let note = d.path().join("note");
+        let payload = b"hello".repeat(5000);
+        fs::write(&note, &payload)?;
+        if kind == 7 {
+            let out = Command::new("ntfscp")
+                .arg(&volume)
+                .arg(&note)
+                .arg("/NOTE.TXT")
+                .output()?;
+            assert!(out.status.success(), "{out:?}");
+        } else {
+            // fat_adv.c needs at least three corroborating child directories
+            // to choose a FAT32 root cluster without an interactive prompt.
+            let out = Command::new("mmd")
+                .arg("-i")
+                .arg(&volume)
+                .args(["::FIRST", "::SECOND", "::EMPTY", "::SECOND/THIRD"])
+                .output()?;
+            assert!(out.status.success(), "{out:?}");
+            let out = Command::new("mcopy")
+                .arg("-i")
+                .arg(&volume)
+                .arg(&note)
+                .arg("::SECOND/THIRD/NOTE.TXT")
+                .output()?;
+            assert!(out.status.success(), "{out:?}");
+        }
+        let mut disk = embedded(&fs::read(&volume)?, SS, BASE, kind);
+        let old = disk[BASE..BASE + SS].to_vec();
+        let other = match kind {
+            7 => Some(BASE + size as usize - SS),
+            0x0c => Some(BASE + 6 * SS),
+            _ => None,
+        };
+        disk[BASE..BASE + SS].fill(0);
+        if let Some(at) = other {
+            disk[at..at + SS].fill(0);
+        }
+        fs::write(&src, &disk)?;
+        run(REBUILD_NO_CONFIRM, &src, &dst, disk.len() as u64)?;
+        assert!(fs::read(&src)? == disk);
+        let mut rust = fs::read(&dst)?;
+        let upstream = native(REBUILD_NO_CONFIRM, &disk)?;
+        let c = &upstream[BASE..BASE + SS];
+        let new = &rust[BASE..BASE + SS];
+        // The programs deliberately use different OEM, CHS, serial and
+        // executable bytes. Compare the fields that place the filesystem.
+        for range in [11..24, 28..36, 510..512] {
+            assert_eq!(new[range.clone()], c[range], "MBR type {kind:#x}");
+        }
+        match kind {
+            7 => {
+                assert_eq!(new[40..72], c[40..72]);
+                assert_eq!(new[40..72], old[40..72]);
+                assert_eq!(
+                    rescue::ntfs::check_mft(&dst, BASE as u64, &Cancel::default())?.status,
+                    MftStatus::Matching
+                );
+            }
+            0x0c => {
+                assert_eq!(new[36..52], c[36..52]);
+                assert_eq!(new[36..52], old[36..52]);
+            }
+            _ => assert_eq!(new[11..24], old[11..24]),
+        }
+        let cancel = Cancel::default();
+        let mut id = None;
+        rescue::filesystem::list(&dst, BASE as u64, &cancel, |entry| {
+            if entry.path.ends_with("/NOTE.TXT") && entry.recoverable {
+                id = Some(entry.id);
+            }
+        })?;
+        let recovered = d.path().join("recovered");
+        rescue::filesystem::recover(&dst, BASE as u64, id.unwrap(), &recovered, &cancel)?;
+        assert_eq!(fs::read(recovered)?, payload);
+        if let Some(at) = other {
+            assert_eq!(rust[BASE..BASE + SS], rust[at..at + SS]);
+            rust[at..at + SS].fill(0);
+        }
+        rust[BASE..BASE + SS].fill(0);
+        assert!(rust == disk);
     }
     Ok(())
 }

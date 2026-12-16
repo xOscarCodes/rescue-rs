@@ -6,6 +6,7 @@ mod rebuild;
 mod root;
 mod tree;
 pub use rebuild::rebuild_fat;
+pub(crate) use rebuild::rebuild_fat_in;
 pub use root::init_fat_root;
 pub(crate) use root::init_fat_root_in;
 use tree::Evidence;

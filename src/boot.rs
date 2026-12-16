@@ -5,7 +5,7 @@ mod companions;
 pub(crate) mod discovery;
 mod fat;
 pub use fat::{compare_fat, compare_fat_report, init_fat_root, rebuild_fat, repair_fat};
-pub(crate) use fat::{init_fat_root_in, repair_fat_in};
+pub(crate) use fat::{init_fat_root_in, rebuild_fat_in, repair_fat_in};
 
 use crate::{Cancel, View, invalid, source::Snapshot};
 use std::{
@@ -620,6 +620,26 @@ impl Volume<'_> {
         }
         Ok(())
     }
+}
+
+// Type 0x07 also covers exFAT. A surviving boot record, even at a
+// different location, blocks the MBR script's NTFS reconstruction.
+pub(crate) fn check_missing_boot(
+    source: &Snapshot,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<()> {
+    let volume = Volume::open(source, base, length, sector, cancel)?;
+    let mut copies = volume.copies()?;
+    volume.later_fat32(&mut copies)?;
+    if !copies.is_empty() {
+        return Err(invalid(
+            "a boot record survives, check boot records before reconstruction",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) struct BootStatus {

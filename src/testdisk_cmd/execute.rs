@@ -115,7 +115,7 @@ impl Command {
         }
         // Advanced selects a data volume, not PhotoRec's extended-container
         // or link records. A missing slot must not broaden the operation.
-        let (base, size) = match self.partition {
+        let (base, size, kind) = match self.partition {
             Some(n) => {
                 let mut matching = layout.partitions.iter().filter(|p| p.order == Some(n));
                 let p = matching
@@ -124,11 +124,11 @@ impl Command {
                 if matching.next().is_some() {
                     return Err(invalid("ambiguous TestDisk slot"));
                 }
-                (p.offset, p.size)
+                (p.offset, p.size, p.kind.as_str())
             }
             None => match layout.partitions.first() {
-                Some(p) => (p.offset, p.size),
-                None if architecture == Architecture::Auto => (0, snapshot.size),
+                Some(p) => (p.offset, p.size, p.kind.as_str()),
+                None if architecture == Architecture::Auto => (0, snapshot.size, ""),
                 None => return Err(invalid("selected table has no data partitions")),
             },
         };
@@ -139,11 +139,13 @@ impl Command {
             if snapshot.size > max_bytes {
                 return Err(invalid("whole-image repair exceeds output byte limit"));
             }
-            if size == 0 || base.checked_add(size).is_none_or(|end| end > snapshot.size) {
-                return Err(invalid("repair volume outside image"));
-            }
+            let end = base
+                .checked_add(size)
+                .filter(|&end| end <= snapshot.size && size != 0)
+                .ok_or_else(|| invalid("repair volume outside image"))?;
+            let mbr = (layout.scheme == "MBR" && layout.warnings.is_empty()).then_some(kind);
             return repair
-                .apply(&snapshot, path, base, size, sector, cancel)
+                .apply(&snapshot, path, base..end, sector, mbr, cancel)
                 .map(Report::Repaired);
         }
         let (volume, boot_reader) = if matches!(self.operation, Operation::BootList { .. }) {
