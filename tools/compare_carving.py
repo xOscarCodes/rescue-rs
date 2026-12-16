@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import xml.etree.ElementTree as ET
 
-from compare import REPO, findings, run, save, sha
+from compare import REPO, findings, registration_probe, run, save, sha
 
 SECTOR = 512
 START = 4096
@@ -21,10 +21,8 @@ PNG = bytes.fromhex(
 )
 
 
-def fixture(rule):
-    lead = bytes(rule["offset"]) + bytes.fromhex(rule["hex"])
-    if len(lead) > LEAD:
-        raise ValueError("registration exceeds the probe window")
+def fixture(rule, noise=False):
+    lead = registration_probe(rule, noise)
     data = bytearray(160 * 1024)
     data[START:START + len(lead)] = lead
     data[START + LEAD:BOUNDARY] = b"\xa5" * (BOUNDARY - START - LEAD)
@@ -85,8 +83,8 @@ def classify(c, rust):
     return "same" if c[0] == rust[0] else "different suffix"
 
 
-def compare(index, rule, hints, photorec, rescue, mode):
-    image = fixture(rule)
+def compare(index, rule, hints, photorec, rescue, mode, noise=False):
+    image = fixture(rule, noise)
     with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
         src = Path("probe.dd")
         src.write_bytes(image)
@@ -123,6 +121,7 @@ def main():
                         default=Path(reference_bin) / "photorec" if reference_bin else None)
     parser.add_argument("--photorec-compat", action="store_true",
                         help="enable the opt-in fallback reader and original suffixes")
+    parser.add_argument("--noise", action="store_true", help="overlay the magic on deterministic pseudorandom bytes")
     args = parser.parse_args()
     mode = "--photorec-compat" if args.photorec_compat else "--extended"
     print("scan mode", mode)
@@ -147,7 +146,7 @@ def main():
         for index, rule in enumerate(rules):
             if rule["recover"]:
                 try:
-                    rows.extend(compare(index, rule, families[rule["key"]], photorec, rescue, mode))
+                    rows.extend(compare(index, rule, families[rule["key"]], photorec, rescue, mode, args.noise))
                 except Exception as exc:
                     raise RuntimeError(f"registration {index} ({rule['hint']})") from exc
     save(args.output, rows)

@@ -30,6 +30,17 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def registration_probe(rule, noise=False):
+    """Place exactly one signature over zeroes or a repeatable pseudorandom background."""
+    offset = rule["offset"]
+    magic = bytes.fromhex(rule["hex"])
+    if offset < 0 or offset + len(magic) > 65536:
+        raise ValueError("registration exceeds the 64 KiB probe window")
+    data = bytearray(hashlib.shake_256(b"rescue-registration-v1").digest(65536) if noise else 65536)
+    data[offset:offset + len(magic)] = magic
+    return bytes(data)
+
+
 def run(*args):
     return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           check=True, timeout=120).stdout.decode(errors="replace")

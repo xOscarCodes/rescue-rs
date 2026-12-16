@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from compare import REPO, classify, identify, run, save, sha
+from compare import REPO, classify, identify, registration_probe, run, save, sha
 
 
 def labels(exe, directory, *flags):
@@ -30,6 +30,7 @@ def main():
     parser.add_argument("output", type=Path, help="new CSV file")
     parser.add_argument("--rescue", type=Path, default=REPO / "target/release/rescue")
     parser.add_argument("--unchecked", action="store_true", help="compare plain fidentify without --check")
+    parser.add_argument("--noise", action="store_true", help="overlay the magic on deterministic pseudorandom bytes")
     args = parser.parse_args()
     flags = [] if args.unchecked else ["--check"]
     rust_flags = [] if args.unchecked else ["/check"]
@@ -52,10 +53,7 @@ def main():
         groups = defaultdict(list)
         digests = {}
         for i, rule in enumerate(rules):
-            probe = bytes(rule["offset"]) + bytes.fromhex(rule["hex"])
-            if len(probe) > 65536:
-                raise ValueError("probe exceeds 64 KiB")
-            data = probe.ljust(65536, b"\0")
+            data = registration_probe(rule, args.noise)
             (probes / str(i)).write_bytes(data)
             digests[str(i)] = sha(data)
             groups[rule["hint"]].append(str(i))
