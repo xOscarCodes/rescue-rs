@@ -14,6 +14,7 @@ use std::{
 mod allocation;
 mod entries;
 mod layout;
+pub mod unformat;
 use allocation::Volume;
 use entries::{Record, Slots};
 use layout::{Format, Layout};
