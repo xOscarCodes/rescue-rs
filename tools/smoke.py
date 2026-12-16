@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import random
+import py_compile
 import subprocess
 import sys
 import tempfile
@@ -57,3 +58,24 @@ with tempfile.TemporaryDirectory() as directory:
     assert [(r["offset"], r["size"], r["extension"]) for r in records] == [
         (1021, len(aep), "aep"), (3286, len(pbm), "pbm")]
     print("Image acquisition and supplemental format discovery passed.")
+
+    # Recover a file whose middle and first pieces precede the on-disk header.
+    parts = [original[2000:4100], original[4100:], original[:2000]]
+    (root / "pieces.dd").write_bytes(b"".join(parts))
+    spans = [{"offset": sum(map(len, parts[:i])), "size": len(part)}
+             for i, part in enumerate(parts)]
+    (root / "pieces.json").write_text(json.dumps(spans), encoding="utf8")
+    result = run("assemble", "pieces.dd", "--map", "pieces.json", "--reorder",
+                 "--sha256", record["sha256"], "-o", "assembled.gz")[0]
+    assert result["orders_checked"] == 6 and result["digest_matched"]
+    assert (root / "assembled.gz").read_bytes() == original
+    print("Out-of-order fragment reconstruction passed.")
+
+    if (3, 5) <= sys.version_info[:2] <= (3, 14) and sys.implementation.name == "cpython":
+        source = root / "module.py"
+        source.write_text("def sample(x): return 3 * x\n", encoding="utf8")
+        code = Path(py_compile.compile(str(source), doraise=True)).read_bytes()
+        (root / "cache.dd").write_bytes(b"prefix" + code + bytes(85))
+        hit = run("scan", "cache.dd", "--extended", "--formats", "pyc")[0]["data"]
+        assert (hit["offset"], hit["size"], hit["integrity"]) == (6, len(code), "structural")
+        print("CPython cache boundary passed.")

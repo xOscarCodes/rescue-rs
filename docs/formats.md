@@ -17,7 +17,7 @@ rescue scan disk.img --extended --formats txt,fasttxt
 | Scan mode | Boundary only | Mixed | Estimate only | Total keys |
 | --- | ---: | ---: | ---: | ---: |
 | Default | 178 | 0 | 0 | 178 |
-| With `--extended` | 181 | 50 | 115 | 346 |
+| With `--extended` | 181 | 57 | 108 | 346 |
 
 - **Boundary** uses format evidence such as a fixed size, length, record sequence, footer or checksum. Valid lengths can describe damaged content. A record walk can end at a valid prefix or join adjacent streams.
 - **Mixed** uses a boundary for some variants and estimates others. Built-in estimates require `--extended`. Check the `integrity` of each finding. The CLI’s `structured` flag is true for 186 keys in the extended catalog and cannot distinguish every mixed case.
@@ -45,7 +45,7 @@ Upstream enables a different set by default. Its opt-in recovery hints map to
 
 ### Upstream end checks
 
-For 109 of the 115 estimate-only keys, PhotoRec’s registered
+For 102 of the 108 estimate-only keys, PhotoRec’s registered
 headers assign neither a data check nor a final file check. Some still
 set minimum sizes. For `bfa`, `dovecot`, `fh5`, `fp7`, `snz`, `win`, PhotoRec assigns checks
 that can validate a prefix, impose bounds or stop on a heuristic.
@@ -83,7 +83,9 @@ boundaries relative to the scan range. See the [scanner](../src/engine.rs).
 ### Additional variants
 
 The extended scanner also checks 12 additional [CPython cache signatures](bytecode.md)
-and reports them only after parsing a complete code object. See [archive](archive-more.md),
+and reports them only after parsing a complete code object. An additional
+[Terraria world](save-ends.md) signature covers the newer version byte.
+See [AVCHD](disc-ends.md), [archive](archive-more.md),
 [image](image-ends.md), [document](document-ends.md) and [volume](volume-ends.md)
 notes for the additional structural checks on mixed families.
 
@@ -181,7 +183,7 @@ separate Rescue key without its own upstream hint.
 | `axp` | Default | [Boundary](translated.md) | `axp` (1) | Pinnacle Studio |
 | `axx` | Default | [Boundary](archive.md) | `axx` (1) | AxCrypt |
 | `bac` | Default | [Boundary](archive.md) | `bac` (1) | Bacula backup |
-| `bdm` | Extended | [Estimate](../src/headers.rs) | `bdm` (2) | AVCHD index |
+| `bdm` | Extended | [Mixed](../src/boundaries.rs) | `bdm` (2) | AVCHD index |
 | `bfa` | Extended | [Estimate](archive.md) | `bfa` (1) | Blowfish Advanced CS |
 | `bim` | Extended | [Estimate](../src/headers.rs) | `bim` (1) | Broadcast Interface Module |
 | `bin` | Default | [Boundary](translated.md) | `bin` (1) | DINO |
@@ -205,7 +207,7 @@ separate Rescue key without its own upstream hint.
 | `comicdoc` | Extended | [Estimate](../src/headers.rs) | `cm` (1) | Comic Life |
 | `cow` | Extended | [Mixed](../src/boundaries.rs) | `cow` (3) | Qemu Image |
 | `cp` | Extended | [Mixed](../src/boundaries.rs) | `compress` (1) | MS compress file (SZDD) |
-| `cpi` | Extended | [Estimate](../src/headers.rs) | `cpi` (1) | AVCHD Clip Information |
+| `cpi` | Extended | [Mixed](../src/boundaries.rs) | `cpi` (1) | AVCHD Clip Information |
 | `crw` | Default | [Boundary](remain.md) | `crw` (2) | Canon Raw picture |
 | `csh` | Extended | [Mixed](../src/boundaries.rs) | `csh` (1) | Adobe Custom shapes |
 | `cwk` | Default | [Boundary](translated.md) | `cwk` (1) | AppleWorks |
@@ -242,7 +244,7 @@ separate Rescue key without its own upstream hint.
 | `edb` | Extended | [Estimate](technical.md) | `edb` (1) | Exchange Database |
 | `elf` | Default | [Boundary](translated.md) | `elf` (4) | Executable and Linkable Format |
 | `emf` | Default | [Boundary](translated.md) | `emf` (1) | Windows Enhanced MetaFile |
-| `ess` | Extended | [Estimate](../src/headers.rs) | `ess` (1) | Skyrim Savegame |
+| `ess` | Extended | [Mixed](../src/boundaries.rs) | `ess` (1) | Skyrim Savegame |
 | `evt` | Default | [Boundary](translated.md) | `evt` (1) | Windows Event Log |
 | `evtx` | Default | [Boundary](translated.md) | `evtx` (1) | Microsoft Event Log |
 | `exe` | Extended | [Mixed](../src/boundaries.rs) | `exe` (1) | MS Windows executable |
@@ -293,7 +295,7 @@ separate Rescue key without its own upstream hint.
 | `hds` | Extended | [Mixed](../src/boundaries.rs) | `hds` (1) | Parallels disk image |
 | `hm` | Extended | [Estimate](../src/headers.rs) | `hm` (1) | HyperMesh, structural analysis software |
 | `hr9` | Default | [Boundary](translated.md) | `hr9` (1) | Heredis - Genealogy |
-| `http` | Extended | [Estimate](../src/headers.rs) | `http` (1) | HTTP Cache |
+| `http` | Extended | [Mixed](../src/boundaries.rs) | `http` (1) | HTTP Cache |
 | `ibd` | Extended | [Mixed](../src/boundaries.rs) | `ibd` (1) | InnoDB database file |
 | `icc` | Default | [Boundary](translated.md) | `icc` (1) | Color profiles |
 | `icns` | Default | [Boundary](media.md) | `icns` (1) | Apple icon family |
@@ -345,7 +347,7 @@ separate Rescue key without its own upstream hint.
 | `mp3` | Default | [Boundary](media.md) | `mp3` (7) | MPEG Layer III audio |
 | `mp4` | Default | [Boundary](../src/formats/mod.rs) | `mov` (16) | ISO base media (MP4, MOV) |
 | `mpg` | Default | [Boundary](media.md) | `mpg` (4) | MPEG program and video streams |
-| `mpl` | Extended | [Estimate](../src/headers.rs) | `mpl` (1) | AVCHD playlist |
+| `mpl` | Extended | [Mixed](../src/boundaries.rs) | `mpl` (1) | AVCHD playlist |
 | `mrw` | Default | [Boundary](translated.md) | `mrw` (1) | Minolta Raw picture |
 | `msa` | Extended | [Boundary](translated.md) | `msa` (2) | Mensura |
 | `mus` | Default | [Boundary](translated.md) | `mus` (1) | Finale Music Score |
@@ -353,7 +355,7 @@ separate Rescue key without its own upstream hint.
 | `myi` | Extended | [Mixed](../src/boundaries.rs) | `mysql` (2) | MySQL (myi/frm) |
 | `myo` | Default | [Boundary](translated.md) | `myo` (1) | Mind Your Own Business |
 | `nd2` | Extended | [Mixed](../src/boundaries.rs) | `nd2` (1) | NIS-Elements |
-| `nds` | Extended | [Estimate](technical.md) | `nds` (1) | Nintendo DS Game ROM Image |
+| `nds` | Extended | [Mixed](../src/boundaries.rs) | `nds` (1) | Nintendo DS Game ROM Image |
 | `nes` | Extended | [Boundary](translated.md) | `nes` (1) | Nintendo Entertainment System ROM image |
 | `njx` | Default | [Boundary](translated.md) | `njx` (1) | NJStar Document |
 | `nk2` | Default | [Boundary](remain.md) | `nk2` (1) | Outlook Nickfile |
@@ -469,7 +471,7 @@ separate Rescue key without its own upstream hint.
 | `wim` | Default | [Boundary](translated.md) | `wim` (1) | Windows imaging (WIM) image |
 | `win` | Extended | [Estimate](remain.md) | `win` (1) | Opera preferences |
 | `wks` | Extended | [Mixed](../src/boundaries.rs) | `wks` (2) | Lotus 1-2-3 |
-| `wld` | Extended | [Estimate](technical.md) | `wld` (1) | Terraria world |
+| `wld` | Extended | [Mixed](../src/boundaries.rs) | `wld` (1) | Terraria world |
 | `wmf` | Default | [Boundary](translated.md) | `wmf` (2) | Microsoft Windows Metafile |
 | `wnk` | Extended | [Estimate](../src/headers.rs) | `wnk` (1) | Wink |
 | `woff` | Default | [Boundary](translated.md) | `woff` (1) | Web Open Font Format |

@@ -10,7 +10,7 @@ not certify that the data decodes.
 | `wdp` | JPEG XR directory, image and alpha plane ranges, nested directories, external values, thumbnails, strips and tiles. Rejects cycles, unpaired ranges and missing image data. |
 | `x4a` | Yamaha catalog and length at its highest section offset. Also selects `x4s`, `x4p` and `x4g`. |
 | `xm` | FastTracker pattern sizes, instrument headers, then all sample headers and sample bytes per instrument. |
-| `xfs` | Superblocks use the block size after checking sector, inode and block size exponents. Other registered metadata and version 2 inodes use a one-sector estimate of 512 bytes. |
+| `xfs` | Superblocks use the block size after checking sector, inode and block size exponents. A matching inode header can establish the sector size for an AGF record. Other metadata can fall back to a 512-byte estimate. |
 
 JPEG XR accepts up to 64 directories, 4096 entries per directory and 65536
 elements per range array. XM assumes a 336-byte main header, 9-byte pattern

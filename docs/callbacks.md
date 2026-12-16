@@ -1,13 +1,13 @@
 # PhotoRec end checks by format
 
-Of 115 [estimate-only keys](formats.md#how-rescue-finds-the-end), 109 have no
+Of 108 [estimate-only keys](formats.md#how-rescue-finds-the-end), 102 have no
 registered PhotoRec header that assigns a data or final file check. The other
 6 have checks that still leave the original length uncertain. A **Mixed**
 key can yield a boundary for one variant and an estimate for another.
 
 | PhotoRec header functions for a key | Rust Boundary | Rust Mixed | Rust Estimate | Keys |
 | --- | ---: | ---: | ---: | ---: |
-| No header assigns a check | 17 | 34 | 109 | 160 |
+| No header assigns a check | 17 | 41 | 102 | 160 |
 | Some headers assign a check | 0 | 9 | 0 | 9 |
 | Every header assigns a check | 160 | 7 | 6 | 173 |
 | Separate Rust selector | 4 | 0 | 0 | 4 |
@@ -26,23 +26,23 @@ has identical Rust behavior.
 | `dovecot` | Estimate | C checks the beginning of the data stream. Rust tests the 80 KiB zero run and following bytes. Neither test locates the end. |
 | `drw` | Mixed | The Pro/ENGINEER reader checks a footer. The Designer reader has no C end check. |
 | `ecryptfs` | Mixed | C allows up to 1 MiB beyond the plaintext length. Rust also measures encrypted extents when geometry is available. |
-| `exe` | Mixed | PE sections supply a size. The NE and DOS with i386 COFF branches have no C end check. |
+| `exe` | Mixed | PE sections supply a size. The NE and DOS with i386 COFF branches have no C end check. Rust also measures conventional NE layouts. |
 | `fasttxt` | Mixed | C mixes text runs, specialized footers and header-only UTF-16 XML. Rust measures selected terminated formats and estimates plain runs. |
 | `fh5` | Estimate | Both use the declared length and allow up to 4 KiB more. |
 | `fp7` | Estimate | Both round the available length down to a 4 KiB page boundary. |
 | `gpg` | Mixed | Both walk packet lengths. Old indeterminate encrypted packets can leave the end unknown. |
 | `mb` | Mixed | Maya has a declared length. The MPLE registration has no C end check. |
-| `orf` | Mixed | IIRO uses TIFF directories. The IIRS registration has no C end check. |
+| `orf` | Mixed | IIRO uses TIFF directories. The IIRS registration has no C end check. Rust measures simple uncompressed IIRS strips. |
 | `pct` | Mixed | C rounds down using the wrapped length. Rust prefers a matching EndPic opcode and uses a rounded estimate otherwise. |
 | `pst` | Mixed | PST and DBX have length checks. The Windows Address Book registration has no C end check. |
 | `qbb` | Mixed | QBB and the MAUI variant of QBW have length checks. The Sybase QBW registration has no C end check. |
-| `r3d` | Mixed | RED1 has an atom walk. The RED2 registration has no C end check. |
-| `rw2` | Mixed | C checks TIFF references but deliberately avoids truncating RW2. Rust uses the referenced extent as a minimum because private image data can follow. |
+| `r3d` | Mixed | RED1 has an atom walk. The RED2 registration has no C end check. Rust checks for a conventional atom index and trailer. |
+| `rw2` | Mixed | C checks TIFF references but deliberately avoids truncating RW2. Rust measures selected simple Panasonic RAW 1 layouts. Private data can follow other layouts. |
 | `snz` | Estimate | Both scan a text run. A non-text byte is a heuristic stopping point. |
 | `tib` | Mixed | C checks v2 sectors only. Rust estimates v1 and v2 without the trailer, trimming trailing zero sectors for v2. |
 | `txt` | Mixed | Both use text runs and selected format cues. Rust measures terminated HTML, vCard and EMLX where recognized. |
 | `win` | Estimate | Both scan Opera preferences as text. Rust stops at invalid UTF-8 or a disallowed control byte. |
-| `xfs` | Mixed | The superblock supplies a block size. C stops immediately for other metadata. Rust estimates one 512-byte sector there. |
+| `xfs` | Mixed | The superblock supplies a block size. C stops immediately for other metadata. Rust measures corroborated AGF sectors and otherwise estimates 512 bytes. |
 
 ## Header functions
 
@@ -101,7 +101,7 @@ for the full JSON including helper names and the non-recovery rows.
 | `axp` | Boundary | [`axp`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_axp.c#L102) | Callback | min | `axp` | `axp` |
 | `axx` | Boundary | [`axx`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_axx.c#L121) | Callback | min | — | `axx` |
 | `bac` | Boundary | [`bac`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_bac.c#L120) | Callback | min, size | `bac` | `size` |
-| `bdm` | Estimate | [`bdm`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_bdm.c#L52) | Header | — | — | — |
+| `bdm` | Mixed | [`bdm`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_bdm.c#L52) | Header | — | — | — |
 | `bfa` | Estimate | [`bfa`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_bfa.c#L66) | Callback | size | — | `size_min` |
 | `bim` | Estimate | [`bim`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_bim.c#L52) | Header | — | — | — |
 | `bin` | Boundary | [`bin`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_bin.c#L63) | Callback | min, size | `size` | `size` |
@@ -126,7 +126,7 @@ for the full JSON including helper names and the non-recovery rows.
 | `cow` | Mixed | [`qcow1`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_cow.c#L98) | Minimum | min | — | — |
 | `cow` | Mixed | [`qcow2`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_cow.c#L133) | Minimum | min | — | — |
 | `cp` | Mixed | [`compress`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_compress.c#L52) | Header | — | — | — |
-| `cpi` | Estimate | [`cpi`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_cpi.c#L52) | Header | — | — | — |
+| `cpi` | Mixed | [`cpi`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_cpi.c#L52) | Header | — | — | — |
 | `crw` | Boundary | [`crw`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_crw.c#L66) | Callback | — | — | `crw` |
 | `csh` | Mixed | [`csh`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_csh.c#L52) | Header | — | — | — |
 | `cwk` | Boundary | [`cwk`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_cwk.c#L88) | Callback | — | — | `cwk` |
@@ -174,7 +174,7 @@ for the full JSON including helper names and the non-recovery rows.
 | `elf` | Boundary | [`elf64_lsb`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_elf.c#L181) | Minimum | min | — | — |
 | `elf` | Boundary | [`elf64_msb`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_elf.c#L207) | Minimum | min | — | — |
 | `emf` | Boundary | [`emf`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_emf.c#L380) | Callback | size | `emf` | `size` |
-| `ess` | Estimate | [`ess`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_ess.c#L52) | Header | — | — | — |
+| `ess` | Mixed | [`ess`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_ess.c#L52) | Header | — | — | — |
 | `evt` | Boundary | [`evt`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_evt.c#L106) | Callback | size | `evt` | `size` |
 | `evtx` | Boundary | [`evtx`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_evtx.c#L70) | Callback | size | `size` | `size` |
 | `exe` | Mixed | [`exe`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_exe.c#L826) | Callback | min, size | `size` | `size` |
@@ -246,7 +246,7 @@ for the full JSON including helper names and the non-recovery rows.
 | `hds` | Mixed | [`hds`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_hds.c#L65) | Header | — | — | — |
 | `hm` | Estimate | [`hm`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_hm.c#L52) | Header | — | — | — |
 | `hr9` | Boundary | [`hr9`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_hr9.c#L63) | Callback | — | — | `hr9` |
-| `http` | Estimate | [`http`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_http.c#L52) | Header | — | — | — |
+| `http` | Mixed | [`http`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_http.c#L52) | Header | — | — | — |
 | `ibd` | Mixed | [`ibd`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_ibd.c#L81) | Minimum | min | — | — |
 | `icc` | Boundary | [`icc`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_icc.c#L53) | Callback | size | `size` | `size` |
 | `icns` | Boundary | [`icns`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_icns.c#L112) | Callback | size | `size` | `size` |
@@ -304,7 +304,7 @@ for the full JSON including helper names and the non-recovery rows.
 | `mpg` | Boundary | [`mpg_Pack`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_mpg.c#L229) | Callback | — | `mpg` | `size` |
 | `mpg` | Boundary | [`mpg_Sequence`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_mpg.c#L341) | Callback | — | `mpg` | `size` |
 | `mpg` | Boundary | [`mpg_System`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_mpg.c#L297) | Callback | — | `mpg` | `size` |
-| `mpl` | Estimate | [`mpl`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_mpl.c#L52) | Header | — | — | — |
+| `mpl` | Mixed | [`mpl`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_mpl.c#L52) | Header | — | — | — |
 | `mrw` | Boundary | [`mrw`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_mrw.c#L82) | Callback | size | `size` | `size` |
 | `msa` | Boundary | [`msa`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_msa.c#L60) | Callback | size | `size` | `size` |
 | `mus` | Boundary | [`mus`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_mus.c#L65) | Callback | min | — | `mus` |
@@ -313,7 +313,7 @@ for the full JSON including helper names and the non-recovery rows.
 | `myi` | Mixed | [`mysql`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_mysql.c#L70) | Header | — | — | — |
 | `myo` | Boundary | [`myo`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_myo.c#L52) | Callback | size | `size` | `size` |
 | `nd2` | Mixed | [`nd2`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_nd2.c#L54) | Header | — | — | — |
-| `nds` | Estimate | [`nds`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_nds.c#L73) | Minimum | min | — | — |
+| `nds` | Mixed | [`nds`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_nds.c#L73) | Minimum | min | — | — |
 | `nes` | Boundary | [`nes`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_nes.c#L61) | Callback | min, size | `size` | `size` |
 | `njx` | Boundary | [`njx`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_njx.c#L66) | Callback | — | — | `njx` |
 | `nk2` | Boundary | [`nk2`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_nk2.c#L268) | Callback | — | — | `nk2` |
@@ -449,7 +449,7 @@ for the full JSON including helper names and the non-recovery rows.
 | `win` | Estimate | [`win`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_win.c#L80) | Callback | — | `win` | `size` |
 | `wks` | Mixed | [`wk4`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_wks.c#L63) | Header | — | — | — |
 | `wks` | Mixed | [`wks`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_wks.c#L78) | Header | — | — | — |
-| `wld` | Estimate | [`wld`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_wld.c#L77) | Header | — | — | — |
+| `wld` | Mixed | [`wld`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_wld.c#L77) | Header | — | — | — |
 | `wmf` | Boundary | [`wmf`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_wmf.c#L93) | Callback | size | `size` | `size` |
 | `wmf` | Boundary | [`wmf_placeable`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_wmf.c#L115) | Callback | size | `size` | `size` |
 | `wnk` | Estimate | [`wnk`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_wnk.c#L52) | Header | — | — | — |

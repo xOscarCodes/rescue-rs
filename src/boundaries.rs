@@ -5,8 +5,11 @@ use std::io;
 
 mod archive;
 mod bytecode;
+mod cache;
+mod disc;
 mod documents;
 mod images;
+mod saves;
 mod volumes;
 
 // Supplement PhotoRec's fourteen cache magics. A four-byte match for one
@@ -16,20 +19,28 @@ const PYC: [u16; 12] = [
 ];
 
 pub(super) fn extra() -> impl Iterator<Item = Signature> {
-    PYC.into_iter().map(|magic| {
-        let [a, b] = magic.to_le_bytes();
-        Signature {
-            key: "pyc".into(),
-            offset: 0,
-            magic: vec![a, b, 13, 10],
+    PYC.into_iter()
+        .map(|magic| {
+            let [a, b] = magic.to_le_bytes();
+            Signature {
+                key: "pyc".into(),
+                offset: 0,
+                magic: vec![a, b, 13, 10],
+                structured: true,
+            }
+        })
+        .chain(std::iter::once(Signature {
+            key: "wld".into(),
+            offset: 1,
+            magic: b"\x01\0\0relogic\x02".to_vec(),
             structured: true,
-        }
-    })
+        }))
 }
 
 pub(super) fn supplemental(s: &Signature) -> bool {
-    s.key == "pyc"
-        && matches!(s.magic.as_slice(), &[a,b,13,10] if PYC.contains(&u16::from_le_bytes([a,b])))
+    (s.key == "wld" && s.magic == b"\x01\0\0relogic\x02")
+        || s.key == "pyc"
+            && matches!(s.magic.as_slice(), &[a,b,13,10] if PYC.contains(&u16::from_le_bytes([a,b])))
 }
 
 pub(super) fn measure(
@@ -39,6 +50,10 @@ pub(super) fn measure(
 ) -> io::Result<Option<Extent>> {
     let key = s.key.as_str();
     let result = match key {
+        "ess" | "wld" => saves::boundary(key, v),
+        "bdm" | "cpi" | "mpl" => disc::boundary(key, v),
+        "nds" => cache::nds(v),
+        "http" => cache::http(v),
         "apple" | "binvox" | "cp" | "it" | "kdbx" | "mat" | "plist" | "xar" => {
             archive::boundary(key, v)
         }
