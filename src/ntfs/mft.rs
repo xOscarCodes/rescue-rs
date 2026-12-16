@@ -2,8 +2,8 @@
 //! reads to test each candidate. Here both trials use the Rust NTFS reader.
 //! Only a structurally damaged target can be replaced, on a staged copy.
 use super::{
-    Cancel, DATA, LIST, Layout, Record, Snapshot, Stream, View, bad, filesystem, invalid, le16,
-    le32, le64, record::NAME, running,
+    Bitmap, Cancel, DATA, LIST, Layout, Record, Snapshot, Stream, View, bad, filesystem, invalid,
+    le16, le32, le64, record::NAME, running,
 };
 use crate::ImageSource;
 use serde::Serialize;
@@ -76,7 +76,7 @@ impl ImageSource for Trial<'_> {
 
 // The scanner tolerates incomplete volumes. Changing a copy requires two
 // corroborating boot headers, a complete volume and non-overlapping extents.
-fn geometry(disk: &View<'_>, base: u64) -> io::Result<(Layout, u64, u64)> {
+pub(super) fn geometry(disk: &View<'_>, base: u64) -> io::Result<(Layout, u64, u64)> {
     let mut b = [0; 512];
     disk.read_at(0, &mut b)?;
     let g = Layout::from_boot(&b, disk.len())?;
@@ -143,7 +143,11 @@ fn system_file(record: &Record, name: &str, root: u64) -> io::Result<()> {
 // The protected header and the physical location of each stream must agree.
 // In particular, a readable record zero by itself does not establish that
 // the boot header's proposed mirror location belongs to $MFTMirr.
-fn validate(disk: &View<'_>, g: Layout, prefix: &[u8]) -> io::Result<()> {
+pub(super) fn validate(
+    disk: &View<'_>,
+    g: Layout,
+    prefix: &[u8],
+) -> io::Result<(Stream, Bitmap, Bitmap)> {
     let span = prefix.len() as u64;
     let (mft, entries, clusters) = g.bootstrap(disk, g.mft)?;
     if !mft.covers_prefix(g.mft * g.cluster, span) || !entries.check(disk, 0, 8, true)? {
@@ -218,7 +222,7 @@ fn validate(disk: &View<'_>, g: Layout, prefix: &[u8]) -> io::Result<()> {
             "MFT mirror mapping, boot data or log allocation disagrees",
         ));
     }
-    Ok(())
+    Ok((mft, entries, clusters))
 }
 
 // A failed volume-level trial can also mean an unsupported layout or a stale
@@ -279,7 +283,7 @@ fn inspect(
         };
         let disk = View::new(&trial, base, volume_len, cancel)?;
         match validate(&disk, g, bytes) {
-            Ok(()) => Ok(None),
+            Ok(_) => Ok(None),
             Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(Some(e.to_string())),
             Err(e) => Err(e),
         }

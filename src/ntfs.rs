@@ -1,6 +1,7 @@
 //! NTFS file listing, export and master file table repair on new image copies.
 //!
-//! See docs/ntfs.md for deleted-file evidence and docs/mft.md for mirror checks.
+//! See docs/ntfs.md for deleted-file evidence, docs/mft.md for mirror checks
+//! and docs/ntfs-rebuild.md for boot reconstruction.
 use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use record::{Attribute, BITMAP, DATA, FileName, Key, LIST, NUMBER, Record, label};
 use serde::Serialize;
@@ -15,6 +16,8 @@ use stream::{Bitmap, Stream};
 mod lznt1;
 mod mft;
 pub use mft::{MftReport, MftStatus, check_mft, repair_mft};
+mod rebuild;
+pub use rebuild::{BootReport, inspect_boot_rebuild, rebuild_boot};
 mod record;
 mod stream;
 #[cfg(test)]
@@ -64,7 +67,7 @@ fn running(cancel: &Cancel) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Layout {
     cluster: u64,
     clusters: u64,
