@@ -208,21 +208,17 @@ enum Command {
     Identify {
         #[arg(value_name = "FILE")]
         image: PathBuf,
-        /// Include less distinctive signatures.
-        #[arg(long)]
-        extended: bool,
-        /// Comma-separated format families to test.
-        #[arg(long, value_delimiter = ',')]
-        formats: Vec<String>,
-        /// Use additional PhotoRec-style signatures.
-        #[arg(long)]
-        signature_file: Option<PathBuf>,
-        /// Include partial matches.
-        #[arg(long)]
-        partial: bool,
-        /// Maximum number of bytes to identify.
-        #[arg(long, default_value_t=Options::default().max_file_size)]
-        max_file_size: u64,
+        #[command(flatten)]
+        flags: Detection,
+    },
+    /// Identify regular files in a folder tree without following links.
+    IdentifyTree {
+        dir: PathBuf,
+        /// Maximum regular files to inspect before reporting an error.
+        #[arg(long, default_value_t = 100_000)]
+        max_files: u64,
+        #[command(flatten)]
+        flags: Detection,
     },
     /// Find primary and backup ext superblocks within the selected range.
     ExtSuperblocks {
@@ -357,6 +353,37 @@ struct Volume {
     /// Volume start in bytes.
     #[arg(long, default_value_t = 0)]
     offset: u64,
+}
+
+#[derive(Args)]
+struct Detection {
+    /// Include less distinctive signatures.
+    #[arg(long)]
+    extended: bool,
+    /// Comma-separated format families to test.
+    #[arg(long, value_delimiter = ',')]
+    formats: Vec<String>,
+    /// Use additional PhotoRec-style signatures.
+    #[arg(long)]
+    signature_file: Option<PathBuf>,
+    /// Include partial matches.
+    #[arg(long)]
+    partial: bool,
+    /// Maximum number of bytes to identify.
+    #[arg(long, default_value_t=Options::default().max_file_size)]
+    max_file_size: u64,
+}
+impl Detection {
+    fn options(self) -> Options {
+        Options {
+            formats: self.formats,
+            extended: self.extended,
+            partial: self.partial,
+            max_file_size: self.max_file_size,
+            signature_file: self.signature_file,
+            ..Options::default()
+        }
+    }
 }
 
 #[derive(Args)]
@@ -981,26 +1008,36 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 )?;
             }
         }
-        Identify {
-            image,
-            extended,
-            formats,
-            partial,
-            max_file_size,
-            signature_file,
+        IdentifyTree {
+            dir,
+            max_files,
+            flags,
         } => {
-            let info = rescue::identify(
-                &image,
-                &Options {
-                    extended,
-                    formats,
-                    partial,
-                    max_file_size,
-                    signature_file,
-                    ..Options::default()
-                },
-                cancel,
-            )?;
+            let opts = Options {
+                max_files,
+                ..flags.options()
+            };
+            rescue::identify_tree(&dir, &opts, cancel, |relative, info| {
+                if json {
+                    let name = relative
+                        .components()
+                        .map(|p| p.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    line(out, &json!({"path":name,"identification":info}))
+                } else if let Some(info) = info {
+                    writeln!(
+                        out,
+                        "{relative:?}\t{} ({})\t{} of {} bytes\t{:?}",
+                        info.extension, info.family, info.size, info.file_size, info.integrity
+                    )
+                } else {
+                    writeln!(out, "{relative:?}\tUnknown file type")
+                }
+            })?;
+        }
+        Identify { image, flags } => {
+            let info = rescue::identify(&image, &flags.options(), cancel)?;
             if json {
                 line(out, &info)?
             } else if let Some(info) = info {

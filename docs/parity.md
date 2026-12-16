@@ -48,7 +48,7 @@ the stub in [partgptro.c]. See the build rules in [Makefile.am].
 | Unformat FAT [fat_unformat.c] | `unformat-list`, `unformat-recover` | [Orphan directory reconstruction](fat-unformat.md) estimates contiguous files when allocation chains have been lost. |
 | Continue recovery [sessionp.c] [phrecn.c] | `recover` | [Continuation](resume.md) replays an interrupted run, compares the saved prefix and safely writes to a fresh destination. It does not skip over the original search space. |
 | Name and report results [photorec.c] [filegen.c] [json_log.c] [dfxml.c] | `recover`, `dfxml` | [DFXML export](dfxml.md) includes checked file lengths, byte runs and SHA-256. Upstream naming rules and timestamp restoration differ. |
-| Identify individual files [fidentify.c] | `identify` | [Compare the reported type and extent](identify.md) separately. C supports directory traversal, format selection, optional checks and time reporting. Rescue's probes and acceptance rules differ. |
+| Identify individual files [fidentify.c] | `identify`, `identify-tree` | [Compare the reported type and extent](identify.md) separately. C supports directory traversal, format selection, optional checks and time reporting. Rescue's probes and acceptance rules differ. |
 | Desktop recovery [qphotorec.cpp] [qpsearch.cpp] | [Desktop](../desktop/README.md) | Select an image, range, destination and file types. The Tauri app has its own controls and output. Existing Qt workflows and ncurses or slash-command scripts require adaptation. |
 
 ## Additional Rust workflows

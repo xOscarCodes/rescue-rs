@@ -41,3 +41,9 @@ It returns `io::Result<Option<Identification>>`. An unknown file returns
 Only `formats`, `extended`, `signature_file`, `partial` and `max_file_size`
 apply. Identification creates no recovery directory and makes no changes
 to the input.
+
+## Identify a directory
+
+`rescue --json identify-tree recovered/ --extended` visits ordinary files recursively and emits a JSON object per file. The `path` field is relative to the selected folder. `identification` is null when no selected reader accepts the file. The catalog is compiled once for the traversal. The command skips links, Windows reparse points and non-regular files. It stops with an error if a directory would exceed 64 levels, a read fails or the next file exceeds the count limit (`--max-files`, default 100000).
+
+The order is the host filesystem's enumeration order. The Rust library visitor receives relative paths as `&Path`. JSON display names can be lossy for non-UTF-8 filenames. Use the original host paths for file operations. For MCP, use `rescue_identify_tree` with `dir`, such as `@output/photos`.

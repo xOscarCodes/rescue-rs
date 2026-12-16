@@ -95,3 +95,41 @@ fn tga_and_extended_subtypes() -> io::Result<()> {
     assert_eq!(id.extension, "aep");
     Ok(())
 }
+
+#[test]
+fn tree_recognizes_relative_paths_reuses_rules_and_ignores_links() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("records");
+    fs::create_dir_all(root.join("nested"))?;
+    fs::write(root.join("nested/photo.dat"), GIF)?;
+    fs::write(root.join("unknown"), b"")?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&root, root.join("loop"))?;
+        std::os::unix::fs::symlink(root.join("nested/photo.dat"), root.join("link"))?;
+    }
+    let opts = Options {
+        formats: vec!["gif".into()],
+        ..Options::default()
+    };
+    let cancel = Cancel::default();
+    let mut files = std::collections::BTreeMap::new();
+    let n = rescue::identify_tree(&root, &opts, &cancel, |path, kind| {
+        files.insert(path.to_owned(), kind.map(|v| v.extension));
+        Ok(())
+    })?;
+    assert_eq!(n, 2);
+    assert_eq!(
+        files[std::path::Path::new("nested/photo.dat")].as_deref(),
+        Some("gif")
+    );
+    assert_eq!(files[std::path::Path::new("unknown")], None);
+    let short = Options {
+        max_files: 1,
+        ..opts
+    };
+    assert!(rescue::identify_tree(&root, &short, &cancel, |_, _| Ok(())).is_err());
+    cancel.cancel();
+    assert!(rescue::identify_tree(&root, &short, &cancel, |_, _| Ok(())).is_err());
+    Ok(())
+}

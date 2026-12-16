@@ -45,7 +45,7 @@ mod translated;
 mod variants;
 pub use dfxml::dfxml;
 pub use engine::{resume_targeted, run, run_targeted};
-pub use identify::{Identification, identify};
+pub use identify::{Identification, identify, identify_tree};
 pub use output::{Verification, verify, verify_with_cancel};
 
 #[derive(Debug, Clone)]
