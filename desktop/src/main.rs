@@ -75,6 +75,17 @@ impl Session {
         Ok((p.offset, Some(p.size)))
     }
 
+    fn scope(&self, index: Option<usize>) -> Reply<Option<disk::ScanScope>> {
+        index
+            .map(|i| {
+                self.scopes
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| "Inspect the source and select a partition again.".to_owned())
+            })
+            .transpose()
+    }
+
     fn select_image(&mut self, path: PathBuf) {
         self.image = Some(path);
         self.layout = None;
@@ -191,15 +202,7 @@ impl Settings {
         Ok(Options {
             offset,
             length,
-            scope: self
-                .partition
-                .map(|index| {
-                    s.scopes
-                        .get(index)
-                        .cloned()
-                        .ok_or("Inspect the source and select a partition again.")
-                })
-                .transpose()?,
+            scope: s.scope(self.partition)?,
             formats: self.formats.clone(),
             fragments: self.fragments,
             fragment_block_size: self.fragment_block_size,

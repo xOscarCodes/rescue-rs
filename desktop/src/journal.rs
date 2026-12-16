@@ -29,11 +29,11 @@ impl Workspace {
         mut pick: impl FnMut(Picker) -> Reply<Option<PathBuf>>,
         cancel: Cancel,
     ) -> Reply<Option<CopyReport>> {
-        let (image, base) = {
+        let (image, scope) = {
             let s = self.lock();
             (
                 s.image.clone().ok_or("Choose an image first.")?,
-                s.range(partition)?.0,
+                s.scope(partition)?,
             )
         };
         // Both choices belong to this worker only. Dismissing either picker
@@ -59,11 +59,17 @@ impl Workspace {
         let Some(destination) = choose(Picker::Destination)? else {
             return Ok(None);
         };
-        let result = match &journal {
-            Some(path) => {
-                filesystem::replay_external_journal(&image, path, &destination, base, &cancel)
+        let result = match scope {
+            Some(scope) => filesystem::replay_selected(
+                &image,
+                journal.as_deref(),
+                &destination,
+                &scope,
+                &cancel,
+            ),
+            None => {
+                filesystem::replay_range(&image, journal.as_deref(), &destination, 0, None, &cancel)
             }
-            None => filesystem::replay_journal(&image, &destination, base, &cancel),
         };
         let report = result.map_err(|e| match e.kind() {
             _ if cancel.cancelled() => "Journal replay cancelled.".into(),
@@ -173,6 +179,33 @@ mod tests {
         seal(&mut list[..32], 8);
         volume[5120..5632].fill(0xaa);
         disk
+    }
+
+    #[test]
+    fn changed_image_during_save_and_short_partition_are_rejected() {
+        let ws = Workspace::default();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.img");
+        let copy = dir.path().join("copy.img");
+        ws.lock().select_image(src.clone());
+        let cancel = Cancel::default();
+        for short in [true, false] {
+            let mut bytes = disk();
+            if short {
+                bytes[458..462].copy_from_slice(&15_u32.to_le_bytes());
+            }
+            fs::write(&src, &bytes).unwrap();
+            ws.inspect(512, false, cancel.clone()).unwrap();
+            let pick = |_| {
+                if !short {
+                    bytes.extend_from_slice(&[0; 512]);
+                    fs::write(&src, &bytes).unwrap();
+                }
+                Ok(Some(copy.clone()))
+            };
+            assert!(ws.replay(Some(0), false, pick, cancel.clone()).is_err());
+            assert!(!copy.exists());
+        }
     }
 
     #[test]
