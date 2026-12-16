@@ -258,6 +258,125 @@ fn descriptor_end(
     Ok(Some(stop + len as u64 + 4))
 }
 
+// Markers adapted from TestDisk's src/file_zip.c. The first member is
+// identified by its physical offset, independent of central directory order.
+// Keep just constant-size evidence and never reuse an archive-supplied name.
+#[derive(Default)]
+struct Package {
+    types: bool,
+    office: Option<&'static str>,
+    first: Option<&'static str>,
+    home_end: Option<u64>,
+    zero: Option<u64>,
+    named: Option<(u64, &'static str)>,
+    android: bool,
+    chrome: bool,
+    java: bool,
+}
+
+impl Package {
+    fn member(&mut self, name: &[u8], off: u64, end: u64, first: bool, checked: bool) {
+        // Retain the existing OOXML name-pair rules, including for opaque
+        // members. The content-types file on its own does not imply Word.
+        match name {
+            b"[Content_Types].xml" => self.types = true,
+            b"word/document.xml" => self.office = Some("docx"),
+            b"xl/workbook.xml" => self.office = Some("xlsx"),
+            b"ppt/presentation.xml" => self.office = Some("pptx"),
+            b"visio/document.xml" if checked && self.office.is_none() => self.office = Some("vsdx"),
+            _ => {}
+        }
+        if !checked {
+            return;
+        }
+        if first {
+            match name {
+                b"doc.kml" => self.first = Some("kmz"),
+                b"Song.xml" => self.first = Some("xrns"),
+                b"local.rdf" => self.first = Some("celtx"),
+                b"Document.xml" => self.first = Some("FCStd"),
+                b"project.json" => self.first = Some("sb3"),
+                b"document.json" => self.first = Some("sketch"),
+                b"Home" => self.home_end = Some(end),
+                _ => {
+                    if let Some(id) = name.strip_prefix(b"atlases/atlas_ID")
+                        && !id.is_empty()
+                        && !id.iter().any(|b| matches!(b, 0 | b'/' | b'\\'))
+                    {
+                        self.first = Some("bbdoc");
+                    }
+                }
+            }
+        }
+        match name {
+            b"AndroidManifest.xml" => self.android = true,
+            b"0" => self.zero = Some(self.zero.map_or(off, |prev| prev.min(off))),
+            _ if name.eq_ignore_ascii_case(b"chrome.manifest") => self.chrome = true,
+            _ if name.eq_ignore_ascii_case(b"META-INF/MANIFEST.MF") => self.java = true,
+            _ => {}
+        }
+        let ext = match name {
+            b"QuickLook/Thumbnail.jpg" => "pages",
+            b"imsmanifest.xml" => "notebook",
+            b"Index/Document.iwa" => "numbers",
+            b"mathcad/worksheet.xml" => "mctx",
+            b"xsd/MindManagerApplication.xsd" => "mmap",
+            _ => return,
+        };
+        if self.named.is_none_or(|(at, _)| off < at) {
+            self.named = Some((off, ext));
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        if self.types
+            && let Some(ext) = self.office
+        {
+            return ext;
+        }
+        if let Some(ext) = self.first {
+            return ext;
+        }
+        if self.home_end.is_some() && self.home_end == self.zero {
+            return "sh3d";
+        }
+        // Signed Android and Mozilla packages can both have Java manifests.
+        // META-INF by itself never establishes an APK.
+        if self.android {
+            "apk"
+        } else if self.chrome {
+            "xpi"
+        } else if let Some((_, ext)) = self.named {
+            ext
+        } else if self.java {
+            "jar"
+        } else {
+            "zip"
+        }
+    }
+}
+
+// ODF and EPUB specify an uncompressed initial mimetype member. Match
+// complete values only. Unknown MIME types leave the extension undecided.
+fn mimetype(value: &[u8]) -> Option<&'static str> {
+    Some(match value {
+        b"application/epub+zip" | b"application/epub+zip\r\n" => "epub",
+        b"application/vnd.oasis.opendocument.text" => "odt",
+        b"application/vnd.oasis.opendocument.graphics" => "odg",
+        b"application/vnd.oasis.opendocument.spreadsheet" => "ods",
+        b"application/vnd.oasis.opendocument.presentation" => "odp",
+        b"application/vnd.sun.xml.writer" => "sxw",
+        b"application/vnd.sun.xml.draw" => "sxd",
+        b"application/vnd.sun.xml.calc" => "sxc",
+        b"application/vnd.sun.xml.impress" => "sxi",
+        b"application/vnd.adobe.indesign-idml-package" => "indd",
+        b"application/vnd.adobe.sparkler.project+dcxucf" => "xd",
+        b"image/openraster" => "ora",
+        b"application/x-krita" => "kra",
+        _ => return None,
+    })
+}
+
 // Names are compared as raw bytes and never become filesystem paths.
 // Encrypted or unsupported codecs receive structural checks only.
 fn directory(v: &View<'_>, dir: Directory, prefix: u64) -> io::Result<Option<&'static str>> {
@@ -269,8 +388,7 @@ fn directory(v: &View<'_>, dir: Directory, prefix: u64) -> io::Result<Option<&'s
     } = dir;
     require!((1..=MAX_RECORDS as u64).contains(&count) && count <= (end - start) / 47);
     let mut pos = start;
-    let mut types = false;
-    let mut ext = "zip";
+    let mut package = Package::default();
     let mut remaining = MAX_EXPANDED;
     // Directories need not list members in order. Keep one interval per
     // validated member, never preallocating from an untrusted record count.
@@ -317,13 +435,6 @@ fn directory(v: &View<'_>, dir: Directory, prefix: u64) -> io::Result<Option<&'s
         v.read_at(pos + 46, &mut name)?;
         v.read_at(off + 30, &mut original)?;
         require!(name == original);
-        match name.as_slice() {
-            b"[Content_Types].xml" => types = true,
-            b"word/document.xml" => ext = "docx",
-            b"xl/workbook.xml" => ext = "xlsx",
-            b"ppt/presentation.xml" => ext = "pptx",
-            _ => {}
-        }
         let descriptor = flags & DESCRIPTOR != 0;
         let local_crc = le32(&local[14..]);
         require!(local_crc == crc || (descriptor && local_crc == 0));
@@ -346,13 +457,23 @@ fn directory(v: &View<'_>, dir: Directory, prefix: u64) -> io::Result<Option<&'s
             require!(previous_end <= off);
         }
         ranges.insert(off, local_end);
+        let mut checked = false;
         if flags & 1 == 0 {
             match method {
                 0 => {
                     require!(compressed == expanded);
                     let mut sum = crc32fast::Hasher::new();
-                    update_crc(v, data, compressed, &mut sum)?;
+                    if off == prefix && name == b"mimetype" && compressed <= 128 {
+                        let mut buf = [0; 128];
+                        let value = &mut buf[..compressed as usize];
+                        v.read_at(data, value)?;
+                        sum.update(value);
+                        package.first = mimetype(value);
+                    } else {
+                        update_crc(v, data, compressed, &mut sum)?;
+                    }
                     require!(sum.finalize() == crc);
+                    checked = true;
                 }
                 8 if expanded <= remaining => {
                     let stream = match inflate(v, data, compressed, expanded) {
@@ -368,14 +489,16 @@ fn directory(v: &View<'_>, dir: Directory, prefix: u64) -> io::Result<Option<&'s
                             && stream.crc == crc
                     );
                     remaining -= expanded;
+                    checked = true;
                 }
                 _ => {}
             }
         }
+        package.member(&name, off, local_end, off == prefix, checked);
         pos += len;
     }
     require!(ranges.contains_key(&prefix) && pos == end);
-    Ok(Some(if types { ext } else { "zip" }))
+    Ok(Some(package.extension()))
 }
 
 #[cfg(test)]
