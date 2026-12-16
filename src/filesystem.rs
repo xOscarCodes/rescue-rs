@@ -6,7 +6,30 @@ use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
 mod copy;
-pub use copy::{CopyOptions, CopyRecord, CopySummary, copy, verify_copy};
+pub use copy::{CopyOptions, CopyRecord, CopySummary, copy, copy_with_backup, verify_copy};
+
+/// Explicit volume bounds for a surviving FAT32, exFAT or NTFS boot backup.
+/// The primary must be invalid and there must be one validated backup.
+#[derive(Clone, Copy, Debug)]
+pub struct Backup {
+    /// Exact volume byte length, including the final NTFS backup sector.
+    pub length: u64,
+    /// Logical sector size in bytes, one of 512, 1024, 2048 or 4096.
+    pub sector: u32,
+}
+
+impl Backup {
+    fn open(self, image: &Path, base: u64, cancel: &Cancel) -> io::Result<(Snapshot, Filesystem)> {
+        cancel.check()?;
+        crate::boot::from_backup(
+            Snapshot::open(image)?,
+            base,
+            self.length,
+            self.sector,
+            cancel,
+        )
+    }
+}
 
 /// The metadata reader selected by the volume boot sector or superblock.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -98,6 +121,19 @@ pub fn list(image: &Path, base: u64, cancel: &Cancel, visit: impl FnMut(Entry)) 
     list_in(&snapshot, filesystem, base, cancel, visit)
 }
 
+/// List records using a verified backup boot record in memory. The ID
+/// remains relative to the original image and can be used with recover_with_backup.
+pub fn list_with_backup(
+    image: &Path,
+    base: u64,
+    backup: Backup,
+    cancel: &Cancel,
+    visit: impl FnMut(Entry),
+) -> io::Result<()> {
+    let (snapshot, reader) = backup.open(image, base, cancel)?;
+    list_in(&snapshot, reader, base, cancel, visit)
+}
+
 fn list_in(
     snapshot: &Snapshot,
     filesystem: Filesystem,
@@ -141,6 +177,20 @@ pub fn recover(
     let snapshot = Snapshot::open(image)?;
     let filesystem = detect_in(&snapshot, base, cancel)?;
     recover_in(&snapshot, filesystem, base, id, destination, cancel)
+}
+
+/// Export one record identified by list_with_backup. Revalidate the
+/// surviving backup and allocation metadata before publishing a new file.
+pub fn recover_with_backup(
+    image: &Path,
+    base: u64,
+    backup: Backup,
+    id: u64,
+    destination: &Path,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let (snapshot, reader) = backup.open(image, base, cancel)?;
+    recover_in(&snapshot, reader, base, id, destination, cancel)
 }
 
 fn recover_in(

@@ -566,6 +566,94 @@ impl<'a> Volume<'a> {
     }
 }
 
+impl Volume<'_> {
+    // A deep scan may locate a backup past sector 31 even if the primary's
+    // pointer was erased. Bound the fallback by FAT32's u16 reserved count.
+    fn later_fat32(&self, copies: &mut Vec<BootRecord>) -> io::Result<()> {
+        let end = match copies.as_slice() {
+            [] => self.blocks.min(u64::from(u16::MAX)),
+            [one] if one.kind == Kind::Fat32 && one.other == 0 => le16(&one.bytes, 14),
+            _ => return Ok(()),
+        };
+        if end <= 32 {
+            return Ok(());
+        }
+        let mut window = vec![0u8; 256 << 10];
+        let mut probes = 0;
+        let mut at = 32;
+        while at < end {
+            let n = ((end - at) * self.sector).min(window.len() as u64) as usize;
+            self.disk.read_at(at * self.sector, &mut window[..n])?;
+            for sector in window[..n].chunks_exact(self.sector as usize) {
+                let index = at;
+                at += 1;
+                if !signed(sector)
+                    || le16(sector, 50) != index
+                    || copies.first().is_some_and(|copy| copy.at == index)
+                {
+                    continue;
+                }
+                probes += 1;
+                if probes > 128 {
+                    return Err(invalid("too many possible FAT32 backups"));
+                }
+                if let Some(other) = self.fat32(sector, index)? {
+                    if !copies.is_empty() {
+                        return Err(invalid("competing FAT32 backups"));
+                    }
+                    copies.push(BootRecord {
+                        kind: Kind::Fat32,
+                        at: index,
+                        other,
+                        bytes: sector.to_vec(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Share repair's donor checks with read-only filesystem access. Select
+/// only a unique backup. Never fall through to another filesystem probe.
+pub(crate) fn from_backup(
+    source: Snapshot,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<(Snapshot, crate::filesystem::Filesystem)> {
+    use crate::filesystem::Filesystem;
+    let volume = Volume::open(&source, base, length, sector, cancel)?;
+    let mut copies = volume.copies()?;
+    volume.later_fat32(&mut copies)?;
+    let backup = match copies.as_slice() {
+        [only] if only.other == 0 && only.at != 0 => only,
+        [] => {
+            return Err(invalid(
+                "no backup validates against the selected volume and metadata",
+            ));
+        }
+        [_] => {
+            return Err(invalid(
+                "only the primary boot record validates, omit --use-backup",
+            ));
+        }
+        _ => {
+            return Err(invalid(
+                "multiple valid boot records, refusing to choose a backup",
+            ));
+        }
+    };
+    let reader = match backup.kind {
+        Kind::Fat32 => Filesystem::Fat,
+        Kind::Exfat => Filesystem::Exfat,
+        Kind::Ntfs => Filesystem::Ntfs,
+    };
+    let bytes = backup.replacement(&volume)?;
+    Ok((source.with_volume_boot(base, length, bytes)?, reader))
+}
+
 /// Restore the primary or backup FAT32, NTFS or exFAT boot record in a new
 /// whole-image copy. `base` and `length` delimit one exact volume in bytes.
 /// `sector` is its logical sector size. One valid copy is required, or

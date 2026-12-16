@@ -230,12 +230,38 @@ impl ImageSource for tempfile::NamedTempFile {
 pub(crate) enum Storage {
     Raw(File),
     Evidence(Box<ewf_image::Image>),
+    // A validated boot record replaces only the beginning of this volume.
+    // Keep absolute image addresses for directory IDs in embedded volumes.
+    Volume {
+        source: Box<Storage>,
+        base: u64,
+        end: u64,
+        boot: Box<[u8]>,
+    },
 }
 impl ImageSource for Storage {
     fn read_chunk(&self, offset: u64, dest: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Raw(f) => f.read_chunk(offset, dest),
             Self::Evidence(img) => img.read_at(dest, offset).map_err(io::Error::other),
+            Self::Volume {
+                source,
+                base,
+                end,
+                boot,
+            } => {
+                if offset < *base || offset >= *end {
+                    return Ok(0);
+                }
+                let pos = offset - base;
+                if pos < boot.len() as u64 {
+                    // Short reads let View continue across the boundary without
+                    // requiring the original damaged bytes to be readable.
+                    return (&boot[pos as usize..]).read(dest);
+                }
+                let n = (*end - offset).min(dest.len() as u64) as usize;
+                source.read_chunk(offset, &mut dest[..n])
+            }
         }
     }
 }
@@ -337,12 +363,56 @@ impl Snapshot {
         result.check()?;
         Ok(result)
     }
+    /// Restrict a pinned snapshot to one volume and supply its validated
+    /// boot record in memory. Physical handles are retained for check().
+    pub(crate) fn with_volume_boot(
+        mut self,
+        base: u64,
+        length: u64,
+        boot: Vec<u8>,
+    ) -> io::Result<Self> {
+        let end = base
+            .checked_add(length)
+            .filter(|&n| n <= self.size)
+            .ok_or_else(|| invalid("boot overlay outside image"))?;
+        if boot.is_empty()
+            || boot.len() as u64 > length
+            || matches!(self.file, Storage::Volume { .. })
+        {
+            return Err(invalid("invalid volume boot overlay"));
+        }
+        self.check()?;
+        self.file = Storage::Volume {
+            source: Box::new(self.file),
+            base,
+            end,
+            boot: boot.into_boxed_slice(),
+        };
+        self.size = end;
+        Ok(self)
+    }
+
+    /// Bypass any virtual boot bytes when reading NTFS streams. A corrupt
+    /// mapping pair can refer to cluster zero, even for a user file.
+    pub(crate) fn original(&self) -> &Storage {
+        match &self.file {
+            Storage::Volume { source, .. } => source,
+            file => file,
+        }
+    }
+
     /// Identify the handles used by this run without saving paths in the output.
     /// This catches accidental source substitutions. It is not a content hash.
     pub(crate) fn identity(&self) -> io::Result<String> {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
-        hash.update([u8::from(matches!(self.file, Storage::Evidence(_)))]);
+        hash.update([match self.file {
+            Storage::Raw(_) => 0u8,
+            Storage::Evidence(_) => 1,
+            Storage::Volume { .. } => {
+                return Err(invalid("cannot resume a scan on a boot overlay"));
+            }
+        }]);
         hash.update(self.size.to_le_bytes());
         for segment in &self.parts {
             let meta = segment.file.metadata()?;
@@ -374,6 +444,31 @@ impl Snapshot {
                 ));
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    #[test]
+    fn volume_overlay_handles_short_reads_and_preserves_physical_bytes() -> io::Result<()> {
+        let image = tempfile::NamedTempFile::new()?;
+        std::fs::write(image.path(), b"ABCDE1234567890FG")?;
+        let snapshot = Snapshot::open(image.path())?.with_volume_boot(5, 10, b"boot".to_vec())?;
+        let cancel = Cancel::default();
+        let view = View::new(&snapshot.file, 5, snapshot.size - 5, &cancel)?;
+        let mut buf = [0; 6];
+        view.read_at(2, &mut buf)?;
+        assert_eq!(&buf, b"ot5678");
+        assert_eq!(snapshot.file.read_chunk(4, &mut buf)?, 0);
+        assert_eq!(snapshot.file.read_chunk(14, &mut buf)?, 1);
+        assert_eq!(buf[0], b'0');
+        assert_eq!(snapshot.file.read_chunk(15, &mut buf)?, 0);
+        assert_eq!(snapshot.original().read_chunk(5, &mut buf)?, 6);
+        assert_eq!(&buf, b"123456");
+        assert_eq!(std::fs::read(image.path())?, b"ABCDE1234567890FG");
         Ok(())
     }
 }

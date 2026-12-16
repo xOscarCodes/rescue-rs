@@ -2,6 +2,8 @@
 
 Use a stable raw image and a fresh destination on separate storage. Allow space for **the entire source image**, even when repairing a small partition. Keep the original image. A successful repair establishes consistency of the boot records and selected metadata. It cannot establish that files are intact or that boot code is safe to execute.
 
+To list or export files without creating a full image copy, see [Read files using a backup boot record](fs-backup.md).
+
 ## Select one volume
 
 Call `rescue::boot::repair(image, destination, base, length, sector, cancel)` with the following arguments.

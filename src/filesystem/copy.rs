@@ -1,6 +1,6 @@
 //! Recursive export from one pinned image. Select by a virtual path, then
 //! recover by the reader's IDs. Host names have a separate, portable encoding.
-use super::{Entry, Filesystem, Snapshot, detect_in, list_in, publish, recover_in, stage};
+use super::{Backup, Entry, Filesystem, Snapshot, detect_in, list_in, publish, recover_in, stage};
 use crate::{Cancel, invalid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -295,13 +295,41 @@ pub fn copy(
     destination: &Path,
     options: &CopyOptions,
     cancel: &Cancel,
-    mut visit: impl FnMut(CopyRecord),
+    visit: impl FnMut(CopyRecord),
 ) -> io::Result<CopySummary> {
     running(cancel)?;
-    let absolute = std::path::absolute(destination)?;
-    let destination = absolute.as_path();
     let snapshot = Snapshot::open(image)?;
     let reader = detect_in(&snapshot, base, cancel)?;
+    copy_in(snapshot, reader, base, destination, options, cancel, visit)
+}
+
+/// Use one validated backup boot record for both the recursive listing and
+/// recovery. Only the requested output tree is written.
+pub fn copy_with_backup(
+    image: &Path,
+    base: u64,
+    backup: Backup,
+    destination: &Path,
+    options: &CopyOptions,
+    cancel: &Cancel,
+    visit: impl FnMut(CopyRecord),
+) -> io::Result<CopySummary> {
+    running(cancel)?;
+    let (snapshot, reader) = backup.open(image, base, cancel)?;
+    copy_in(snapshot, reader, base, destination, options, cancel, visit)
+}
+
+fn copy_in(
+    snapshot: Snapshot,
+    reader: Filesystem,
+    base: u64,
+    destination: &Path,
+    options: &CopyOptions,
+    cancel: &Cancel,
+    mut visit: impl FnMut(CopyRecord),
+) -> io::Result<CopySummary> {
+    let absolute = std::path::absolute(destination)?;
+    let destination = absolute.as_path();
     // stage() verifies absence, including dangling symlinks. Use the temporary
     // file only as a private queue and create the directory without replacement.
     let mut queue = stage(destination)?.into_file();

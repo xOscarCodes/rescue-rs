@@ -295,8 +295,8 @@ impl<'a> Volume<'a> {
             .size
             .checked_sub(base)
             .ok_or_else(|| invalid("partition outside image"))?;
-        let disk = View::new(&snapshot.file, base, length, cancel)?;
-        let g = Layout::read(&disk)?;
+        let g = Layout::read(&View::new(&snapshot.file, base, length, cancel)?)?;
+        let disk = View::new(snapshot.original(), base, length, cancel)?;
         let (mft, entries, clusters) = match g.bootstrap(&disk, g.mft) {
             Ok(result) => result,
             Err(primary) if primary.kind() == io::ErrorKind::InvalidData => {
