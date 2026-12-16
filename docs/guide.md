@@ -99,7 +99,7 @@ rescue --json replay-journal disk.img --offset 1048576 -o /mnt/recovery/replayed
 rescue fs-list /mnt/recovery/replayed.img --offset 1048576
 ```
 
-Use the same volume offset on both images, or zero for a standalone volume. Select record IDs from the new listing when recovering from the copy. Keep the original for comparison. Replay cannot replace a filesystem consistency check or restore overwritten data. External journals are unsupported.
+Use the same volume offset on both images, or zero for a standalone volume. Select record IDs from the new listing when recovering from the copy. Keep the original for comparison. Replay cannot replace a filesystem consistency check or restore overwritten data. For an ext3/4 filesystem with a separate journal, add `--external-journal journal.img`. Use a complete, matching single-user `journal_dev` image from the same capture. Inspect the output unmounted and keep the original journal separate. [External journal checks](extjournal.md) describe the remaining risks.
 
 The JSON report identifies the `filesystem` and counts applied transactions and blocks. On ext, `incomplete_tail` indicates that Rescue discarded an uncommitted transaction. On HFS, `unchecked_blocks` counts applied blocks without payload checksums. The Rust entry point is `rescue::filesystem::replay_journal(image, destination, offset, cancel)`.
 
@@ -124,6 +124,8 @@ Keep the same volume offset for both commands. Copy the absolute `entry` value f
 | `--signature-file` | Optional local PhotoRec-style rules. Custom matches use estimated boundaries. |
 | `--extended` | Off. Enables additional families. Check `rescue --json formats --extended` for families marked `structured: false`. Even a validated header may leave the end uncertain. |
 | `--embedded` | Off. Enables hits inside accepted files. Expect duplicates and higher output volume. |
+| `--photorec-compat` | Off. Includes extended formats and [more permissive PhotoRec checks](photorec-fallback.md). Each additional fallback result is an estimate. |
+| `--tar-blocking-factor N` | Optional physical TAR record length in units of 512 bytes. Use `20` for a known 10,240-byte record. Rescue keeps all-zero padding through that boundary only if the full record is available. The file header alone cannot establish which factor the writer used. |
 | `--partial` | Off. Retains some candidates where a parser ran out of available bytes. |
 | `--threads` | Available CPUs up to 8. Accepts 1–32. Try 1 on storage that slows down under concurrent reads. |
 | `--chunk-size` | 2097152 per worker, plus overlap for split signatures. |

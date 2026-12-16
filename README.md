@@ -59,20 +59,23 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 | Recover by file type | `scan` and `recover`, optionally with `--unallocated` on those filesystems | Carving usually loses names and paths. Free-space scans require readable allocation metadata. |
 | Recover a split file | [Fragment search](docs/fragments.md) with `--fragments` | Searches up to 128 runs, including pieces before the header and out-of-order data. [Gap tests](docs/fragment-comparison.md) and [sector orders](docs/permutations.md) cover JPEG, PNG, gzip, ZIP and Ogg. |
 | Join known ranges | [`assemble`](docs/guide.md#assemble-known-ranges) with a JSON map | Supply a digest, a format check or an explicit `--raw` export. `--reorder` tests every order of up to eight pieces. |
-| Recover pending metadata | `replay-journal` for [ext3/ext4](docs/extjournal.md) or [HFS+/HFSX](docs/hfsjournal.md) | Replay supported internal journals on a new raw copy. Inspect that copy separately. |
-| Reconstruct a partition table | `repair-gpt` from the surviving valid GPT or `rebuild` from selected volume starts | Both write a full image copy. Review the new table before relying on it. |
+| Recover pending metadata | `replay-journal` for [ext3/ext4](docs/extjournal.md) or [HFS+/HFSX](docs/hfsjournal.md) | Write a new raw copy. For a supported external ext journal, add `--external-journal journal.img`. Inspect the copy unmounted. |
+| Reconstruct a partition table | `repair-gpt` from the surviving valid GPT or [`rebuild`](docs/mbr.md) from volume starts and optional backup records | Both write a full image copy. Review the new table before relying on it. |
 | Rebuild a damaged filesystem on a copy | [FAT mirrors](docs/fat-rebuild.md), [NTFS MFT](docs/mft.md), [NTFS boot](docs/ntfs-rebuild.md), [HFS headers](docs/hfs-repair.md) | The engine refuses ambiguous donors. See the [workflow comparison](docs/parity.md) for scope. |
 | Inspect and document results | [`fidentify` and `identify-tree`](docs/identify.md), [`organize`](docs/organize.md) and [`dfxml`](docs/dfxml.md) | Embedded metadata is advisory. DFXML reports byte runs and SHA-256. |
 | Restore a [volume boot record](docs/boot.md) | `repair-boot` for FAT32, exFAT or NTFS | One intact record and the exact volume bounds are required. |
+
+Use [`--photorec-compat`](docs/photorec-fallback.md) to include some incomplete files that PhotoRec saves. Review `.estimated` outputs separately. They can include unrelated data.
 
 Run `rescue formats` for 178 default keys and `rescue formats --extended` for all 347. Extended search includes 67 keys with mixed coverage and 98 that rely on estimated endings. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
 
 ## What the comparisons cover
 
-- [45 live and deleted files](docs/filesystem-comparison.md) on FAT12, FAT16, FAT32, ext2, ext3, ext4 and NTFS matched the originals in both tools. The driver also checked scripted exports.
+- [63 live and deleted files](docs/filesystem-comparison.md) on FAT12, FAT16, FAT32, exFAT, ext2, ext3, ext4 and NTFS matched their originals.
+- [21 repaired or rebuilt partition tables](docs/partition-recovery.md) exposed all 38 expected ranges to both Rescue and TestDisk. The checks included lost primary boot sectors and ext superblocks.
 - [52 of 53 complete files](docs/comparison.md) matched byte for byte with `--extended`. The TAR member was intact and optional record padding was omitted.
 - [790 checked identification probes](docs/comparison.md#checked-fidentify-labels) matched the upstream label or unknown result with and without a family filter. A header label can lack a measurable file end.
-- [782 isolated signature tests](docs/carving-comparison.md) found 19 incomplete probes where only PhotoRec wrote a file. [24 nonempty fixtures](docs/variant-checks.md) test the affected families and both QuarkXPress headers.
+- [782 isolated carving probes](docs/carving-comparison.md) produced the same results with `--photorec-compat` and PhotoRec. Both saved 181 files with matching bytes and suffixes and skipped 601. Extended mode alone skipped 19 of the 181. [24 nonempty fixtures](docs/variant-checks.md) test the affected families and both QuarkXPress headers.
 
 These generated images test specific inputs. Results from damaged media depend on the surviving metadata and file contents.
 

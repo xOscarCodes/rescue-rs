@@ -1,5 +1,15 @@
 # PhotoRec carving fallback
 
+Use `--photorec-compat` on `scan` or `recover` to include the extended catalog, original upstream suffix spellings and these additional estimates. This is opt-in. The CLI, desktop, Rust library and [local MCP](mcp.md) share the same scan engine. Check the [isolated carving comparison](carving-comparison.md) before using these extra results.
+
+```sh
+rescue scan disk.img --photorec-compat --formats ogg,flac,tar
+rescue recover disk.img --photorec-compat --formats ogg,flac,tar -o /mnt/recovery/estimates
+rescue verify /mnt/recovery/estimates
+```
+
+Rust callers can set `Options.photorec_compat`. Keep the same mode when continuing a saved scan. The standalone identification commands retain their own checks. The fallback never resolves an ambiguous fragment search.
+
 The [fallback reader](../src/compat.rs) covers the 19 registrations that
 only PhotoRec saved in the [0.5.0 carving comparison](carving-comparison.md).
 It also recognizes the two other HTML doctype registrations handled by the
@@ -73,5 +83,5 @@ Two separate experiments illustrate limits outside the 76 cases above.
 - PhotoRec treated a PNG immediately after a 512-byte TAR header as archive
   content. Its scanner suppresses a new header in the sector immediately
   following a TAR header. The Rust callback respects a supplied 512-byte
-  boundary. Decisions about embedded headers and retries across disjoint
-  runs belong to the scanner.
+  boundary. The compatibility scanner applies that suppression for a pending
+  TAR estimate by default. Use `--embedded` to include such headers.

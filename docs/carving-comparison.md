@@ -1,5 +1,25 @@
 # Carving isolated signature probes
 
+## Compatibility recovery in 0.6.0
+
+The [compatibility run](comparison/carving-compat.csv) uses the same synthetic
+inputs and pinned PhotoRec executable as the extended-mode baseline. With
+`--photorec-compat`, **181 of 782 probes produced identical bytes and suffixes**.
+Both programs skipped the other 601. Both PNG controls matched on every image.
+There were no extra outputs. Of those 181 matches, Rescue labeled 167 estimated
+and 14 structural. These images test decisions on mostly incomplete headers.
+They cannot measure recovery accuracy on real files.
+
+```sh
+REFERENCE_BIN=/path/to/testdisk/src python3 -B tools/compare_carving.py compatibility.csv --photorec-compat
+```
+
+The [fallback reader](photorec-fallback.md) covers the 19 registrations listed
+below, and the scanner preserves the four original label spellings. The default
+and extended readers retain their stricter behavior.
+
+## Extended baseline
+
 [All 782 probe rows](comparison/carving.csv) compare the files written by
 PhotoRec 7.3-WIP at the [pinned revision](../NOTICE) and Rescue 0.5.0 at
 `39c63e6` on Linux. These artificial probes test how the carvers treat

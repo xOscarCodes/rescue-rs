@@ -86,6 +86,21 @@ Use the same restricted paths, job controls and quotas as the native commands. O
 
 Check the volume number with `rescue_inspect` first. [TestDisk scripts](testdisk-cmd.md) that save files require the separate write tool. A backup creates one new log file. A `copy` command creates a new partition image with a digest and can include unallocated bytes. A directory export produces a tree suitable for `rescue_verify`. To save a [PhotoRec selection](photorec-cmd.md), pass `photorec_cmd` and `output` to `rescue_recover`. Scripts accept neither host paths nor shell commands.
 
+### Repair copies and use PhotoRec compatibility
+
+| Tool | Example arguments |
+| --- | --- |
+| `rescue_scan` | `{"image":"disk.dd","formats":["ogg","tar"],"photorec_compat":true}` |
+| `rescue_recover` | `{"image":"disk.dd","output":"archives","formats":["tar"],"tar_blocking_factor":20}` |
+| `rescue_rebuild` | `{"image":"disk.dd","scheme":"gpt","volumes":[1048576],"backup_record":[1051648],"output":"table.dd"}` |
+| `rescue_testdisk_copy` | `{"image":"fat.dd","script":"partition_none,advanced,boot,backupfat","output":"repaired.dd","max_files":1,"max_output_bytes":67108864}` |
+| `rescue_replay_journal` | `{"image":"ext.dd","external_journal":"journal.dd","output":"replayed.dd","background":true}` |
+
+- Use `photorec_compat` for [more permissive estimates](photorec-fallback.md). A verified hash tells you what was saved. It does not establish the true end of an incomplete file. Supply `tar_blocking_factor` only when the physical record size is known.
+- In `rescue_rebuild`, list **all** selected starts and take backup positions from `rescue_inspect` with `deep` enabled. The [partition table rebuild](mbr.md) leaves boot records as found. A scripted repair writes a separate full-length image. Keep the source and use a fresh destination for each operation.
+- After a volume moves, call `rescue_fs_list` on the new image and use the new IDs. A FAT directory entry ID is an absolute disk address.
+- Both inputs for [external journal replay](extjournal.md) are regular files subject to the same path restrictions. The log must belong only to the selected filesystem. Inspect the new output unmounted.
+
 ## Optional whole-disk acquisition
 
 Ordinary sessions can only access image files. Even `--allow-writes` alone grants no physical disk access. If the operator needs a physical copy, first run `rescue devices` outside the client. Grant a specific offline disk by appending `--allow-device` followed by its exact reported path to the launch arguments. Repeat for each disk. This exposes `rescue_devices` with only the selected records. Restart after a device change. The grant is sensitive. Keep media attached and the source offline and write-protected.
@@ -106,7 +121,7 @@ python3 tools/mcp_smoke.py target/release/rescue
 
 ## Check repairs with independent tools on Linux
 
-The [recovery test](../tools/mcp_recovery.py) uses the official SDK and creates temporary regular images. Run it with Python 3.11 or later, the SDK above, util-linux (`sfdisk`), dosfstools, mtools, NTFS-3G and a trusted [TestDisk build](../NOTICE). Allow about 500 MiB of temporary space on a filesystem that supports sparse files.
+The [recovery test](../tools/mcp_recovery.py) uses the official SDK and creates temporary regular images. Run it with Python 3.11 or later, the SDK above, util-linux (`sfdisk`), dosfstools, mtools, e2fsprogs, NTFS-3G and a trusted [TestDisk build](../NOTICE). Allow about 500 MiB of temporary space on a filesystem that supports sparse files.
 
 ```sh
 python3 tools/mcp_recovery.py target/release/rescue --testdisk /path/to/testdisk
@@ -114,7 +129,8 @@ python3 tools/mcp_recovery.py target/release/rescue --testdisk /path/to/testdisk
 
 - Cancel a running scan of a sparse 4 GiB file. Check that the client can continue, the input metadata is unchanged and the output directory is empty.
 - Damage each GPT header and entry array in turn. Compare every recovered image with its original and check both partition ranges with TestDisk, `sfdisk` and Rescue. Check that losing both headers or reusing an output name prevents the write.
-- Erase the main FAT32 boot record. Read through the backup, copy and verify the tree, recover a deleted file and compare the repaired image with its original. Check it with `fsck.fat`, then repeat the listing and undelete through TestDisk scripts.
+- Erase the main FAT32 boot record. Read through the backup, copy and verify the tree, recover a deleted file and compare the repaired image with its original. Check it with `fsck.fat`, then repeat the repair, listing and undelete through TestDisk scripts. Embed the damaged volume at 1 MiB, rebuild the GPT from its backup boot sector, list new record IDs and recover the deleted file again.
+- Replay two committed ext4 transactions from a separate journal image. Compare the output with `e2fsck -E journal_only` outside the separately checked primary superblock. Require identical input digests and refusal of out-of-scope or incorrect journals.
 - On each of three NTFS geometries, erase the beginning of the master file table, its mirror or both boot records. Compare the recovered file with the original using Rescue and `ntfscat`. The MFT repairs must reproduce the entire image. Boot reconstruction can recreate geometry but cannot replace lost startup code.
 
 These fixtures exercise the CLI through a local MCP client. They require no device grant or mounted volume.
