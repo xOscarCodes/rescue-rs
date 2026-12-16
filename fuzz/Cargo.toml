@@ -1,0 +1,24 @@
+[package]
+name = "rescue-rs-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "GPL-2.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rescue = { package = "rescue-rs", path = "..", default-features = false }
+tempfile = "3"
+
+[[bin]]
+name = "image"
+path = "fuzz_targets/image.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
