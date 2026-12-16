@@ -1,4 +1,4 @@
-//! Read-only recovery from raw, seekable disk images.
+//! Read-only recovery from raw disk images and numbered EWF evidence sets.
 #![forbid(unsafe_code)]
 use serde::{Deserialize, Serialize};
 use std::{
@@ -13,6 +13,7 @@ mod source;
 pub use source::{ImageSource, View};
 pub mod ai;
 mod archive;
+pub mod boot;
 mod catalog;
 mod custom;
 pub mod disk;

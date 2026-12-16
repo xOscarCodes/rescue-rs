@@ -114,7 +114,7 @@ fn build(extended: bool) -> Registry {
             } else {
                 r.description
             },
-            structured: exact,
+            structured: exact || matches!(key.as_str(), "dbf" | "ext2" | "fat" | "gsm" | "mdat"),
         });
         // All built-ins have a callback, including those whose end must
         // be estimated. User .sig rules alone bypass callbacks.

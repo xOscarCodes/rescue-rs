@@ -10,7 +10,7 @@ use std::{
     process::ExitCode,
 };
 
-/// Analyze read-only disk images. Always choose new destinations on separate storage.
+/// Analyze raw, E01, Ex01 or S01 disk images read-only. Always choose new destinations on separate storage.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -86,6 +86,21 @@ enum Command {
         /// Logical sector size in bytes.
         #[arg(long, default_value_t = 512)]
         sector_size: u32,
+    },
+    /// Restore a damaged FAT32, exFAT or NTFS boot record in a new image copy.
+    RepairBoot {
+        image: PathBuf,
+        /// Exact start of this volume in bytes.
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        /// Exact length of this volume in bytes.
+        #[arg(long)]
+        length: u64,
+        /// Logical sector size in bytes.
+        #[arg(long, default_value_t = 512)]
+        sector_size: u32,
+        #[command(flatten)]
+        dst: Destination,
     },
     /// Build a partition table on a new image copy from selected volume starts.
     ///
@@ -412,6 +427,21 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 }
             }
         }
+        RepairBoot {
+            image,
+            offset,
+            length,
+            sector_size,
+            dst,
+        } => {
+            let action =
+                rescue::boot::repair(&image, &dst.output, offset, length, sector_size, cancel)?;
+            if json {
+                line(out, &json!({"repaired":true,"action":action}))?;
+            } else {
+                writeln!(out, "{action}")?;
+            }
+        }
         RepairGpt {
             image,
             dst,
@@ -563,6 +593,7 @@ fn main() -> ExitCode {
             | Command::Undelete { .. }
             | Command::Inspect { .. }
             | Command::RepairGpt { .. }
+            | Command::RepairBoot { .. }
             | Command::Export { .. }
     ) && let Err(e) = ctrlc::set_handler(move || {
         signal.cancel();

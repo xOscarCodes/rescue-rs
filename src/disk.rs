@@ -267,32 +267,35 @@ pub(crate) fn filesystem(b: &[u8]) -> Option<(&'static str, u64)> {
             }
             return None;
         }
-        if matches!(sector, 512 | 1024 | 2048 | 4096) && clusters.is_power_of_two() {
-            if le16(b, 14) > 0 && matches!(b[16], 1 | 2) && b[21] >= 0xf0 {
-                let mut total = le16(b, 19) as u64;
-                if total == 0 {
-                    total = le32(b, 32) as u64
-                }
-                let fat16 = le16(b, 22) as u64;
-                let fat = if fat16 == 0 {
-                    le32(b, 36) as u64
+        if matches!(sector, 512 | 1024 | 2048 | 4096)
+            && clusters.is_power_of_two()
+            && le16(b, 14) > 0
+            && matches!(b[16], 1 | 2)
+            && b[21] >= 0xf0
+        {
+            let mut total = le16(b, 19) as u64;
+            if total == 0 {
+                total = le32(b, 32) as u64
+            }
+            let fat16 = le16(b, 22) as u64;
+            let fat = if fat16 == 0 {
+                le32(b, 36) as u64
+            } else {
+                fat16
+            };
+            let data = (le16(b, 17) as u64 * 32).div_ceil(sector)
+                + le16(b, 14) as u64
+                + fat * b[16] as u64;
+            if fat > 0 && total > data {
+                let count = (total - data) / clusters as u64;
+                let kind = if fat16 == 0 && le32(b, 44) >= 2 {
+                    "FAT32"
+                } else if count < 4085 {
+                    "FAT12"
                 } else {
-                    fat16
+                    "FAT16"
                 };
-                let data = (le16(b, 17) as u64 * 32).div_ceil(sector)
-                    + le16(b, 14) as u64
-                    + fat * b[16] as u64;
-                if fat > 0 && total > data {
-                    let count = (total - data) / clusters as u64;
-                    let kind = if fat16 == 0 && le32(b, 44) >= 2 {
-                        "FAT32"
-                    } else if count < 4085 {
-                        "FAT12"
-                    } else {
-                        "FAT16"
-                    };
-                    return Some((kind, total * sector));
-                }
+                return Some((kind, total * sector));
             }
         }
     }

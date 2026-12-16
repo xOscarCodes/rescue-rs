@@ -210,7 +210,7 @@ async fn choose(
             let dialog = app.dialog().file();
             let selected = match target {
                 Target::Image => dialog
-                    .set_title("Select a raw disk image")
+                    .set_title("Select a disk image (raw, E01, Ex01 or S01)")
                     .blocking_pick_file(),
                 Target::Destination => dialog
                     .set_title("Select a parent folder for the recovered files")
