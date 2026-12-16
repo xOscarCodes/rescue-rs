@@ -73,7 +73,14 @@ fn parse(line: &str) -> Option<Signature> {
 pub(crate) fn load(path: &Path) -> io::Result<Vec<Signature>> {
     let f = crate::source::Snapshot::open(path)?;
     let mut text = String::new();
-    (&f.file).take(512 * 1024 + 1).read_to_string(&mut text)?;
+    crate::View::new(
+        &f.file,
+        0,
+        f.size.min(512 * 1024 + 1),
+        &crate::Cancel::default(),
+    )?
+    .read_to_string(&mut text)?;
+    f.check()?;
     if text.len() > 512 * 1024 {
         return Err(invalid("signature file exceeds 512 KiB"));
     }

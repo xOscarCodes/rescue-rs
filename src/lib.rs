@@ -10,7 +10,7 @@ use std::{
     },
 };
 mod source;
-pub use source::View;
+pub use source::{ImageSource, View};
 pub mod ai;
 mod archive;
 mod catalog;

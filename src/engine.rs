@@ -5,7 +5,6 @@ use rayon::prelude::*;
 use std::{
     cmp::Reverse,
     collections::BTreeMap,
-    fs::File,
     path::Path,
     sync::atomic::AtomicU64,
     time::{Duration, Instant},
@@ -270,7 +269,7 @@ impl Coverage {
 }
 
 struct Recovery<'a, F> {
-    image: &'a File,
+    image: &'a dyn ImageSource,
     end: u64,
     opts: &'a Options,
     cancel: &'a Cancel,
@@ -546,7 +545,7 @@ pub fn run(
     let start = Instant::now();
     let snapshot = source::Snapshot::open(image)?;
     let file = &snapshot.file;
-    let size = file.metadata()?.len();
+    let size = snapshot.size;
     let available = size
         .checked_sub(opts.offset)
         .ok_or_else(|| invalid("offset exceeds image size"))?;

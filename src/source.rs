@@ -7,7 +7,7 @@ use std::{
 /// Seekable slice of one open read-only file. Positions are relative to this slice.
 #[derive(Clone)]
 pub struct View<'a> {
-    file: &'a File,
+    file: &'a dyn ImageSource,
     start: u64,
     len: u64,
     pos: u64,
@@ -20,7 +20,12 @@ impl<'a> View<'a> {
     pub fn cancelled(&self) -> bool {
         self.cancel.cancelled()
     }
-    pub fn new(file: &'a File, start: u64, len: u64, cancel: &'a Cancel) -> io::Result<Self> {
+    pub fn new(
+        file: &'a dyn ImageSource,
+        start: u64,
+        len: u64,
+        cancel: &'a Cancel,
+    ) -> io::Result<Self> {
         if start.checked_add(len).is_none() {
             return Err(invalid("image range overflow"));
         }
@@ -118,13 +123,11 @@ impl<'a> View<'a> {
                     off += gap.skip;
                 }
             }
-            #[cfg(unix)]
-            let read = std::os::unix::fs::FileExt::read_at(self.file, &mut buf[..get], off);
-            #[cfg(windows)]
-            let read = std::os::windows::fs::FileExt::seek_read(self.file, &mut buf[..get], off);
+            let read = self.file.read_chunk(off, &mut buf[..get]);
             let count = match read {
                 Ok(0) => return Err(io::Error::other("image shortened during recovery")),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Ok(n) if n > get => return Err(invalid("invalid read count")),
                 v => v?,
             };
             logical += count as u64;
@@ -172,14 +175,47 @@ impl Seek for View<'_> {
         Ok(self.pos)
     }
 }
-/// Metadata checks catch accidental modifications, but cannot enforce a snapshot.
-pub(crate) struct Snapshot {
-    pub file: File,
-    pub size: u64,
+
+/// Concurrent, position-independent reads. A read may return fewer bytes than
+/// requested. Zero means end of the image. No method may modify the input.
+pub trait ImageSource: Sync {
+    fn read_chunk(&self, offset: u64, dest: &mut [u8]) -> io::Result<usize>;
+}
+impl ImageSource for File {
+    fn read_chunk(&self, offset: u64, dest: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        return std::os::unix::fs::FileExt::read_at(self, dest, offset);
+        #[cfg(windows)]
+        return std::os::windows::fs::FileExt::seek_read(self, dest, offset);
+    }
+}
+
+impl ImageSource for tempfile::NamedTempFile {
+    fn read_chunk(&self, offset: u64, dest: &mut [u8]) -> io::Result<usize> {
+        self.as_file().read_chunk(offset, dest)
+    }
+}
+
+pub(crate) enum Storage {
+    Raw(File),
+    Evidence(Box<ewf_image::Image>),
+}
+impl ImageSource for Storage {
+    fn read_chunk(&self, offset: u64, dest: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Raw(f) => f.read_chunk(offset, dest),
+            Self::Evidence(img) => img.read_at(dest, offset).map_err(io::Error::other),
+        }
+    }
+}
+
+struct Segment {
+    file: File,
+    size: u64,
     modified: Option<std::time::SystemTime>,
 }
-impl Snapshot {
-    pub fn open(path: &std::path::Path) -> io::Result<Self> {
+impl Segment {
+    fn open(path: &std::path::Path) -> io::Result<Self> {
         if !path.metadata()?.is_file() {
             return Err(invalid("expected a regular, seekable image file"));
         }
@@ -194,12 +230,81 @@ impl Snapshot {
             modified: meta.modified().ok(),
         })
     }
+}
+
+/// Metadata checks catch accidental modifications, but cannot enforce a snapshot.
+/// Hold each handle open from discovery through publication, including split EWF
+/// input. A renamed path must never cause a different image to be read.
+pub(crate) struct Snapshot {
+    pub file: Storage,
+    pub size: u64,
+    parts: Vec<Segment>,
+}
+impl Snapshot {
+    pub fn open(path: &std::path::Path) -> io::Result<Self> {
+        let first = Segment::open(path)?;
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        if !matches!(ext.to_ascii_lowercase().as_str(), "e01" | "s01" | "ex01") {
+            return Ok(Self {
+                size: first.size,
+                file: Storage::Raw(first.file.try_clone()?),
+                parts: vec![first],
+            });
+        }
+        let prefix = &ext[..ext.len() - 2];
+        let mut parts = vec![first];
+        let mut readers = vec![(path.to_owned(), parts[0].file.try_clone()?)];
+        for number in 2..=100 {
+            let suffix = if number == 100 {
+                if ext.as_bytes()[0].is_ascii_lowercase() {
+                    "aa".into()
+                } else {
+                    "AA".into()
+                }
+            } else {
+                format!("{number:02}")
+            };
+            let next = path.with_extension(format!("{prefix}{suffix}"));
+            match next.symlink_metadata() {
+                Ok(m) if !m.is_file() => return Err(invalid("expected regular EWF segments")),
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e),
+            }
+            if number == 100 {
+                return Err(invalid(
+                    "more than 99 EWF segments, export a raw image first",
+                ));
+            }
+            let part = Segment::open(&next)?;
+            readers.push((next, part.file.try_clone()?));
+            parts.push(part);
+        }
+        let options = ewf_image::OpenOptions::default()
+            .with_strictness(ewf_image::OpenStrictness::Strict)
+            .with_chunk_cache_size_bytes(16 << 20)
+            .with_table_entry_cache_size_bytes(8 << 20);
+        let image = ewf_image::Image::open_readers_with_options(readers, options)
+            .map_err(io::Error::other)?;
+        if image.number_of_segments() != parts.len() || image.media_size() == 0 {
+            return Err(invalid("incomplete EWF image or empty media"));
+        }
+        let result = Self {
+            size: image.media_size(),
+            file: Storage::Evidence(Box::new(image)),
+            parts,
+        };
+        result.check()?;
+        Ok(result)
+    }
     pub fn check(&self) -> io::Result<()> {
-        let meta = self.file.metadata()?;
-        if meta.len() != self.size || meta.modified().ok() != self.modified {
-            return Err(io::Error::other(
-                "source changed, discard these results and retry on a stable image",
-            ));
+        for s in &self.parts {
+            let meta = s.file.metadata()?;
+            if meta.len() != s.size || meta.modified().ok() != s.modified {
+                return Err(io::Error::other(
+                    "source changed, discard these results and retry on a stable image",
+                ));
+            }
         }
         Ok(())
     }

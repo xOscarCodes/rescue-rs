@@ -465,7 +465,7 @@ pub(crate) fn export_snapshot(
 ) -> io::Result<String> {
     let file = &snapshot.file;
     let view = View::new(file, offset, length, cancel)?;
-    if length == 0 || offset + length > file.metadata()?.len() {
+    if length == 0 || offset + length > snapshot.size {
         return Err(invalid("empty or out-of-bounds export"));
     }
     let mut out = stage(destination)?;
