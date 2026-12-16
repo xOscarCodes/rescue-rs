@@ -677,8 +677,21 @@ pub(crate) fn from_backup(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<(Snapshot, crate::filesystem::Filesystem)> {
+    let (_, bytes, reader) = checked_backup(&source, base, length, sector, cancel)?;
+    Ok((source.with_volume_boot(base, length, bytes)?, reader))
+}
+
+/// Recheck the complete donor set, including conflicting volume identities.
+/// Returns the absolute record offset, replacement bytes and reader family.
+pub(crate) fn checked_backup(
+    source: &Snapshot,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<(u64, Vec<u8>, crate::filesystem::Filesystem)> {
     use crate::filesystem::Filesystem;
-    let volume = Volume::open(&source, base, length, sector, cancel)?;
+    let volume = Volume::open(source, base, length, sector, cancel)?;
     let mut copies = volume.copies()?;
     volume.later_fat32(&mut copies)?;
     let backup = match copies.as_slice() {
@@ -705,7 +718,7 @@ pub(crate) fn from_backup(
         Kind::Ntfs => Filesystem::Ntfs,
     };
     let bytes = backup.replacement(&volume)?;
-    Ok((source.with_volume_boot(base, length, bytes)?, reader))
+    Ok((base + backup.at * volume.sector, bytes, reader))
 }
 
 /// Restore the primary or backup FAT32, NTFS or exFAT boot record in a new

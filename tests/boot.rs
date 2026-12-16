@@ -709,6 +709,17 @@ fn table_rebuild_requires_matching_independent_backup_evidence() -> io::Result<(
             );
             assert_eq!(fs::read(&image)?, disk);
         }
+        let mut conflict = disk.clone();
+        conflict.copy_within(record as usize..record as usize + ss, start);
+        conflict[start + 510] = 0;
+        conflict[start
+            + match at {
+                12 => 100,
+                n if n == BLOCKS - 1 => 72,
+                _ => 67,
+            }] ^= 1;
+        fs::write(&image, &conflict)?;
+        assert!(attempt("conflict", Table::Gpt, &[part], &[record], &cancel).is_err());
         disk[record as usize + 510] = 0;
         fs::write(&image, disk)?;
         assert!(attempt("damaged", Table::Gpt, &[part], &[record], &cancel).is_err());

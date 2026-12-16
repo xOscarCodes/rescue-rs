@@ -46,17 +46,28 @@ pub(super) fn validate(
                 else {
                     return Err(invalid("boot record does not validate as a backup"));
                 };
-                (
-                    base,
-                    label,
-                    bytes,
-                    if label == "exFAT" {
-                        12 * sector
-                    } else {
-                        sector
-                    },
-                )
+                let (donor, replacement, _) =
+                    crate::boot::checked_backup(source, base, bytes, ss as u32, cancel)?;
+                if at != donor {
+                    return Err(invalid(
+                        "backup selection differs from the validated boot donor",
+                    ));
+                }
+                (base, label, bytes, replacement.len() as u64)
             } else if let Some((base, sb)) = crate::ext::backup_superblock(b, at, source.size) {
+                let mut head = [0; 2048];
+                view.read_at(base, &mut head)?;
+                let uuid = &head[1128..1144];
+                if (le16(&head, 1080) == 0xef53
+                    && uuid.iter().any(|&v| v != 0)
+                    && uuid != &b[104..120])
+                    || matches!(&head[3..11], b"-FVE-FS-" | b"ReFS    ")
+                    || &head[512..520] == b"EFI PART"
+                {
+                    return Err(invalid(
+                        "backup conflicts with the primary identity or partition table",
+                    ));
+                }
                 let label = match sb.filesystem.as_str() {
                     "ext2" => "ext2",
                     "ext3" => "ext3",
