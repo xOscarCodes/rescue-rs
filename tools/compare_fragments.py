@@ -5,6 +5,7 @@ from contextlib import chdir
 import gzip
 import hashlib
 import io
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ LAYOUTS = {
     "swapped": (8, 9, 11, 10),
     "overwritten": (8, 9, None, 11),
 }
+SLOTS = {"adjacent": (8, 9, 10, 11), "scattered": (8, 15, 23, 49)}
 
 
 def ogg_page(sequence, flags, payload):
@@ -61,7 +63,20 @@ def originals():
     return {"jpg": jpg, "png": png, "ogg": ogg, "gz": member.getvalue(), "zip": archive.getvalue()}
 
 
-def fixture(layout, original):
+def cases(all_orders):
+    samples = originals()
+    if not all_orders:
+        for family, original in samples.items():
+            for layout, sectors in LAYOUTS.items():
+                yield None, family, original, layout, sectors
+        return
+    for group, slots in SLOTS.items():
+        for family, original in samples.items():
+            for sectors in permutations(slots):
+                yield group, family, original, "_".join(map(str, sectors)), sectors
+
+
+def fixture(layout, original, sectors):
     if not 3 * SECTOR < len(original) <= 4 * SECTOR:
         raise ValueError("expected a four-sector original")
     image = bytearray(64 * SECTOR)
@@ -69,7 +84,7 @@ def fixture(layout, original):
         image[10 * SECTOR:11 * SECTOR] = (b"\xff" if layout == "gap_ff" else b"\xa5") * SECTOR
     if layout == "two_gaps":
         image[12 * SECTOR:13 * SECTOR] = b"\xa5" * SECTOR
-    for i, sector in enumerate(LAYOUTS[layout]):
+    for i, sector in enumerate(sectors):
         if sector is not None:
             part = original[i * SECTOR:(i + 1) * SECTOR]
             start = sector * SECTOR
@@ -93,7 +108,7 @@ def reference(binary, src, family, brute):
     files.remove(folder / "report.xml")
     if Path("c.2").exists() or len(files) > 1:
         raise ValueError(f"unexpected extra PhotoRec outputs {files}")
-    return (files.pop().read_bytes() if files else None), {}
+    return (files.pop().read_bytes() if files else None), {}, None
 
 
 def candidate(binary, src, family, fragments):
@@ -101,6 +116,9 @@ def candidate(binary, src, family, fragments):
     args = ["--fragments", "--fragment-block-size", str(SECTOR)] if fragments else []
     hits = findings(binary, "recover", src, "-o", folder, "--threads", "1",
                     "--formats", family, "--alignment", str(SECTOR), *args)
+    manifest = (folder / "manifest.jsonl").read_bytes().splitlines()
+    if hits != [json.loads(line) for line in manifest]:
+        raise ValueError("Rescue events differ from manifest")
     report = json.loads(run(binary, "--quiet", "--json", "verify", folder))
     if not report["completed"] or report["checked"] != len(hits) or report["failed"] or report["extra"]:
         raise ValueError(f"Rescue verification failed {report}")
@@ -109,7 +127,7 @@ def candidate(binary, src, family, fragments):
         raise ValueError("unexpected Rescue configuration or incomplete run")
     stats = {k: summary[k] for k in ("fragment_limited", "fragment_ambiguous")} if fragments else {}
     if not hits:
-        return None, stats
+        return None, stats, None
     (hit,) = hits
     data = (folder / hit["filename"]).read_bytes()
     if hit["size"] != len(data) or hit["sha256"] != sha(data):
@@ -118,7 +136,25 @@ def candidate(binary, src, family, fragments):
     runs = hit.get("fragments") or [hit]
     if data != b"".join(image[r["offset"]:r["offset"] + r["size"]] for r in runs):
         raise ValueError("Rescue output differs from physical runs")
-    return data, stats
+    return data, stats, hit
+
+
+def check_mapping(hit, sectors, length):
+    # Reconstruct the canonical runs independently, including the short last sector.
+    expected = []
+    for i, sector in enumerate(sectors):
+        if sector is None:
+            raise ValueError("exact recovery includes an overwritten sector")
+        offset = sector * SECTOR
+        size = min(SECTOR, length - i * SECTOR)
+        if expected and expected[-1]["offset"] + expected[-1]["size"] == offset:
+            expected[-1]["size"] += size
+        else:
+            expected.append(dict(offset=offset, size=size))
+    # Contiguous copies omit the fragments field.
+    runs = expected if len(expected) > 1 else []
+    if hit["size"] != length or hit["offset"] != expected[0]["offset"] or hit.get("fragments", []) != runs:
+        raise ValueError(f"Rescue mapping differs from {expected}: {hit}")
 
 
 def outcome(original, data):
@@ -135,8 +171,8 @@ def outcome(original, data):
     return "different"
 
 
-def compare(photorec, rescue, family, original, layout):
-    image = fixture(layout, original)
+def compare(photorec, rescue, family, original, layout, sectors):
+    image = fixture(layout, original, sectors)
     row = dict(family=family, layout=layout, original_bytes=len(original), original_sha256=sha(original))
     for name, backend, binary, enabled in (
         ("photorec", reference, photorec, False),
@@ -148,10 +184,15 @@ def compare(photorec, rescue, family, original, layout):
             src = Path("fixture.dd")
             src.write_bytes(image)
             src.chmod(0o400)
-            data, stats = backend(binary, src, family, enabled)
+            data, stats, hit = backend(binary, src, family, enabled)
             if src.read_bytes() != image:
                 raise ValueError(f"{name} modified the source")
         row[name] = outcome(original, data)
+        if hit is not None:
+            if hit["extension"] != family or hit["offset"] != sectors[0] * SECTOR:
+                raise ValueError(f"unexpected Rescue finding {hit}")
+            if row[name] == "exact":
+                check_mapping(hit, sectors, len(original))
         row[name + "_bytes"] = len(data) if data is not None else ""
         row[name + "_sha256"] = sha(data) if data is not None else ""
         row.update(stats)
@@ -161,6 +202,8 @@ def compare(photorec, rescue, family, original, layout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new CSV file")
+    parser.add_argument("--permutations", action="store_true",
+                        help="try all 24 orders of adjacent and scattered sectors per family")
     parser.add_argument("--rescue", type=Path, default=REPO / "target/release/rescue")
     reference_bin = os.environ.get("REFERENCE_BIN")
     parser.add_argument("--photorec", type=Path, help="trusted PhotoRec binary",
@@ -177,15 +220,19 @@ def main():
         os.environ.update(HOME=home, TERM="xterm", LC_ALL="C", TZ="UTC")
         for path in (rescue, photorec):
             print(path.name, sha(path.read_bytes()))
-        for family, original in originals().items():
-            for layout in LAYOUTS:
-                try:
-                    rows.append(compare(photorec, rescue, family, original, layout))
-                except Exception as exc:
-                    raise RuntimeError(f"{family} {layout}") from exc
+        for group, family, original, layout, sectors in cases(args.permutations):
+            try:
+                row = compare(photorec, rescue, family, original, layout, sectors)
+                rows.append(dict(group=group, **row) if group else row)
+            except Exception as exc:
+                raise RuntimeError(f"{family} {layout}") from exc
     save(args.output, rows)
     for name in ("photorec", "photorec_bf", "rescue", "rescue_fragments"):
         print(name, dict(Counter(row[name] for row in rows)))
+    wrong = [(r["family"], r["layout"], r["rescue_fragments"]) for r in rows
+             if r["rescue_fragments"] not in ("exact", "missing")]
+    if wrong:
+        raise SystemExit(f"incorrect Rescue fragment outputs: {wrong}")
 
 
 if __name__ == "__main__":
