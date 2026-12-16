@@ -1,17 +1,21 @@
 # Recovery and verification benchmark
 
-Rescue 0.2.0 at `69372c8` recovered all 32 PNGs byte for byte in every trial on the noise image. The sparse image produced no findings. The default scanner considered 53,372 candidate offsets in noise and wrote 8,408,448 bytes. Neither image produced extra files.
+Both Rescue 0.2.0 builds recovered all 32 PNGs byte for byte in every noise trial. Each scan considered 53,372 candidate offsets and wrote 8,408,448 bytes. Neither build reported any findings on sparse zeros.
 
-| Input | Workers | Median MiB/s | Range in MiB/s | Peak RSS in KiB |
-|---|---:|---:|---:|---:|
-| Sparse zeros | 1 | 162.54 | 148.02–175.65 | 5,392 |
-| Sparse zeros | 4 | 525.04 | 347.45–674.35 | 11,500 |
-| Noise with PNGs | 1 | 98.23 | 96.40–121.35 | 5,448 |
-| Noise with PNGs | 4 | 144.90 | 117.69–315.35 | 11,656 |
+| Input | Workers | Baseline MiB/s | Optimized MiB/s | Optimized range in MiB/s | Peak RSS in KiB, baseline → optimized |
+|---|---:|---:|---:|---:|---:|
+| Sparse zeros | 1 | 161.55 | 4,253.31 | 3,120.27–7,216.57 | 5,856 → 8,724 |
+| Sparse zeros | 4 | 238.99 | 2,895.26 | 2,414.89–4,806.97 | 12,056 → 15,052 |
+| Noise with PNGs | 1 | 67.46 | 372.79 | 291.41–569.82 | 5,816 → 8,896 |
+| Noise with PNGs | 4 | 117.55 | 512.07 | 226.85–757.34 | 12,208 → 15,324 |
 
-These [20 measurements](benchmark.csv) came from a shared x86-64 Linux VM with a four-CPU quota, 16 GiB of memory, OverlayFS and Rust 1.100.1. Other builds competed for CPU time. Both images fit in the page cache, and sparse reads can avoid physical I/O. These numbers cannot predict physical disk speed, recovery rates on damaged media or the speedup from adding workers on an idle machine.
+Throughput columns give medians of five runs. The [40 measurements](benchmark.csv) compare baseline `07b9d7e` with optimized `e719515`. The updated scanner checks two-byte prefixes, falls back to Aho-Corasick on dense matches and serves format probes from the scan buffer where possible. It can skip byte searches on all-zero buffers when every byte-search signature requires a nonzero byte. It still checks aligned signatures. Larger search tables increased peak memory by about 3 MiB.
+
+The builds ran separately on a shared x86-64 Linux VM with a four-CPU quota, 16 GiB of memory, OverlayFS and Rust 1.100.1. Competing builds and scheduling varied between runs. Both images fit in the page cache, and sparse reads can avoid physical I/O. The observed differences include those effects. These results cannot predict physical disk speed, recovery rates on damaged media or scaling on an idle machine.
 
 ## Reproduce the run
+
+Run the following command at each revision. The combined CSV adds a revision column to the example output.
 
 ```sh
 cargo run --locked --release --example benchmark > runs.csv
