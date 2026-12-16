@@ -2,6 +2,10 @@
 //! A rebuilt table is a hypothesis. It does not restore bootloader code.
 use super::*;
 use sha2::{Digest, Sha256};
+use std::ops::Range;
+
+mod manual;
+pub use manual::layout_from_file;
 
 /// Partition table to create on the new image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,21 +33,20 @@ struct Volume {
     start: u64,
     count: u64,
     kind: u8,
-    label: &'static str,
+    filesystem: Option<&'static str>,
+    gpt_type: [u8; 16],
+    name: String,
 }
-fn volumes(
-    view: &View<'_>,
-    selections: &[MbrPartition],
-    ss: u64,
-    table: Table,
-) -> io::Result<Vec<Volume>> {
+
+// All table builders reserve the same metadata and enforce the same LBA limits.
+fn usable(view: &View<'_>, ss: u64, table: Table, n: usize) -> io::Result<Range<u64>> {
     let count = view.len() / ss;
     let span = 16384 / ss;
     let (first, end, limit) = match table {
         Table::Mbr => (1, count, 515),
         Table::Gpt => (2 + span, count.saturating_sub(span + 1), 128),
     };
-    if !view.len().is_multiple_of(ss) || selections.is_empty() || selections.len() > limit {
+    if !view.len().is_multiple_of(ss) || n == 0 || n > limit {
         return Err(invalid(format!(
             "select 1..={limit} volumes in a sector-aligned image"
         )));
@@ -53,21 +56,59 @@ fn volumes(
     if table == Table::Mbr && (gpt(view, ss, true)?.is_some() || gpt(view, ss, false)?.is_some()) {
         return Err(invalid("a GPT is still present, cannot rebuild as MBR"));
     }
+    Ok(first..end)
+}
+
+fn check_mbr_type(kind: u8) -> io::Result<()> {
+    if matches!(kind, 0 | 0xee) || extended(kind) {
+        return Err(invalid(
+            "empty, extended and protective MBR types are reserved",
+        ));
+    }
+    Ok(())
+}
+
+// Consume an ordered byte range, keeping the remaining free space in LBAs.
+// Compare against remaining capacity before adding the untrusted length.
+fn place(
+    free: &mut Range<u64>,
+    ss: u64,
+    table: Table,
+    offset: u64,
+    size: u64,
+) -> io::Result<(u64, u64)> {
+    let start = offset / ss;
+    let count = size / ss;
+    if !offset.is_multiple_of(ss) || !free.contains(&start) {
+        return Err(invalid("unaligned, overlapping or reserved volume start"));
+    }
+    if !size.is_multiple_of(ss)
+        || count == 0
+        || count > free.end - start
+        || (table == Table::Mbr && start + count - 1 > u32::MAX as u64)
+    {
+        return Err(invalid("volume does not fit the partition table or image"));
+    }
+    free.start = start + count;
+    Ok((start, count))
+}
+
+fn volumes(
+    view: &View<'_>,
+    selections: &[MbrPartition],
+    ss: u64,
+    table: Table,
+) -> io::Result<Vec<Volume>> {
+    let mut free = usable(view, ss, table, selections.len())?;
     let mut starts = selections.to_vec();
     starts.sort_unstable_by_key(|v| v.offset);
-    let mut next = first;
     let mut list = Vec::new();
     for selection in starts {
         let start = selection.offset;
-        if selection
-            .kind
-            .is_some_and(|ty| matches!(ty, 0 | 0xee) || extended(ty))
-        {
-            return Err(invalid(
-                "empty, extended and protective MBR types are reserved",
-            ));
+        if let Some(kind) = selection.kind {
+            check_mbr_type(kind)?;
         }
-        if !start.is_multiple_of(ss) || start / ss < next || start / ss >= end {
+        if !start.is_multiple_of(ss) || !free.contains(&(start / ss)) {
             return Err(invalid("unaligned, overlapping or reserved volume start"));
         }
         let mut b = [0; 2048];
@@ -75,15 +116,7 @@ fn volumes(
         view.read_at(start, &mut b[..n])?;
         let (label, bytes) = filesystem(&b[..n])
             .ok_or_else(|| invalid(format!("unrecognised volume at byte {start}")))?;
-        let start = start / ss;
-        let length = bytes / ss;
-        if !bytes.is_multiple_of(ss)
-            || length == 0
-            || length > end - start
-            || (table == Table::Mbr && start + length - 1 > u32::MAX as u64)
-        {
-            return Err(invalid("volume does not fit the partition table or image"));
-        }
+        let (start, count) = place(&mut free, ss, table, start, bytes)?;
         let kind = match label {
             "FAT12" => 1,
             "FAT16" => 0x0e,
@@ -94,13 +127,14 @@ fn volumes(
         };
         list.push(Volume {
             start,
-            count: length,
+            count,
             kind: selection.kind.unwrap_or(kind),
-            label,
+            filesystem: Some(label),
+            gpt_type: detected_gpt_type(kind),
+            name: label.into(),
             logical: selection.logical,
             active: selection.active,
         });
-        next = start + length;
     }
     Ok(list)
 }
@@ -118,6 +152,21 @@ fn identifier(seed: &[u8], index: u32) -> [u8; 16] {
     id
 }
 
+// Linux filesystem data or Microsoft basic data, for measured volumes.
+fn detected_gpt_type(kind: u8) -> [u8; 16] {
+    if kind == 0x83 {
+        [
+            0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47,
+            0x7d, 0xe4,
+        ]
+    } else {
+        [
+            0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26,
+            0x99, 0xc7,
+        ]
+    }
+}
+
 fn write_gpt(
     out: &mut tempfile::NamedTempFile,
     volumes: &[Volume],
@@ -128,18 +177,7 @@ fn write_gpt(
     let mut entries = vec![0; 16384];
     for (i, v) in volumes.iter().enumerate() {
         let e = &mut entries[128 * i..][..128];
-        let kind = if v.kind == 0x83 {
-            [
-                0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47,
-                0x7d, 0xe4,
-            ]
-        } else {
-            [
-                0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26,
-                0x99, 0xc7,
-            ]
-        };
-        e[..16].copy_from_slice(&kind);
+        e[..16].copy_from_slice(&v.gpt_type);
         e[16..32].copy_from_slice(&identifier(seed, 1 + i as u32));
         e[32..40].copy_from_slice(&v.start.to_le_bytes());
         e[40..48].copy_from_slice(&(v.start + v.count - 1).to_le_bytes());
@@ -147,7 +185,7 @@ fn write_gpt(
             .as_chunks_mut::<2>()
             .0
             .iter_mut()
-            .zip(v.label.encode_utf16())
+            .zip(v.name.encode_utf16())
         {
             slot.copy_from_slice(&c.to_le_bytes());
         }
@@ -391,9 +429,23 @@ fn rebuild_selected(
     let snapshot = crate::source::Snapshot::open(image)?;
     let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
     let list = volumes(&view, selections, ss, table)?;
+    let (out, _) = prepare(&snapshot, destination, sector, table, &list, cancel)?;
+    crate::filesystem::publish(out, destination, &snapshot, cancel)
+}
+
+fn prepare(
+    snapshot: &Snapshot,
+    destination: &Path,
+    sector: u32,
+    table: Table,
+    list: &[Volume],
+    cancel: &Cancel,
+) -> io::Result<(tempfile::NamedTempFile, Layout)> {
+    let ss = sector_size(sector)?;
+    let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
     let blocks = snapshot.size / ss;
     let patches = match table {
-        Table::Mbr => mbr_patches(&view, ss, &list)?,
+        Table::Mbr => mbr_patches(&view, ss, list)?,
         Table::Gpt => {
             let mut mbr = Patch::new(0);
             dos_entry(
@@ -410,13 +462,13 @@ fn rebuild_selected(
         }
     };
     snapshot.check()?;
-    let mut out = stage(destination)?;
+    let mut out = crate::filesystem::stage(destination)?;
     let (digest, copied) = crate::output::copy_hash(view, &mut out)?;
     if copied != snapshot.size {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     if table == Table::Gpt {
-        write_gpt(&mut out, &list, ss, blocks, digest.as_bytes())?;
+        write_gpt(&mut out, list, ss, blocks, digest.as_bytes())?;
     }
     for patch in &patches {
         if cancel.cancelled() {
@@ -426,7 +478,7 @@ fn rebuild_selected(
         out.write_all(&patch.bytes)?;
     }
     out.flush()?;
-    let staged = View::new(out.as_file(), 0, snapshot.size, cancel)?;
+    let staged = View::new(out.as_file(), 0, out.as_file().metadata()?.len(), cancel)?;
     for patch in &patches {
         let mut record = [0; 66];
         staged.read_at(patch.offset, &mut record)?;
@@ -434,7 +486,8 @@ fn rebuild_selected(
             return Err(invalid("partition entries failed read-back validation"));
         }
     }
-    let check = inspect(out.path(), sector, false, cancel)?;
+    // Compare GPT names before identify() fills empty names from filesystem labels.
+    let mut check = tables(&staged, sector, ss, None)?;
     let expected = if table == Table::Gpt { "GPT" } else { "MBR" };
     if check.scheme != expected
         || check.size != snapshot.size
@@ -443,13 +496,27 @@ fn rebuild_selected(
         || check.partitions.iter().zip(list).any(|(p, v)| {
             p.offset != v.start * ss
                 || p.size != v.count * ss
-                || p.filesystem.as_deref() != Some(v.label)
-                || (table == Table::Mbr
-                    && (p.kind != format!("0x{:02x}", v.kind) || (p.source == "EBR") != v.logical))
+                || match table {
+                    Table::Mbr => {
+                        p.kind != format!("0x{:02x}", v.kind) || (p.source == "EBR") != v.logical
+                    }
+                    Table::Gpt => p.kind != guid(&v.gpt_type) || p.name != v.name,
+                }
         })
     {
         return Err(invalid("rebuilt table failed read-back validation"));
     }
-    snapshot.check()?;
-    commit(out, destination, cancel)
+    identify(&staged, &mut check)?;
+    if let Some(warning) = check.warnings.first() {
+        return Err(invalid(warning.clone()));
+    }
+    if check
+        .partitions
+        .iter()
+        .zip(list)
+        .any(|(p, v)| v.filesystem.is_some() && p.filesystem.as_deref() != v.filesystem)
+    {
+        return Err(invalid("rebuilt filesystem failed read-back validation"));
+    }
+    Ok((out, check))
 }

@@ -17,7 +17,7 @@ enum Change {
 // A protective record or even a damaged GPT header is evidence against
 // editing sector zero. Also check other common sector sizes, in case the
 // caller chose a different logical block size from the original disk.
-fn reject_other_formats(view: &View<'_>, ss: u64) -> io::Result<()> {
+pub(super) fn reject_gpt(view: &View<'_>) -> io::Result<()> {
     for unit in [512, 1024, 2048, 4096] {
         if view.len() >= 2 * unit && view.len().is_multiple_of(unit) {
             for at in [unit, view.len() - unit] {
@@ -29,6 +29,11 @@ fn reject_other_formats(view: &View<'_>, ss: u64) -> io::Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn reject_other_formats(view: &View<'_>, ss: u64) -> io::Result<()> {
+    reject_gpt(view)?;
     let mut head = vec![0; view.len().min(legacy::LOOKAHEAD as u64) as usize];
     view.read_at(0, &mut head)?;
     if &head[..2] == b"ER"

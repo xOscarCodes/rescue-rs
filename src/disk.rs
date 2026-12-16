@@ -746,7 +746,7 @@ pub fn repair_gpt(
 }
 
 mod rebuild;
-pub use rebuild::{MbrPartition, Table, rebuild, rebuild_mbr};
+pub use rebuild::{MbrPartition, Table, layout_from_file, rebuild, rebuild_mbr};
 
 mod mbr_ops;
 mod testdisk_boot;
