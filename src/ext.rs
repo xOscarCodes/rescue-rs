@@ -1,6 +1,6 @@
 //! Read-only ext2, ext3 and ext4 traversal, export and journal replay to a copy.
 //!
-//! See `docs/ext.md` and `docs/extjournal.md` for supported features and limits.
+//! See `docs/ext.md`, `docs/ext-search.md` and `docs/extjournal.md` for supported features and limits.
 use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -12,6 +12,7 @@ use std::{
 mod directory;
 mod journal;
 mod map;
+mod search;
 #[cfg(test)]
 mod tests;
 mod volume;
@@ -19,6 +20,8 @@ mod volume;
 pub(crate) use journal::replay_in;
 pub use journal::{JournalReport, replay_journal};
 use map::Data;
+pub(crate) use search::target_ranges_in;
+pub use search::{Superblock, TargetRange, superblocks};
 use volume::Volume;
 
 #[derive(Debug, Clone, Serialize)]
@@ -33,6 +36,19 @@ pub struct Entry {
     /// A regular file with a supported and consistent allocation map.
     /// This cannot guarantee deleted bytes have survived.
     pub recoverable: bool,
+}
+
+/// Convert zero-based groups and one-based inode numbers into a sorted union
+/// of whole block groups, clipping the last group at the volume boundary.
+/// An inode's group describes locality only. File extents may be elsewhere.
+pub fn target_ranges(
+    image: &Path,
+    base: u64,
+    groups: &[u64],
+    inodes: &[u64],
+    cancel: &Cancel,
+) -> io::Result<Vec<TargetRange>> {
+    target_ranges_in(&Snapshot::open(image)?, base, groups, inodes, cancel)
 }
 
 /// Visit directory entries, then surviving deleted inodes without directory names.

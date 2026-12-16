@@ -1,0 +1,273 @@
+//! Superblock-only fixtures. Group descriptors and file data are intentionally
+//! absent, as on images for which normal filesystem traversal is unavailable.
+use rescue::{
+    Cancel,
+    ext::{TargetRange, superblocks, target_ranges},
+};
+use std::{fs, io};
+
+const BASE: usize = 93;
+const OFFSET: u64 = BASE as u64;
+const BPG: usize = 64;
+const IPG: usize = 16;
+const GROUPS: usize = 11;
+const LAST: usize = 23;
+const UUID: &[u8; 16] = b"0123456789abcdef";
+
+fn put16(b: &mut [u8], i: usize, x: usize) {
+    b[i..i + 2].copy_from_slice(&(x as u16).to_le_bytes());
+}
+fn put32(b: &mut [u8], i: usize, x: usize) {
+    b[i..i + 4].copy_from_slice(&(x as u32).to_le_bytes());
+}
+
+fn seal(sb: &mut [u8]) {
+    // Independent bitwise CRC32C with no final XOR.
+    let mut crc = u32::MAX;
+    for &b in &sb[..1020] {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 == 0 { 0 } else { 0x82f63b78 };
+        }
+    }
+    put32(sb, 1020, crc as usize);
+}
+
+fn at(bs: usize, group: usize) -> usize {
+    if group == 0 {
+        BASE + 1024
+    } else {
+        BASE + (usize::from(bs == 1024) + BPG * group) * bs
+    }
+}
+
+// Deliberately put a copy in every group, including groups that the actual
+// sparse layout forbids. Each candidate has the correct group field.
+fn fixture(bs: usize, compat: usize, ro: usize) -> Vec<u8> {
+    let first = usize::from(bs == 1024);
+    let blocks = first + (GROUPS - 1) * BPG + LAST;
+    let mut b = vec![0; BASE + blocks * bs];
+    for group in 0..GROUPS {
+        let p = at(bs, group);
+        let sb = &mut b[p..p + 1024];
+        put32(sb, 0, GROUPS * IPG);
+        put32(sb, 4, blocks);
+        put32(sb, 20, first);
+        put32(sb, 24, bs.ilog2() as usize - 10);
+        put32(sb, 28, bs.ilog2() as usize - 10);
+        put32(sb, 32, BPG);
+        put32(sb, 36, BPG);
+        put32(sb, 40, IPG);
+        put16(sb, 56, 0xef53);
+        put32(sb, 76, 1);
+        put32(sb, 84, 11);
+        put16(sb, 88, 128);
+        put16(sb, 90, group);
+        put32(sb, 92, compat);
+        put32(sb, 100, ro);
+        sb[104..120].copy_from_slice(UUID);
+        sb[120..126].copy_from_slice(b"te/st\n");
+        if compat & 0x200 != 0 {
+            put32(sb, 588, 2);
+            put32(sb, 592, 10);
+        }
+        if ro & 0x400 != 0 {
+            put32(sb, 96, 0xc0);
+            put16(sb, 254, 64);
+            sb[373] = 1;
+            seal(sb);
+        }
+    }
+    b
+}
+
+#[test]
+fn sparse_dense_and_sparse2_candidates_and_absolute_offsets() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("disk");
+    for (bs, compat, ro, name, expected) in [
+        (1024, 0, 1, "ext2", vec![0, 1, 3, 5, 7, 9]),
+        (2048, 4, 0, "ext3", (0..GROUPS as u64).collect()),
+        (4096, 0x204, 0x401, "ext4", vec![0, 2, 10]),
+    ] {
+        let b = fixture(bs, compat, ro);
+        fs::write(&image, &b)?;
+        let v = superblocks(
+            &image,
+            OFFSET,
+            Some((b.len() - BASE) as u64),
+            &Cancel::default(),
+        )?;
+        assert_eq!(v.iter().map(|s| s.group).collect::<Vec<_>>(), expected);
+        for entry in v {
+            let p = at(bs, entry.group as usize);
+            assert_eq!(entry.offset, p as u64);
+            assert_eq!(entry.block, ((p - BASE) / bs) as u64);
+            assert_eq!(entry.volume_size, (b.len() - BASE) as u64);
+            assert_eq!(entry.block_size, bs as u64);
+            assert_eq!(entry.uuid, "30313233-3435-3637-3839-616263646566");
+            assert_eq!(entry.label, "te�st�");
+            assert_eq!(entry.primary, entry.group == 0);
+            assert_eq!(entry.filesystem, name);
+            assert_eq!(entry.checksum_verified, ro & 0x400 != 0);
+        }
+        assert_eq!(fs::read(&image)?, b);
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_primary_custom_groups_and_bad_backup_copies() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("disk");
+    let mut b = fixture(1024, 4, 0x401);
+    // Corrupt the primary checksum, one backup checksum and a group number.
+    b[at(1024, 0) + 120] ^= 1;
+    b[at(1024, 3) + 1020] ^= 1;
+    let wrong = at(1024, 5);
+    put16(&mut b, wrong + 90, 3);
+    seal(&mut b[wrong..wrong + 1024]);
+    // A correct checksum alone cannot associate the wrong UUID with this set.
+    let foreign = at(1024, 7);
+    b[foreign + 104] ^= 1;
+    seal(&mut b[foreign..foreign + 1024]);
+    fs::write(&image, &b)?;
+    let c = Cancel::default();
+    let items = superblocks(&image, OFFSET, None, &c)?;
+    assert_eq!(items.iter().map(|s| s.group).collect::<Vec<_>>(), [1, 9]);
+    assert!(target_ranges(&image, OFFSET, &[0], &[], &c).is_err());
+    assert!(superblocks(&image, OFFSET, Some((b.len() - BASE - 1) as u64), &c)?.is_empty());
+    assert!(superblocks(&image, OFFSET + 1, None, &c)?.is_empty());
+    c.cancel();
+    assert!(superblocks(&image, OFFSET, None, &c).is_err());
+    assert_eq!(fs::read(&image)?, b);
+    Ok(())
+}
+
+#[test]
+fn inode_boundary_one_based_coalescing_order_and_clipped_final_group() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("disk");
+    for bs in [1024, 4096] {
+        let b = fixture(bs, 0, 1);
+        fs::write(&image, &b)?;
+        let c = Cancel::default();
+        let span = (bs * BPG) as u64;
+        let start = OFFSET + if bs == 1024 { 1024 } else { 0 };
+        let ranges = target_ranges(
+            &image,
+            OFFSET,
+            &[10, 1, 4, 4],
+            &[1, 16, 17, 32, 81, 176],
+            &c,
+        )?;
+        assert_eq!(
+            ranges,
+            [
+                TargetRange {
+                    offset: start,
+                    length: 2 * span,
+                    first_group: 0,
+                    last_group: 1,
+                    block_size: bs as u64
+                },
+                TargetRange {
+                    offset: start + 4 * span,
+                    length: 2 * span,
+                    first_group: 4,
+                    last_group: 5,
+                    block_size: bs as u64
+                },
+                TargetRange {
+                    offset: start + 10 * span,
+                    length: (bs * LAST) as u64,
+                    first_group: 10,
+                    last_group: 10,
+                    block_size: bs as u64
+                },
+            ]
+        );
+        assert_eq!(ranges[2].offset + ranges[2].length, b.len() as u64);
+        assert_eq!(
+            target_ranges(&image, OFFSET, &[], &[IPG as u64], &c)?[0].first_group,
+            0
+        );
+        assert_eq!(
+            target_ranges(&image, OFFSET, &[], &[IPG as u64 + 1], &c)?[0].first_group,
+            1
+        );
+        assert!(target_ranges(&image, OFFSET, &[], &[], &c).is_err());
+        assert!(target_ranges(&image, OFFSET, &[11], &[], &c).is_err());
+        for bad in [0, 177, u64::MAX] {
+            assert!(target_ranges(&image, OFFSET, &[0], &[bad], &c).is_err());
+        }
+        c.cancel();
+        assert!(target_ranges(&image, OFFSET, &[0], &[], &c).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn impossible_layouts_never_produce_ranges() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("disk");
+    let c = Cancel::default();
+    for (field, value) in [
+        (4, 0),
+        (12, 65535),
+        (16, 177),
+        (20, 1),
+        (24, 100),
+        (32, 0),
+        (40, 0),
+        (336, u32::MAX as usize),
+    ] {
+        let mut b = fixture(4096, 4, 0x401);
+        let primary = &mut b[BASE + 1024..BASE + 2048];
+        put32(primary, field, value);
+        seal(primary);
+        fs::write(&image, b)?;
+        assert!(
+            target_ranges(&image, OFFSET, &[0], &[], &c).is_err(),
+            "field {field}"
+        );
+    }
+    assert!(superblocks(&image, u64::MAX, None, &c).is_err());
+    assert!(superblocks(&image, OFFSET, Some(u64::MAX), &c).is_err());
+    assert!(superblocks(&image, OFFSET, Some(2047), &c).is_err());
+    Ok(())
+}
+
+#[test]
+fn bigalloc_group_zero_and_shifted_backup_addresses() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("disk");
+    let src = fixture(1024, 4, 0x601);
+    let mut b = vec![0; src.len() - 1024];
+    let blocks = (b.len() - BASE) / 1024;
+    for group in [0, 1, 3, 5, 7, 9] {
+        let at = at(1024, group);
+        let pos = if group == 0 { at } else { at - 1024 };
+        let sb = &mut b[pos..pos + 1024];
+        sb.copy_from_slice(&src[at..at + 1024]);
+        put32(sb, 4, blocks);
+        put32(sb, 20, 0);
+        put32(sb, 28, 2);
+        put32(sb, 36, BPG / 4);
+        seal(sb);
+    }
+    fs::write(&image, &b)?;
+    let c = Cancel::default();
+    let copies = superblocks(&image, OFFSET, None, &c)?;
+    assert_eq!(copies.len(), 6);
+    assert_eq!(copies[0].block, 1);
+    assert_eq!(copies[1].block, BPG as u64);
+    assert_eq!(
+        target_ranges(&image, OFFSET, &[0], &[], &c)?[0].offset,
+        OFFSET
+    );
+    b[BASE + 1024..BASE + 2048].fill(0);
+    fs::write(&image, b)?;
+    assert_eq!(superblocks(&image, OFFSET, None, &c)?, copies[1..]);
+    Ok(())
+}

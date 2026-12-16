@@ -7,8 +7,8 @@ use std::{
 };
 
 const META_BG: u64 = 0x10;
-const BIT64: u64 = 0x80;
-const METADATA_CSUM: u64 = 0x400;
+pub(super) const BIT64: u64 = 0x80;
+pub(super) const METADATA_CSUM: u64 = 0x400;
 const GDT_CSUM: u64 = 0x10;
 const INODE_UNINIT: u64 = 1;
 const BLOCK_UNINIT: u64 = 2;
@@ -101,7 +101,7 @@ fn is_power(mut n: u64, base: u64) -> bool {
     n == 1
 }
 
-fn has_superblock(sb: &[u8], group: u64) -> bool {
+pub(super) fn has_superblock(sb: &[u8], group: u64) -> bool {
     if group == 0 {
         true
     } else if le32(sb, 92) & 0x200 != 0 {
