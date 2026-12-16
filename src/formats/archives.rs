@@ -139,11 +139,16 @@ pub(super) fn gzip(v: &View<'_>) -> Probe {
 // Locate EOCD by requiring a directory ending at this exact relative
 // offset. This handles members with data descriptors and embedded ZIPs.
 pub(super) fn zip(v: &View<'_>) -> Probe {
-    let local = read::<30>(v, 0)?;
+    // WinZip's optional single-volume spanning marker precedes the
+    // first local header. Keep it in the recovered file.
+    let prefix = if read::<4>(v, 0)? == *b"PK00" { 4 } else { 0 };
+    let local = read::<30>(v, prefix)?;
+    require!(&local[..4] == b"PK\x03\x04");
     require!(le16(&local[26..]) > 0 && le16(&local[4..]) <= 100);
     let first = u64::from(le32(&local[18..]));
     require!(first < u64::from(u32::MAX));
-    let mut pos = 30 + u64::from(le16(&local[26..])) + u64::from(le16(&local[28..])) + first;
+    let mut pos =
+        prefix + 30 + u64::from(le16(&local[26..])) + u64::from(le16(&local[28..])) + first;
     // Seek over declared payloads. Only switch to a byte search for the
     // directory or when a data descriptor leaves the length unknown.
     if le16(&local[6..]) & 8 == 0 {
@@ -171,8 +176,12 @@ pub(super) fn zip(v: &View<'_>) -> Probe {
             let eocd = pos + i as u64;
             let end = read::<22>(v, eocd)?;
             let count = le16(&end[10..]);
-            let start = u64::from(le32(&end[16..]));
+            let stored = u64::from(le32(&end[16..]));
             let len = u64::from(le32(&end[12..]));
+            // Some producers count PK00 in offsets, others prepend it.
+            // Require one consistent origin across the whole directory.
+            let origin = if stored + len == eocd { 0 } else { prefix };
+            let start = stored + origin;
             // A local header inside another ZIP sees that ZIP's directory
             // farther back than its own candidate start. Stop there.
             if start + len > eocd
@@ -186,7 +195,7 @@ pub(super) fn zip(v: &View<'_>) -> Probe {
                 continue;
             }
             require!(end[4..8] == [0; 4] && count > 0 && count == le16(&end[8..]));
-            let Some(ext) = directory(v, start, eocd, count)? else {
+            let Some(ext) = directory(v, start, eocd, count, prefix, origin)? else {
                 return Ok(None);
             };
             return complete(
@@ -206,7 +215,14 @@ pub(super) fn zip(v: &View<'_>) -> Probe {
 
 // Validate classic single-volume ZIPs. Names are only compared, never used
 // as filesystem paths. Unencrypted STORE/DEFLATE entries also get CRC checks.
-fn directory(v: &View<'_>, start: u64, end: u64, count: u16) -> io::Result<Option<&'static str>> {
+fn directory(
+    v: &View<'_>,
+    start: u64,
+    end: u64,
+    count: u16,
+    prefix: u64,
+    origin: u64,
+) -> io::Result<Option<&'static str>> {
     let mut pos = start;
     let mut types = false;
     let mut ext = "zip";
@@ -225,8 +241,9 @@ fn directory(v: &View<'_>, start: u64, end: u64, count: u16) -> io::Result<Optio
         let compressed = u64::from(le32(&h[20..]));
         let expanded = u64::from(le32(&h[24..]));
         let n = usize::from(le16(&h[28..]));
-        let off = u64::from(le32(&h[42..]));
-        first |= off == 0;
+        let off = origin + u64::from(le32(&h[42..]));
+        require!(off >= prefix);
+        first |= off == prefix;
         let next = pos + 46 + n as u64 + u64::from(le16(&h[30..])) + u64::from(le16(&h[32..]));
         require!(next <= end && n > 0 && off + 30 <= start);
         let local = read::<30>(v, off)?;
