@@ -1,6 +1,6 @@
 # Differential tests against PhotoRec and TestDisk
 
-Rescue 0.5.0 at `ea4a6f2` recovered **52 of 53 original byte sequences exactly** with
+Rescue 0.5.0 at `39c63e6` recovered **52 of 53 original byte sequences exactly** with
 `--extended` and 43 with default settings. PhotoRec recovered 32 exactly in its
 default whole-image search. These counts describe two deliberately simple,
 zero-filled images. They cannot predict recovery from used or damaged media.
@@ -58,6 +58,32 @@ a candidate at the next header, leaving only padding. The [earlier
 table](comparison/carves-v0.3.0.csv) contains every extra offset and digest.
 At `328c0cc` all 47 disappeared and all 53 original rows stayed identical. Subsequent changes added one exact recovery and corrected the JAR label.
 
+## Checked fidentify labels
+
+The [fidentify comparison](comparison/fidentify.csv) covers all 790 registered
+headers, including eight entries disabled for recovery. Each 64 KiB probe
+contains the registered signature at its original offset with zero padding.
+The two programs ran with `--check`. In the first pass, all families were
+eligible. In the second, each input was restricted to its original `+HINT`.
+Both runs matched every **label or unknown** decision.
+
+| Selection | Same label | Both unknown | Different results |
+| --- | ---: | ---: | ---: |
+| Unrestricted | 180 | 610 | 0 |
+| Original selector | 183 | 607 | 0 |
+
+These are synthetic header comparisons. They do not compare recovered
+lengths, timestamps or the full set of possible inputs. In particular,
+a [header-only label](identify-legacy.md) can carry no size or integrity
+rating. The dedicated [fidentify interface](identify.md#use-fidentify-syntax)
+follows upstream label spelling and early header precedence. The scanner
+below requires its own recovery checks before returning a candidate.
+
+```sh
+REFERENCE_BIN=/path/to/testdisk/src python3 -B tools/compare_fidentify.py result.csv --rescue target/release/rescue
+diff -u docs/comparison/fidentify.csv result.csv
+```
+
 ## Signature probes
 
 [790 probe rows](comparison/headers.csv) correspond in order to
@@ -70,7 +96,7 @@ fields, payloads, checksums or terminators required for a valid file.
 
 | Probe comparison against 7.3-WIP | Same label | Different labels | fidentify only | Rescue only | Neither |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| All 790 registrations, unrestricted | 158 | 9 | 71 | 6 | 546 |
+| All 790 registrations, unrestricted | 158 | 9 | 71 | 0 | 552 |
 | 782 recoverable registrations, selected family with checks | 158 | 4 | 19 | 0 | 601 |
 
 The unrestricted result compares `fidentify` with Rescue's extended scan

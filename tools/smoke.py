@@ -111,6 +111,15 @@ with tempfile.TemporaryDirectory() as directory:
     assert run("verify", "selected")[0]["completed"]
     assert (root / "demo.dd").read_bytes() == packed
     print("TestDisk analysis and PhotoRec scripted selection passed.")
+    copy = run("/d", "slot.dd", "/cmd", "demo.dd", "partition_none,advanced,copy")
+    assert copy[-1]["event"] == "summary"
+    assert copy[-1]["data"]["sha256"] == hashlib.sha256(packed).hexdigest()
+    assert (root / "slot.dd").read_bytes() == packed
+    labels = run("fidentify", "/check", "+jpg", "+png", "demo-files")
+    typed = [r["identification"] for r in labels if r["identification"]]
+    assert sorted(t["extension"] for t in typed) == ["jpg", "png"]
+    assert all(t["size"] == t["file_size"] for t in typed)
+    print("TestDisk image export and checked fidentify directory selection passed.")
 
     # The release executable contains the MCP server. Listing files is a
     # synchronous tool, so EOF can never race a foreground recovery here.

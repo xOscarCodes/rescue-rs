@@ -78,11 +78,13 @@ Use the same restricted paths, job controls and quotas as the native commands. O
 | Tool | Example arguments |
 | --- | --- |
 | `rescue_testdisk` | `{"image":"disk.dd","script":"partition_gpt,advanced,3,list,recursive,fullpathname"}` |
+| `rescue_testdisk` | `{"image":"disk.dd","script":"partition_gpt,advanced,3,boot"}` |
+| `rescue_testdisk_copy` | `{"image":"disk.dd","script":"partition_gpt,advanced,3,copy","output":"slot3.dd","max_output_bytes":"8589934592","background":true}` |
 | `rescue_testdisk_copy` | `{"image":"disk.dd","script":"partition_gpt,analyse,backup","output":"partition.log"}` |
 | `rescue_testdisk_copy` | `{"image":"disk.dd","script":"partition_gpt,advanced,3,undelete,allundelete","output":"deleted","max_files":200,"background":true}` |
 | `rescue_scan` | `{"image":"disk.dd","photorec_cmd":"partition_none,fileopt,everything,disable,png,enable,search"}` |
 
-Check the volume number with `rescue_inspect` first. [TestDisk scripts](testdisk-cmd.md) that save files require the separate write tool. A backup creates one new log file. A directory export produces a tree suitable for `rescue_verify`. To save a [PhotoRec selection](photorec-cmd.md), pass `photorec_cmd` and `output` to `rescue_recover`. Scripts accept neither host paths nor shell commands.
+Check the volume number with `rescue_inspect` first. [TestDisk scripts](testdisk-cmd.md) that save files require the separate write tool. A backup creates one new log file. A `copy` command creates a new partition image with a digest and can include unallocated bytes. A directory export produces a tree suitable for `rescue_verify`. To save a [PhotoRec selection](photorec-cmd.md), pass `photorec_cmd` and `output` to `rescue_recover`. Scripts accept neither host paths nor shell commands.
 
 ## Optional whole-disk acquisition
 

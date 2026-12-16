@@ -54,7 +54,7 @@ and requires a new CSV path. The recorded run used these SHA-256 digests.
 
 ```text
 2fc4a77cf464b3038135bcaf08fe8d61edc49ee5ea75eee8733eda193a1b31bb  photorec
-75427f65b6af57a117c305b080c7d63a083baa6de4bc6886400961541dba9718  rescue
+3d43706d8b3acea95e636d83f433de156f25e7c8826fa6abb5f172de5c6ceacc  rescue
 ```
 
 ```sh

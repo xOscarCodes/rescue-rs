@@ -57,6 +57,13 @@ async def test(executable, source, out, write):
             assert not list(out.iterdir())
         else:
             await call("recover", expected=False, image="original.dd", output="../outside")
+            script = "partition_none,advanced,copy"
+            await call("testdisk_copy", expected=False, image="original.dd", script=script,
+                       output="slot.dd", max_output_bytes=7)
+            assert not (out / "slot.dd").exists()
+            copied = await call("testdisk_copy", image="original.dd", script=script, output="slot.dd")
+            assert copied["summary"]["bytes"] == 16 << 20
+            assert (out / "slot.dd").read_bytes() == (source / "original.dd").read_bytes()
             updates = []
 
             async def progress(n, total, message):

@@ -2,7 +2,7 @@
 
 [All 782 probe rows](comparison/carving.csv) compare the files written by
 PhotoRec 7.3-WIP at the [pinned revision](../NOTICE) and Rescue 0.5.0 at
-`ea4a6f2` on Linux. These artificial probes test how the carvers treat
+`39c63e6` on Linux. These artificial probes test how the carvers treat
 sparse data and a following file. Most lack required fields or payloads.
 **These counts cannot predict recovery rates for real files.** See the
 [separate comparison with complete originals](comparison.md) for that experiment.

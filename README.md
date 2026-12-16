@@ -62,7 +62,7 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 | Recover pending metadata | `replay-journal` for [ext3/ext4](docs/extjournal.md) or [HFS+/HFSX](docs/hfsjournal.md) | Replay supported internal journals on a new raw copy. Inspect that copy separately. |
 | Reconstruct a partition table | `repair-gpt` from the surviving valid GPT or `rebuild` from selected volume starts | Both write a full image copy. Review the new table before relying on it. |
 | Rebuild a damaged filesystem on a copy | [FAT mirrors](docs/fat-rebuild.md), [NTFS MFT](docs/mft.md), [NTFS boot](docs/ntfs-rebuild.md), [HFS headers](docs/hfs-repair.md) | The engine refuses ambiguous donors. See the [workflow comparison](docs/parity.md) for scope. |
-| Inspect and document results | [`identify-tree`](docs/identify.md), [`organize`](docs/organize.md) and [`dfxml`](docs/dfxml.md) | Embedded metadata is advisory. DFXML reports byte runs and SHA-256. |
+| Inspect and document results | [`fidentify` and `identify-tree`](docs/identify.md), [`organize`](docs/organize.md) and [`dfxml`](docs/dfxml.md) | Embedded metadata is advisory. DFXML reports byte runs and SHA-256. |
 | Restore a [volume boot record](docs/boot.md) | `repair-boot` for FAT32, exFAT or NTFS | One intact record and the exact volume bounds are required. |
 
 Run `rescue formats` for 178 default keys and `rescue formats --extended` for all 347. Extended search includes 67 keys with mixed coverage and 98 that rely on estimated endings. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
@@ -71,6 +71,7 @@ Run `rescue formats` for 178 default keys and `rescue formats --extended` for al
 
 - [45 live and deleted files](docs/filesystem-comparison.md) on FAT12, FAT16, FAT32, ext2, ext3, ext4 and NTFS matched the originals in both tools. The driver also checked scripted exports.
 - [52 of 53 complete files](docs/comparison.md) matched byte for byte with `--extended`. The TAR member was intact and optional record padding was omitted.
+- [790 checked identification probes](docs/comparison.md#checked-fidentify-labels) matched the upstream label or unknown result with and without a family filter. A header label can lack a measurable file end.
 - [782 isolated signature tests](docs/carving-comparison.md) found 19 incomplete probes where only PhotoRec wrote a file. [24 nonempty fixtures](docs/variant-checks.md) test the affected families and both QuarkXPress headers.
 
 These generated images test specific inputs. Results from damaged media depend on the surviving metadata and file contents.

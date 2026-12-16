@@ -467,12 +467,12 @@ index,key,callback,recover,fidentify,checked,rescue,integrity,result,hint,select
 465,ts,m2t,1,,,,,neither,ts,,,,neither
 466,ts,m2ts,1,,,,,neither,ts,,,,neither
 467,ttf,ttf,1,,,,,neither,ttf,,,,neither
-468,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
-469,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
-470,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
-471,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
-472,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
-473,fasttxt,fasttxt,1,,,sh,estimated,Rescue only,tx?,,,,neither
+468,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+469,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+470,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+471,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+472,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
+473,fasttxt,fasttxt,1,,,,,neither,tx?,,,,neither
 474,fasttxt,fasttxt,1,groovy,groovy,groovy,estimated,same label,tx?,,,,neither
 475,fasttxt,fasttxt,1,pl,pl,pl,estimated,same label,tx?,,,,neither
 476,fasttxt,fasttxt,1,php,php,php,estimated,same label,tx?,,,,neither

@@ -2,7 +2,18 @@
 
 ## Rescue 0.5.0
 
-At `ea4a6f2` the benchmark recovered and verified all 32 PNGs on every noisy image. Each trial processed 53,372 candidates and wrote 8,408,448 bytes. The sparse image produced zero candidates and files. The comparison used the release-profile benchmark executable from 0.4.0, then 0.5.0 twice, then 0.4.0 again. The [80 raw measurements](benchmark-0.5.csv) include ten trials per version, input and worker count.
+The final comparison at `39c63e6` covered [80 trials](benchmark-0.5.csv) with the same paired order, dataset and worker counts as the earlier comparison below. All noisy inputs yielded 32 byte-exact PNGs from 53,372 candidates. The sparse runs had no candidates or files. Recovery and verification together reached a median of 1,769.12 MiB/s on noise with four workers, 1.70 times the single-worker result. The sparse four-worker median was 10.3% lower than the paired 0.4.0 result. Results varied across repeated trials on the shared Linux VM.
+
+| 256 MiB input | Workers | 0.4.0 median MiB/s | 0.5.0 median MiB/s | 0.5.0 range in MiB/s | 0.5.0 peak RSS in KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Noise and PNGs | 1 | 870.60 | 1,038.68 | 867.11–1,145.17 | 9,388 |
+| Noise and PNGs | 4 | 1,493.07 | 1,769.12 | 1,392.85–2,172.35 | 15,384 |
+| Sparse zeros | 1 | 9,489.07 | 9,542.72 | 1,622.44–10,639.54 | 9,032 |
+| Sparse zeros | 4 | 11,742.18 | 10,538.05 | 5,667.11–12,625.65 | 15,292 |
+
+### Earlier comparison
+
+At the earlier revision `ea4a6f2` the benchmark recovered and verified all 32 PNGs on every noisy image. Each trial processed 53,372 candidates and wrote 8,408,448 bytes. The sparse image produced zero candidates and files. The comparison used the release-profile benchmark executable from 0.4.0, then 0.5.0 twice, then 0.4.0 again. The [first 80 measurements](benchmark-0.5-initial.csv) include ten trials per version, input and worker count.
 
 | 256 MiB input | Workers | 0.4.0 median MiB/s | 0.5.0 median MiB/s | 0.5.0 range in MiB/s | 0.5.0 peak RSS in KiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
