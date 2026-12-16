@@ -33,6 +33,7 @@ pub mod hfs;
 mod media;
 pub mod ntfs;
 mod output;
+pub mod reiser;
 mod remain;
 mod technical;
 mod textvol;

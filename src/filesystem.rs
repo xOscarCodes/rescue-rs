@@ -1,7 +1,7 @@
 //! Uniform, read-only access to filesystem records. Never use an image-supplied
 //! path as an output filename. IDs are meaningful only for the original snapshot
 //! at the given volume offset.
-use crate::{Cancel, View, disk, ext, fatvol, hfs, invalid, ntfs, source::Snapshot};
+use crate::{Cancel, View, disk, ext, fatvol, hfs, invalid, ntfs, reiser, source::Snapshot};
 use serde::Serialize;
 use std::{io, path::Path};
 
@@ -14,6 +14,7 @@ pub enum Filesystem {
     Ntfs,
     Ext,
     Hfs,
+    Reiserfs,
 }
 
 /// A reachable directory entry or a surviving record. Allocation checks
@@ -52,6 +53,10 @@ fn detect_in(s: &Snapshot, base: u64, cancel: &Cancel) -> io::Result<Filesystem>
         Some("FAT12" | "FAT16" | "FAT32") => Ok(Filesystem::Fat),
         Some("NTFS") => Ok(Filesystem::Ntfs),
         Some("ext2" | "ext3" | "ext4") => Ok(Filesystem::Ext),
+        _ if reiser::probe(&v)? => {
+            s.check()?;
+            Ok(Filesystem::Reiserfs)
+        }
         _ => Err(invalid(
             "no supported filesystem at the specified byte offset",
         )),
@@ -109,6 +114,7 @@ pub fn list(
     match filesystem {
         Filesystem::Ext => read!(ext),
         Filesystem::Hfs => read!(hfs),
+        Filesystem::Reiserfs => read!(reiser),
         Filesystem::Ntfs => read!(ntfs),
         Filesystem::Fat | Filesystem::Exfat => read!(fatvol),
     }
@@ -127,6 +133,7 @@ pub fn recover(
     let reader = match detect_in(&snapshot, base, cancel)? {
         Filesystem::Ext => ext::recover_in,
         Filesystem::Hfs => hfs::recover_in,
+        Filesystem::Reiserfs => reiser::recover_in,
         Filesystem::Ntfs => ntfs::recover_in,
         Filesystem::Fat | Filesystem::Exfat => fatvol::recover_in,
     };
@@ -156,6 +163,7 @@ pub(crate) fn free_ranges_in(
     match detect_in(snapshot, base, cancel)? {
         Filesystem::Ext => ext::free_ranges_in(snapshot, base, cancel, visit),
         Filesystem::Hfs => hfs::free_ranges_in(snapshot, base, cancel, visit),
+        Filesystem::Reiserfs => reiser::free_ranges_in(snapshot, base, cancel, visit),
         Filesystem::Ntfs => ntfs::free_ranges_in(snapshot, base, cancel, visit),
         Filesystem::Fat | Filesystem::Exfat => {
             fatvol::free_ranges_in(snapshot, base, cancel, visit)
