@@ -667,6 +667,7 @@ fn search(
         alignment: args.alignment,
         ext_selection: None,
         mode_ext2: false,
+        paranoid_no: false,
         unallocated: args.unallocated,
         fragments: args.fragments,
         fragment_block_size: args.fragment_block_size,
