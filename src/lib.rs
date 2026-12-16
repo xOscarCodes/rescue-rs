@@ -59,7 +59,7 @@ mod variants;
 pub use dfxml::dfxml;
 pub use engine::{resume_targeted, run, run_targeted};
 pub use identify::{Identification, identify, identify_tree};
-pub use output::{Verification, verify, verify_with_cancel};
+pub use output::{Organization, Verification, organize, verify, verify_with_cancel};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -153,6 +153,9 @@ pub struct Finding {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stats {
+    /// A verified copy with optional safe prefixes derived from file metadata.
+    #[serde(default)]
+    pub organized: bool,
     /// Absolute start of the selected byte range.
     #[serde(default)]
     pub range_offset: u64,

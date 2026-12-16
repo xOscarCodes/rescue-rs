@@ -1,5 +1,7 @@
 //! A run owns a fresh output directory. The caller controls and trusts its parent.
 use crate::*;
+mod organize;
+pub use organize::{Organization, organize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -261,6 +263,7 @@ pub(crate) fn verify_entries(
     let mut bytes = 0u64;
     let mut seen = 0u64;
     let mut fragmented = 0u64;
+    let mut named = false;
     let mut largest_gap = 0u64;
     // Power-of-two alignment can be checked on the union of all low bits.
     let mut alignment = 0u64;
@@ -275,11 +278,19 @@ pub(crate) fn verify_entries(
             return Err(invalid("oversized or unfinished manifest entry"));
         }
         let f: Finding = serde_json::from_slice(&line)?;
-        let expected = name(f.offset, &f.extension, f.integrity, !f.fragments.is_empty())?;
-        if f.filename.as_deref() != Some(&expected)
-            || last.is_some_and(|o| f.offset <= o)
-            || f.size == 0
-        {
+        let mut expected = name(f.offset, &f.extension, f.integrity, !f.fragments.is_empty())?;
+        if f.filename.as_deref() != Some(&expected) {
+            let Some(text) = f
+                .filename
+                .as_deref()
+                .filter(|s| organize::check_name(s, &expected))
+            else {
+                return Err(invalid("inconsistent manifest filename"));
+            };
+            expected = text.to_owned();
+            named = true;
+        }
+        if last.is_some_and(|o| f.offset <= o) || f.size == 0 {
             return Err(invalid("inconsistent manifest entry"));
         }
         first.get_or_insert(f.offset);
@@ -374,6 +385,7 @@ pub(crate) fn verify_entries(
             }
             let s: Stats = serde_json::from_reader(file.take(16384))?;
             result.completed = !s.cancelled
+                && (!named || s.organized)
                 && s.scanned == s.total
                 && s.skipped_allocated
                     .checked_add(s.skipped_unselected)

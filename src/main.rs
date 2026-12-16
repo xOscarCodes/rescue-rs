@@ -85,6 +85,20 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
+    /// Inspect supported embedded dates and naming hints in one file.
+    Metadata {
+        #[arg(value_name = "FILE")]
+        image: PathBuf,
+    },
+    /// Make a named copy of a verified carving run using embedded metadata.
+    Organize {
+        dir: PathBuf,
+        /// Set modification times on new files with an explicit time zone.
+        #[arg(long)]
+        restore_times: bool,
+        #[command(flatten)]
+        dst: Destination,
+    },
     /// Verify a carving manifest and export DFXML with ordered byte runs.
     Dfxml {
         /// Completed recovery directory.
@@ -267,6 +281,8 @@ enum Command {
     RepairFat(CopyVolume),
     /// Infer FAT geometry from surviving tables and directories on a copy.
     RebuildFat(CopyVolume),
+    /// Initialize a demonstrably erased FAT12/16 root on a copy. May leave orphan chains.
+    InitFatRoot(CopyVolume),
     /// Restore one damaged HFS, HFS+ or HFSX volume header on a copy.
     RepairHfs {
         #[command(flatten)]
@@ -1154,6 +1170,26 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             json,
             rescue::boot::repair_fat(&v.image, &dst.output, v.offset, length, sector_size, cancel)?,
         )?,
+        InitFatRoot(CopyVolume {
+            bounds:
+                Bounds {
+                    volume: v,
+                    length,
+                    sector_size,
+                },
+            dst,
+        }) => action(
+            out,
+            json,
+            rescue::boot::init_fat_root(
+                &v.image,
+                &dst.output,
+                v.offset,
+                length,
+                sector_size,
+                cancel,
+            )?,
+        )?,
         RebuildFat(CopyVolume {
             bounds:
                 Bounds {
@@ -1280,6 +1316,43 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             });
             written?;
             result?;
+        }
+        Metadata { image } => report(out, json, &rescue::metadata::read(&image, cancel)?)?,
+        Organize {
+            dir,
+            restore_times,
+            dst,
+        } => {
+            let result = rescue::organize(
+                &dir,
+                &dst.output,
+                restore_times,
+                cancel,
+                |f, meta, time| {
+                    if json {
+                        line(
+                            out,
+                            &json!({"event":"found","data":{"file":f,"metadata":meta,"time_set":time}}),
+                        )
+                    } else {
+                        writeln!(
+                            out,
+                            "{}\t{}",
+                            f.filename.as_deref().unwrap_or("-"),
+                            meta.date.as_deref().unwrap_or("-")
+                        )
+                    }
+                },
+            )?;
+            if json {
+                line(out, &json!({"event":"summary","data":result}))?
+            } else {
+                writeln!(
+                    out,
+                    "{} files, {} renamed, {} times set, {} unavailable",
+                    result.files, result.renamed, result.times_set, result.times_unavailable
+                )?
+            }
         }
         Dfxml { dir, dst } => {
             let files = rescue::dfxml(&dir, &dst.output, cancel)?;
