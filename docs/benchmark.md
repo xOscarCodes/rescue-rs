@@ -13,6 +13,19 @@ At commit `8c0bac4`, all ten noise trials recovered the 32 PNGs byte for byte. E
 
 Four workers delivered 1.96 times the median throughput of one worker on noise in this run. The single-worker trials varied from 406 to 964 MiB/s. Other jobs shared the x86-64 Linux VM (four-CPU quota, 16 GiB RAM, OverlayFS, Rust 1.100.1). The two versions ran at different times, so these differences include scheduling and load effects. Both images fit in the page cache, and sparse reads can avoid physical I/O.
 
+### Repeat measurements
+
+A standalone repeat of the same 0.4.0 executable yielded noise medians of 550.60 MiB/s with one worker and 554.98 MiB/s with four. To check how much the build and timing matter, we compiled both revisions with the same toolchain and ran four more complete sweeps in the order 0.3, 0.4, 0.4, 0.3. Each cell below combines ten measurements. Every comparison retrieved 32 exact PNGs on noise and produced no sparse-image findings.
+
+| Input | Workers | 0.3.0 median MiB/s | 0.4.0 median MiB/s |
+| --- | ---: | ---: | ---: |
+| Noise and PNGs | 1 | 746.62 | 603.37 |
+| Noise and PNGs | 4 | 1,303.18 | 952.61 |
+| Sparse zeros | 1 | 8,609.43 | 8,206.28 |
+| Sparse zeros | 4 | 10,005.38 | 8,662.41 |
+
+The [raw data](benchmark-paired.csv) records the standalone repeat as sequence 0 and the four subsequent sweeps as sequences 1 through 4. The paired runs were slower on 0.4.0 for both worker counts. This is a possible throughput regression. The workload includes new recovery descriptors and additional validation. The VM was shared during these runs, so the measurements cannot isolate the cost of those changes.
+
 ## Rescue 0.3.0
 
 At commit `0645ba0`, all ten noise trials recovered the 32 PNGs byte for byte, with 53,372 candidates per scan. There were no findings in the sparse image. The table shows median throughput from the [20 measurements](benchmark-0.3.csv). It covers the default format catalog, output writes and verification. The images fit in memory, so these numbers describe the cached test workload. Sparse zero reads can be especially fast.

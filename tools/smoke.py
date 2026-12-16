@@ -9,6 +9,7 @@ import py_compile
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 binary = (Path(sys.argv[1]) if len(sys.argv) > 1 else
           Path("target/release/rescue" + (".exe" if sys.platform == "win32" else ""))).resolve()
@@ -97,6 +98,37 @@ with tempfile.TemporaryDirectory() as directory:
         assert (root / "demo-files" / hit["filename"]).read_bytes() == packed[offset:offset + size]
     assert run("verify", "demo-files")[0]["completed"]
     print("All 13 release sample files recovered and verified.")
+
+    # The release executable contains the MCP server. Listing files is a
+    # synchronous tool, so EOF can never race a foreground recovery here.
+    frames = [
+        {"method": "initialize", "id": 1, "params": {"protocolVersion": "2025-11-25"}},
+        {"method": "notifications/initialized"},
+        {"method": "tools/list", "id": 2},
+        {"method": "tools/call", "id": 3, "params": {"name": "rescue_files"}},
+    ]
+    requests = "".join(json.dumps(dict(v, jsonrpc="2.0")) + "\n" for v in frames)
+    reply = subprocess.run([str(binary), "mcp", "--source-root", str(root)],
+                           input=requests, text=True, encoding="utf-8", capture_output=True,
+                           timeout=30, check=True)
+    init, catalog, files = [json.loads(v)["result"] for v in reply.stdout.splitlines()]
+    assert init["protocolVersion"] == "2025-11-25"
+    tools = {item["name"] for item in catalog["tools"]}
+    assert {"rescue_scan", "rescue_identify", "rescue_inspect"} <= tools
+    assert not {"rescue_recover", "rescue_clear_mbr", "rescue_train"} & tools
+    assert "demo.dd" in {f["name"] for f in files["structuredContent"]["entries"]}
+    print("Standalone MCP discovery and read-only permissions passed.")
+
+    run("recover", "demo.dd", "-o", "limited", "--max-files", "3", expected=1)
+    replay = run("recover", "demo.dd", "-o", "complete", "--continue-from", "limited")
+    assert replay[-1]["data"]["files"] == 13
+    assert (root / "demo-files/manifest.jsonl").read_bytes() == (root / "complete/manifest.jsonl").read_bytes()
+    assert run("organize", "complete", "-o", "named")[-1]["data"]["files"] == 13
+    assert run("verify", "named")[0]["completed"]
+    assert run("dfxml", "named", "-o", "files.xml")[0]["files"] == 13
+    xml = ET.parse(root / "files.xml")
+    assert len(xml.findall("fileobject")) == 13
+    print("Carving continuation, metadata-based copies and DFXML export passed.")
 
     # Exercise the same multi-run layouts used to seed the image fuzz target.
     generator = source_sample.parents[1] / "fuzz" / "seed_fragments.py"
