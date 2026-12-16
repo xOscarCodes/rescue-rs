@@ -20,6 +20,8 @@ struct Scanner {
     skip_zeros: bool,
     overlap: usize,
     aligned: Vec<Vec<usize>>,
+    // Grid and original scan origin survive chunk, group and free-run changes.
+    grid: Option<(u64, u64)>,
 }
 
 // Relative offsets fit under the scan buffer cap. Aho-Corasick pattern
@@ -101,7 +103,8 @@ impl Scanner {
         // Reuse the automaton across disk images in long-running library and GUI sessions.
         static SCANNERS: [OnceLock<Arc<Scanner>>; 2] = [OnceLock::new(), OnceLock::new()];
         let cache = &SCANNERS[opts.extended as usize];
-        let standard = opts.formats.is_empty() && opts.signature_file.is_none();
+        let standard =
+            opts.formats.is_empty() && opts.signature_file.is_none() && opts.alignment.is_none();
         if standard && let Some(scanner) = cache.get() {
             Self::validate_options(opts, scanner.overlap)?;
             return Ok(scanner.clone());
@@ -117,6 +120,14 @@ impl Scanner {
         if !(1..=32).contains(&opts.threads) || opts.chunk_size == 0 || opts.max_file_size == 0 {
             return Err(invalid(
                 "use 1..=32 threads and positive chunk and file sizes",
+            ));
+        }
+        if opts
+            .alignment
+            .is_some_and(|n| !fragments::valid_block(u64::from(n)))
+        {
+            return Err(invalid(
+                "alignment must be a power of two from 512 to 65536 bytes",
             ));
         }
         if opts.fragments && !fragments::valid_block(opts.fragment_block_size) {
@@ -146,7 +157,12 @@ impl Scanner {
         // Long patterns disambiguate common prefixes. Preserve registration
         // order for ties and always try a parser before a signature estimate.
         signatures.sort_by_key(|s| (block_only(s), catalog::priority(s)));
-        let split = signatures.partition_point(|s| !block_only(s));
+        let grid = opts.alignment.map(|n| (u64::from(n), opts.offset));
+        let split = if grid.is_some() {
+            0
+        } else {
+            signatures.partition_point(|s| !block_only(s))
+        };
         let mut aligned = Vec::new();
         if split != signatures.len() {
             aligned.resize_with(257, Vec::new);
@@ -180,6 +196,7 @@ impl Scanner {
             matcher,
             skip_zeros,
             aligned,
+            grid,
             overlap,
         })
     }
@@ -249,10 +266,13 @@ impl Scanner {
 
     fn search(&self, chunk: &mut Chunk, core: usize, base: u64, cancel: &Cancel) -> io::Result<()> {
         chunk.hits.clear();
-        self.search_bytes(chunk, core, cancel)?;
+        if self.grid.is_none() {
+            self.search_bytes(chunk, core, cancel)?;
+        }
         if !self.aligned.is_empty() {
-            let first = ((512 - base % 512) % 512) as usize;
-            for pos in (first..core).step_by(512) {
+            let step = self.grid.map_or(512, |(n, _)| n);
+            let first = ((step - base % step) % step) as usize;
+            for pos in (first..core).step_by(step as usize) {
                 if cancel.cancelled() {
                     return Ok(());
                 }
@@ -268,7 +288,7 @@ impl Scanner {
                     {
                         continue;
                     }
-                    if !catalog::prefilter(&sig.key, prefix) {
+                    if block_only(sig) && !catalog::prefilter(&sig.key, prefix) {
                         continue;
                     }
                     if chunk.hits.len() == MAX_HITS {
@@ -308,12 +328,18 @@ impl Scanner {
             // failing must never discard an earlier chunk or mask its error.
             let load = |(i, chunk): (usize, &mut Chunk)| {
                 let pos = base + i as u64 * stride;
+                let aligned_pos = match self.grid {
+                    Some((_, origin)) => opts.offset - origin + pos,
+                    None => pos,
+                };
                 let available = image.len() - pos;
                 let size = available.min(stride + self.overlap as u64) as usize;
                 chunk.data.resize(size, 0);
                 chunk.error = image
                     .read_at(pos, &mut chunk.data)
-                    .and_then(|()| self.search(chunk, available.min(stride) as usize, pos, cancel))
+                    .and_then(|()| {
+                        self.search(chunk, available.min(stride) as usize, aligned_pos, cancel)
+                    })
                     .err();
             };
             if let Some(pool) = &pool {

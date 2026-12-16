@@ -527,6 +527,9 @@ struct Search {
     /// Bytes to scan (default through end of image).
     #[arg(long)]
     length: Option<u64>,
+    /// Only examine file starts on this byte grid relative to --offset (512 to 65536).
+    #[arg(long)]
+    alignment: Option<u32>,
     /// Scan only free runs of the filesystem starting at --offset.
     #[arg(long)]
     unallocated: bool,
@@ -588,6 +591,7 @@ fn search(
     let opts = Options {
         offset: args.offset,
         length: args.length,
+        alignment: args.alignment,
         unallocated: args.unallocated,
         fragments: args.fragments,
         fragment_block_size: args.fragment_block_size,

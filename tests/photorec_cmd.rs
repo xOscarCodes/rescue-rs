@@ -94,3 +94,42 @@ fn script_selects_exact_files() {
 fn compare_photorec_cmd() {
     compare(true);
 }
+
+#[test]
+fn explicit_alignment_respects_volume_origin_across_chunks() {
+    let mut bytes = fixture();
+    bytes.copy_within(4096..4165, 412);
+    bytes.copy_within(4096..4165, 8192 + 512);
+    let mut img = vec![0x5a; 33];
+    img.extend_from_slice(&bytes);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("grid.dd");
+    fs::write(&path, img).unwrap();
+    let mut opts = photorec_cmd::parse(
+        "partition_none,blocksize,4096,fileopt,everything,disable,png,enable,search",
+    )
+    .unwrap()
+    .options;
+    opts.offset = 33;
+    opts.threads = 3;
+    opts.chunk_size = 4097;
+    for (align, starts) in [
+        (Some(4096), vec![4129]),
+        (Some(512), vec![4129, 8737]),
+        (None, vec![445, 4129, 8737]),
+    ] {
+        opts.alignment = align;
+        let mut seen = vec![];
+        run(&path, None, &opts, &Cancel::default(), |e| {
+            if let Event::Found(f) = e {
+                seen.push(f.offset)
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, starts);
+    }
+    for bad in [0, 1, 128, 513, 131072, u32::MAX] {
+        opts.alignment = Some(bad);
+        assert!(run(&path, None, &opts, &Cancel::default(), |_| {}).is_err());
+    }
+}

@@ -190,6 +190,7 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
                 if cmd.block_size.replace(n).is_some() {
                     return Err(invalid("duplicate PhotoRec blocksize"));
                 }
+                cmd.options.alignment = Some(n as u32);
                 cmd.options.fragment_block_size = n;
                 words = rest;
             }

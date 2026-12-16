@@ -51,8 +51,7 @@ Non-recovery hints are unsupported. A separate signature file enables
 `custom` by default. The script never supplies a path or loads user settings.
 
 The library functions `photorec_cmd::parse` and `parse_with_signatures`
-perform no image or output I/O. Callers resolve the partition, constrain the
-scan range and apply `Command::block_size` before recovery. Rescue’s limits,
+perform no image or output I/O. Callers resolve the partition and constrain the scan range before recovery. The parser sets `Options::alignment` and `Options::fragment_block_size` when the script includes `blocksize`. Rescue’s limits,
 file validation, naming and estimates apply.
 
 ## Reproduce the comparison

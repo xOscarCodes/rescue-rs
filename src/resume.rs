@@ -42,6 +42,7 @@ impl Header {
                 opts.partial,
                 opts.extended,
                 opts.unallocated,
+                opts.alignment,
                 opts.fragments.then_some(opts.fragment_block_size),
                 groups,
                 inodes,

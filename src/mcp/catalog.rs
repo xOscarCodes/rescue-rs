@@ -77,6 +77,7 @@ fn classify(arg: &clap::Arg) -> Kind {
         "volumes" | "logical" | "ext_group" | "ext_inode" => Kind::Numbers,
         "path" | "sha256" | "format" => Kind::Text,
         "active"
+        | "alignment"
         | "offset"
         | "length"
         | "sector_size"
