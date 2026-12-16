@@ -179,3 +179,37 @@ pub(crate) fn publish(
     tmp.persist_noclobber(destination).map_err(|e| e.error)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn publication_rechecks_cancellation_source_and_destination_after_staging() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let image = dir.path().join("image");
+        let dst = dir.path().join("output");
+        fs::write(&image, b"unchanged")?;
+        let snapshot = Snapshot::open(&image)?;
+        let cancel = Cancel::default();
+
+        let tmp = stage(&dst)?;
+        fs::write(&dst, b"new occupant")?;
+        assert!(publish(tmp, &dst, &snapshot, &cancel).is_err());
+        assert_eq!(fs::read(&dst)?, b"new occupant");
+
+        let other = dir.path().join("other");
+        let tmp = stage(&other)?;
+        let stop = Cancel::default();
+        stop.cancel();
+        assert!(publish(tmp, &other, &snapshot, &stop).is_err());
+
+        let tmp = stage(&other)?;
+        fs::write(&image, b"changed")?;
+        assert!(publish(tmp, &other, &snapshot, &cancel).is_err());
+        assert!(!other.exists());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        Ok(())
+    }
+}

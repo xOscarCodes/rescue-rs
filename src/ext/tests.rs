@@ -445,3 +445,22 @@ fn double_and_triple_indirect_pointers_preserve_logical_offsets_and_reject_cycle
     fs::write(&path, img).unwrap();
     assert!(!entries(&path).unwrap()[1].recoverable);
 }
+
+#[test]
+fn display_paths_neutralize_directional_marks_and_root_cannot_be_exported() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("image");
+    let out = dir.path().join("out");
+    let mut bytes = fixture();
+    bytes[block(71) + 32..block(71) + 36].copy_from_slice("\\\u{202e}".as_bytes());
+    fs::write(&path, &bytes)?;
+    let mut names = vec![];
+    filesystem::list(&path, BASE, &Cancel::default(), |f| names.push(f.path))?;
+    assert_eq!(names[1], "/nested/��");
+    // A corrupted mode field must not turn the reserved root into a regular export.
+    put16(&mut bytes, ROOT, 0x81a4);
+    fs::write(&path, &bytes)?;
+    assert!(filesystem::recover(&path, BASE, 2, &out, &Cancel::default()).is_err());
+    assert!(!out.exists());
+    Ok(())
+}

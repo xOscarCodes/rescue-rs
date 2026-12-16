@@ -495,3 +495,31 @@ fn empty_file_uninitialized_mft_tail_and_invalid_geometry() {
     fs::write(&image, &v[..v.len() - 1]).unwrap();
     assert!(scan(&image).is_err());
 }
+
+#[test]
+fn stream_and_file_labels_cannot_insert_new_lines_or_bidi_controls() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("image");
+    let mut bytes = fixture();
+    install(
+        &mut bytes,
+        record(
+            17,
+            0,
+            0,
+            vec![
+                name(5, "a\u{2028}b\u{2066}.txt"),
+                resident(DATA, "x\u{200f}y", b"data"),
+            ],
+        ),
+    );
+    fs::write(&path, &bytes)?;
+    let mut labels = vec![];
+    filesystem::list(&path, BASE as u64, &Cancel::default(), |f| {
+        if f.id as u32 == 17 {
+            labels.push(f.path);
+        }
+    })?;
+    assert_eq!(labels, ["/a�b�.txt", "/a�b�.txt:x�y"]);
+    Ok(())
+}
