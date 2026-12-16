@@ -1,5 +1,7 @@
 # Carving isolated signature probes
 
+See also [the same signatures on pseudorandom data](registration-probes.md). That experiment includes a case where the reference output contains synthetic zeros.
+
 ## Compatibility recovery in 0.6.0
 
 The [compatibility run](comparison/carving-compat.csv) uses the same synthetic

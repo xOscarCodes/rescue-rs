@@ -19,6 +19,8 @@ The `/cmd` alias selects the read-only command. `/d PATH /cmd` selects an export
 
 The [MCP tools](mcp.md) are `rescue_testdisk` and `rescue_testdisk_copy`. Library callers use `rescue::testdisk_cmd::parse(script)?` and check `needs_output()` before calling `execute`. Parsing performs no I/O. Execution holds one open image and confines filesystem reads to the selected volume. A visitor receives listing and copy records, superblock hits, optional header dumps or image progress. The caller supplies a cancellation token.
 
+For `-lu`, `/list`, `/backup` and `/saveheader` see [classic arguments](aliases.md). To try a different type or preview a range before copying it, see [temporary selections](testdisk-selection.md).
+
 ## Supported scripts
 
 | Script | Requested operation |
@@ -31,6 +33,8 @@ The [MCP tools](mcp.md) are `rescue_testdisk` and `rescue_testdisk_copy`. Librar
 | `partition_i386,analyse,search,write` | Reconstruct an empty MBR table on a new disk image |
 | `partition_gpt,analyse,search,noconfirm,write` | Rebuild a lost GPT or restore one missing copy on a new disk image |
 | `geometry,N,4096,analyse` | Use 4096-byte logical sectors |
+| `partition_i386,advanced,2,type,0c,boot,list` | Try a FAT32 type hint on slot 2 without editing its entry |
+| `partition_mac,advanced,addpart,s,2048,S,4095,T,83,255,copy` | Save a temporary partition spanning sectors 2048 through 4095 |
 | `partition_i386,advanced,2,copy` | Export the raw bytes of MBR slot 2 to one file |
 | `partition_gpt,advanced,3,superblock` | Locate ext superblocks or compare HFS volume headers |
 | `partition_none,advanced,boot,dump` | Inspect FAT, exFAT or NTFS boot records and print their bytes |

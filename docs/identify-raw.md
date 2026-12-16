@@ -129,6 +129,4 @@ a 507-byte estimate for the 512-byte XML sample. Rust reports sizes only
 for structural or checksum matches. This also gives it measured ends for
 some files where C prints just a label, including gzip and TAR.
 
-These results apply to the tested files and limits. Smaller checked
-prefixes still yielded disagreements for SQLite and BitTorrent at 64
-bytes, FITS at 256 bytes and MP3 at 384 bytes.
+See the [short-prefix comparisons](identify-prefixes.md) for SQLite, BitTorrent, FITS, MP3 and other truncated inputs. The [pseudorandom header tests](registration-probes.md) measure how matching signatures and damaged fields affect the result.

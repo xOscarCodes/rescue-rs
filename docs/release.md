@@ -14,9 +14,11 @@ The full kit includes both apps, a 16 MiB sample with 13 known files, the guide,
 
 ### What changed
 
+- Use **PhotoRec &amp; FAT recovery…** on the desktop to preview a script, saved session or FAT directory search before choosing a destination.
 - Resume a [PhotoRec search](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/photorec-session.md) with `rescue scan disk.img --photorec-session saved/photorec.ses --sector-size 512`. Use the same disk and sector size. The session itself cannot confirm their identity.
 - Preview and export contiguous file estimates from [surviving FAT directories](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/fat-unformat.md) after a quick format. Saved sessions restrict the search to the remaining ranges.
 - Select **Reassemble fragmented files** or use `--fragments` for [progressive JPEG](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/progressive-jpeg.md) and [ZIP members](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/zip-members.md). Tests check the bytes and original sector locations.
+- Run [classic TestDisk arguments](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/aliases.md) and try [temporary partition ranges or type hints](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/testdisk-selection.md) on a read-only source.
 - [Rebuild partition tables](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/partition-recovery.md) using surviving boot records or ext superblocks. [Scripted repairs](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/testdisk-cmd.md) also support explicit MBR and GPT table writes, FAT and NTFS boot reconstruction and mirror repairs. Every repair requires a new output image.
 - Replay a supported [external ext journal](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/extjournal.md) on a whole-image copy from the desktop, CLI or MCP. The journal must come from the same capture and belong to just one volume.
 - [PhotoRec compatibility](https://github.com/xOscarCodes/rescue-rs/blob/v0.6.0/docs/carving-comparison.md) matched all 782 isolated registration probes in this comparison. Both tools wrote 181 files with matching bytes and suffixes and skipped 601. Review estimated results separately. The optional `paranoid_no` setting now supports block estimates for 38 families.

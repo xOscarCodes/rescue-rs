@@ -13,7 +13,7 @@ Rust callers can set `Options.photorec_compat`. Keep the same mode when continui
 The [fallback reader](../src/compat.rs) covers the 19 registrations that
 only PhotoRec saved in the [0.5.0 carving comparison](carving-comparison.md).
 It also recognizes the two other HTML doctype registrations handled by the
-same callback. The structured reader gets the first attempt. Every result
+same callback. See the [pseudorandom comparisons](registration-probes.md) for additional checks, including encrypted RAR headers, text variants and XZ footers. The structured reader gets the first attempt. Every result
 from the fallback has **estimated** integrity, including results with a
 calculated length. A matching header alone can leave unrelated data or
 padding in an estimate.

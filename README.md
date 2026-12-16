@@ -66,7 +66,7 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 | Inspect and document results | [`fidentify` and `identify-tree`](docs/identify.md), [`organize`](docs/organize.md) and [`dfxml`](docs/dfxml.md) | Embedded metadata is advisory. DFXML reports byte runs and SHA-256. |
 | Restore a [volume boot record](docs/boot.md) | `repair-boot` for FAT32, exFAT or NTFS | One intact record and the exact volume bounds are required. |
 
-To import a [saved PhotoRec session](docs/photorec-session.md), supply the original image and sector size. Run `rescue scan disk.img --photorec-session saved/photorec.ses --sector-size 512` to preview the remaining ranges.
+For [classic command arguments](docs/aliases.md), try `rescue -lu disk.img`. To import a [saved PhotoRec session](docs/photorec-session.md), supply the original image and sector size. Run `rescue scan disk.img --photorec-session saved/photorec.ses --sector-size 512` to preview the remaining ranges.
 
 Use [`--photorec-compat`](docs/photorec-fallback.md) to include some incomplete files that PhotoRec saves. Review `.estimated` outputs separately. They can include unrelated data.
 
@@ -105,6 +105,15 @@ cargo build --release --locked --manifest-path desktop/Cargo.toml
 ```
 
 Choose an image and use **Inspect partitions** to select a volume. Open **Browse files** for individual records. For carving, select an existing destination parent and start recovery. Verify the new child folder when finished. See the [desktop guide](desktop/README.md) for filters and settings.
+
+<details>
+<summary>Preview a saved PhotoRec session, script or FAT recovery</summary>
+
+Open **PhotoRec &amp; FAT recovery…** below Scan settings. Choose the method and confirm the original sector size. **Preview scan** reports the number of candidates before you select an output folder. For a repeatable example on the sample, use `partition_none,fileopt,everything,disable,jpg,enable,png,enable,search`.
+
+![Tauri preview of a PhotoRec script reporting three JPEG or PNG candidates and no files saved](docs/photorec-preview.png)
+
+</details>
 
 <details>
 <summary>Choose between standard, extended and PhotoRec matching</summary>
