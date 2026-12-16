@@ -1,5 +1,19 @@
 # Four-sector permutation tests
 
+## Rescue 0.5.1 results
+
+With `--fragments`, Rescue recovered **240 of 240** sector arrangements and **60 of 60** additional placements on pseudorandom data. Each output matched its original bytes and the actual sequence of source ranges. The two experiments reuse five small files. They test the search on specific layouts and cannot predict the success rate on used media.
+
+| Test set | Rescue 0.5.0 exact | Rescue 0.5.1 exact | PhotoRec 7.3-WIP brute force exact |
+| --- | ---: | ---: | ---: |
+| 24 adjacent orders per format | 102 / 120 | 120 / 120 | 4 / 120 |
+| 24 scattered orders per format | 0 / 120 | 120 / 120 | 0 / 120 |
+| 12 placements per format on pseudorandom data | 12 / 60 | 60 / 60 | 0 / 60 |
+
+[All 240 arrangements](comparison/permutations.csv) include five intact controls. The additional [60 images](comparison/noise.csv) have 64 sectors of SHAKE256 output seeded with `noise` and a trial byte. The harness places each original at four distinct sector numbers from 2 through 61 drawn with Python’s `random.Random(1023 + trial)`. It leaves unrelated bytes after the final short fragment. Both Rescue versions were checked against the same inputs. See the [0.5.0 noise results](comparison/noise-0.5.csv).
+
+The [JPEG search](fragments.md#limits-and-cost) can now follow a split Huffman table and reuse failed decoding attempts on identical prefixes. The [checksum search](scatter-crc.md) covers a larger set of positions for short PNG, Ogg, gzip and ZIP records. The search still has limited work and distance budgets. JPEG lacks a payload checksum. In the separate [overwrite controls](fragment-comparison.md), neither program could recover missing original bytes.
+
 ## Rescue 0.5.0 baseline
 
 With fragment search enabled, Rescue 0.5.0 recovered **102 of 240 originals**
@@ -56,7 +70,17 @@ remain visible in the CSV along with work-limit and ambiguity counts.
 ## Reproduce on Linux
 
 Use Python 3.11 or later, the [pinned PhotoRec build](comparison.md#reproduce-on-linux)
-and a new output path. The baseline at `457a990` used Python 3.12.14 and the
+and new output paths. The 0.5.1 run at `6190e2f` used the Linux CLI with SHA-256 `cb266cd0dd610a6b2a4d70b5aafec162f7c7bdd4c5903a57ff86f8312ec3da82`.
+
+```sh
+export REFERENCE_BIN=/path/to/testdisk/src
+python3 -B tools/compare_fragments.py --permutations --rescue target/release/rescue orders.csv
+python3 -B tools/compare_fragments.py --noise --rescue target/release/rescue noise.csv
+diff -u docs/comparison/permutations.csv orders.csv
+diff -u docs/comparison/noise.csv noise.csv
+```
+
+The baseline at `457a990` used Python 3.12.14 and the
 [same executables](fragment-comparison.md#reproduce-on-linux) as the
 35-case comparison. Supply the 0.5.0 CLI for a baseline check.
 

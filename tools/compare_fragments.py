@@ -9,6 +9,7 @@ from itertools import permutations
 import json
 import os
 from pathlib import Path
+import random
 import struct
 import tempfile
 import zipfile
@@ -63,23 +64,31 @@ def originals():
     return {"jpg": jpg, "png": png, "ogg": ogg, "gz": member.getvalue(), "zip": archive.getvalue()}
 
 
-def cases(all_orders):
+def cases(all_orders, noise=False):
     samples = originals()
+    if noise:
+        for family, original in samples.items():
+            for trial in range(12):
+                sectors = random.Random(1023 + trial).sample(range(2, 62), 4)
+                yield f"noise-{trial}", family, original, "_".join(map(str, sectors)), sectors, trial
+        return
     if not all_orders:
         for family, original in samples.items():
             for layout, sectors in LAYOUTS.items():
-                yield None, family, original, layout, sectors
+                yield None, family, original, layout, sectors, None
         return
     for group, slots in SLOTS.items():
         for family, original in samples.items():
             for sectors in permutations(slots):
-                yield group, family, original, "_".join(map(str, sectors)), sectors
+                yield group, family, original, "_".join(map(str, sectors)), sectors, None
 
 
-def fixture(layout, original, sectors):
+def fixture(layout, original, sectors, noise_seed=None):
     if not 3 * SECTOR < len(original) <= 4 * SECTOR:
         raise ValueError("expected a four-sector original")
     image = bytearray(64 * SECTOR)
+    if noise_seed is not None:
+        image[:] = hashlib.shake_256(b"noise" + bytes([noise_seed])).digest(len(image))
     if layout in ("gap_ff", "gap_a5", "two_gaps", "overwritten"):
         image[10 * SECTOR:11 * SECTOR] = (b"\xff" if layout == "gap_ff" else b"\xa5") * SECTOR
     if layout == "two_gaps":
@@ -171,8 +180,8 @@ def outcome(original, data):
     return "different"
 
 
-def compare(photorec, rescue, family, original, layout, sectors):
-    image = fixture(layout, original, sectors)
+def compare(photorec, rescue, family, original, layout, sectors, noise_seed=None):
+    image = fixture(layout, original, sectors, noise_seed)
     row = dict(family=family, layout=layout, original_bytes=len(original), original_sha256=sha(original))
     for name, backend, binary, enabled in (
         ("photorec", reference, photorec, False),
@@ -202,8 +211,11 @@ def compare(photorec, rescue, family, original, layout, sectors):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new CSV file")
-    parser.add_argument("--permutations", action="store_true",
-                        help="try all 24 orders of adjacent and scattered sectors per family")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--permutations", action="store_true",
+                      help="try all 24 orders of adjacent and scattered sectors per family")
+    mode.add_argument("--noise", action="store_true",
+                      help="try 12 reproducible placements per family on pseudorandom bytes")
     parser.add_argument("--rescue", type=Path, default=REPO / "target/release/rescue")
     reference_bin = os.environ.get("REFERENCE_BIN")
     parser.add_argument("--photorec", type=Path, help="trusted PhotoRec binary",
@@ -220,9 +232,9 @@ def main():
         os.environ.update(HOME=home, TERM="xterm", LC_ALL="C", TZ="UTC")
         for path in (rescue, photorec):
             print(path.name, sha(path.read_bytes()))
-        for group, family, original, layout, sectors in cases(args.permutations):
+        for group, family, original, layout, sectors, seed in cases(args.permutations, args.noise):
             try:
-                row = compare(photorec, rescue, family, original, layout, sectors)
+                row = compare(photorec, rescue, family, original, layout, sectors, seed)
                 rows.append(dict(group=group, **row) if group else row)
             except Exception as exc:
                 raise RuntimeError(f"{family} {layout}") from exc

@@ -1,10 +1,10 @@
 # Validation and coverage
 
-Rescue 0.5.0 is tested on synthetic files and newly formatted disk images. The tests do not exercise failing hardware. Preserve the original and independently check important results.
+Rescue 0.5.1 is tested on synthetic files and newly formatted disk images. The tests do not exercise failing hardware. Preserve the original and independently check important results.
 
 ## Platform results
 
-The [native matrix](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) builds on each operating system. Publication requires all four jobs and packaging to succeed. The [release notes](https://github.com/xOscarCodes/rescue-rs/releases/tag/v0.5.0) link to the native run for the exact shipped revision. See [download verification](downloads.md) for checksums and signed build provenance.
+The [native matrix](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) builds on each operating system. Publication requires all four jobs and packaging to succeed. The [release notes](https://github.com/xOscarCodes/rescue-rs/releases/tag/v0.5.1) link to the native run for the exact shipped revision. See [download verification](downloads.md) for checksums and signed build provenance.
 
 | Host | Checks | Limits |
 | --- | --- | --- |
@@ -36,9 +36,11 @@ python3 tools/check_ui.py
 
 On Linux, install dosfstools, mtools, `mkfs.exfat` and `sfdisk` with sector-size support, NTFS-3G tools, TestDisk, e2fsprogs and CPython 3.12 on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. Set `REFERENCE_BIN` to the directory containing the pinned reference programs and `TESTDISK_BIN` and `PHOTOREC_BIN` to their executable paths. Set `RESCUE_TESTDISK` to the [NTFS-enabled build](filesystem-comparison.md#reproduce-on-linux) to compare partial exports. The `--no-default-features` configuration exercises the library separately. These test sets overlap.
 
-At `39c63e6` on Linux, 636 tests passed with the optional fixtures enabled. The library-only configuration passed 573 tests with 31 optional tests skipped. All 20 desktop backend tests passed. The packaged CLI test checks all 13 sample outputs, including the shorter TAR without optional padding, and verifies the manifest.
+At `6190e2f` on Linux, 649 tests passed with the optional fixtures enabled. The library-only configuration passed 586 tests with 31 optional tests skipped. All 20 desktop backend tests passed. The packaged CLI test checks all 13 sample outputs, including the shorter TAR without optional padding, and verifies the manifest.
 
 The [official Python MCP client test](../tools/mcp_smoke.py) negotiated protocol `2025-11-25` with 22 read-only tools and 50 total tools without device grants when writes were explicitly enabled. It exercised checked directory identification, PhotoRec selection, TestDisk analysis and image quotas, progress, scope enforcement and recovery using the release CLI. To repeat in a Python virtual environment run `python -m pip install 'mcp>=1.22,<2'` and `python tools/mcp_smoke.py target/release/rescue`.
+
+The [MCP recovery checks](mcp.md#check-repairs-with-independent-tools-on-linux) also cancelled a sparse 4 GiB scan and verified continued access in the same session. TestDisk and `sfdisk` confirmed two partition ranges on each of four repaired GPT images. Both headers missing prevented a write. FAT32 recovery matched 13 live files, a deleted 131,120-byte file and the original image. Across nine NTFS repairs, Rust and `ntfscat` exported the same 253,744-byte payload.
 
 ## What the tests exercise
 
@@ -65,6 +67,7 @@ Further desktop interaction on Linux copied a FAT folder and [verified its conte
 | [Metadata callbacks](metadata.md#development-checks) | 17 of 20 new dates and 17 of 18 recovered name stems matched directly. Differences in the remaining values are documented. |
 | [Checked identification](comparison.md#checked-fidentify-labels) | All 790 labels or unknowns agreed for both the full catalog and the original format selector. Sizes and dates are separate comparisons. |
 | [Specialized identification](identify-only.md) | 118 camera and filesystem label comparisons and [134 additional header comparisons](identify-legacy.md) matched the pinned fidentify build. |
+| [Sector order and noise](permutations.md) | The 0.5.1 fragment search recovered all 240 sector orders and all 60 placements on pseudorandom data. These cases reuse five four-sector files. |
 | [Fragmented layouts](fragment-comparison.md) | 25 of 25 original hashes matched with `--fragments`. Five overwritten controls produced no result. |
 | [Carving sparse signature probes](carving-comparison.md) | Of 782 probes, both tools wrote the same bytes for 162. Only PhotoRec wrote a file for 19. Neither wrote a file for 601. |
 | [Nonempty variants](variant-checks.md) | All 24 checked upstream labels matched, and Rust reproduced each generated input exactly. |
