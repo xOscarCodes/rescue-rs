@@ -664,6 +664,21 @@ pub fn run(
     cancel: &Cancel,
     event: impl FnMut(Event),
 ) -> io::Result<Stats> {
+    run_targeted(image, output, opts, &[], &[], cancel, event)
+}
+
+/// As with [run], but restrict carving to the union of ext block groups
+/// selected by group number or inode. Both lists empty select the entire
+/// range. Free-space mode intersects each selected group with free runs.
+pub fn run_targeted(
+    image: &Path,
+    output: Option<&Path>,
+    opts: &Options,
+    groups: &[u64],
+    inodes: &[u64],
+    cancel: &Cancel,
+    event: impl FnMut(Event),
+) -> io::Result<Stats> {
     let start = Instant::now();
     let snapshot = source::Snapshot::open(image)?;
     let file = &snapshot.file;
@@ -676,6 +691,12 @@ pub fn run(
         return Err(invalid("requested range exceeds image size"));
     }
     let selected = View::new(file, opts.offset, total, cancel)?;
+    let end = opts.offset + total;
+    let targets = if groups.is_empty() && inodes.is_empty() {
+        Vec::new()
+    } else {
+        ext::target_ranges_in(&snapshot, opts.offset, groups, inodes, cancel)?
+    };
     let scanner = Scanner::configured(opts)?;
     let mut recovery = Recovery {
         image: file,
@@ -702,10 +723,12 @@ pub fn run(
         pending: None,
     };
     recovery.progress(true);
-    let result = if opts.unallocated {
-        let end = opts.offset + total;
+    let result = if opts.unallocated || !targets.is_empty() {
+        // Account separately for the two filters, including partially completed runs.
+        let mut remaining = targets.iter().peekable();
+        let mut excluded = 0u64;
         let mut sub = opts.clone();
-        let result = filesystem::free_ranges_in(&snapshot, opts.offset, cancel, |at, len| {
+        let mut scan_run = |at: u64, len: u64| {
             if cancel.cancelled() {
                 return Err(io::Error::other("cancelled"));
             }
@@ -716,7 +739,22 @@ pub fn run(
             if at < cursor {
                 return Err(invalid("overlapping allocation runs"));
             }
-            recovery.stats.skipped_allocated += at - cursor;
+            if targets.is_empty() {
+                recovery.stats.skipped_allocated += at - cursor;
+            } else {
+                while let Some(range) = remaining.peek() {
+                    if range.offset + range.length > at {
+                        break;
+                    }
+                    excluded += range.length;
+                    remaining.next();
+                }
+                let seen = excluded + remaining.peek().map_or(0, |r| at.saturating_sub(r.offset));
+                let skipped = at - opts.offset - seen;
+                recovery.stats.skipped_allocated +=
+                    at - cursor - (skipped - recovery.stats.skipped_unselected);
+                recovery.stats.skipped_unselected = skipped;
+            }
             recovery.stats.scanned = at - opts.offset;
             let len = len.min(end - at);
             sub.offset = at;
@@ -731,9 +769,37 @@ pub fn run(
             recovery.flush_pending(recovery.end)?;
             recovery.progress(false);
             Ok(())
-        });
+        };
+        let result = if !opts.unallocated {
+            targets
+                .iter()
+                .try_for_each(|r| scan_run(r.offset, r.length))
+        } else {
+            filesystem::free_ranges_in(&snapshot, opts.offset, cancel, |at, len| {
+                if targets.is_empty() {
+                    return scan_run(at, len);
+                }
+                let stop = at.saturating_add(len).min(end);
+                let first = targets.partition_point(|r| r.offset + r.length <= at);
+                for r in targets[first..].iter().take_while(|r| r.offset < stop) {
+                    let start = at.max(r.offset);
+                    scan_run(start, stop.min(r.offset + r.length) - start)?;
+                }
+                Ok(())
+            })
+        };
         if result.is_ok() && !cancel.cancelled() {
-            recovery.stats.skipped_allocated += total - recovery.stats.scanned;
+            let skipped = total - recovery.stats.scanned
+                + recovery.stats.skipped_allocated
+                + recovery.stats.skipped_unselected;
+            if !targets.is_empty() {
+                let included: u64 = targets
+                    .iter()
+                    .map(|r| r.length.min(end.saturating_sub(r.offset)))
+                    .sum();
+                recovery.stats.skipped_unselected = total - included;
+            }
+            recovery.stats.skipped_allocated = skipped - recovery.stats.skipped_unselected;
             recovery.stats.scanned = total;
         }
         result

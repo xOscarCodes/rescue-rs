@@ -165,6 +165,45 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
+    /// Identify one raw file from byte zero by its contents.
+    Identify {
+        #[arg(value_name = "FILE")]
+        image: PathBuf,
+        /// Include less distinctive signatures.
+        #[arg(long)]
+        extended: bool,
+        /// Comma-separated format families to test.
+        #[arg(long, value_delimiter = ',')]
+        formats: Vec<String>,
+        /// Use additional PhotoRec-style signatures.
+        #[arg(long)]
+        signature_file: Option<PathBuf>,
+        /// Include partial matches.
+        #[arg(long)]
+        partial: bool,
+        /// Maximum number of bytes to identify.
+        #[arg(long, default_value_t=Options::default().max_file_size)]
+        max_file_size: u64,
+    },
+    /// Find primary and backup ext superblocks within the selected range.
+    ExtSuperblocks {
+        #[command(flatten)]
+        volume: Volume,
+        /// Byte length of the search window. Defaults through end of image.
+        #[arg(long)]
+        length: Option<u64>,
+    },
+    /// Show the ext block groups selected for carving, in absolute bytes.
+    ExtRanges {
+        #[command(flatten)]
+        volume: Volume,
+        #[command(flatten)]
+        selection: ExtSelection,
+    },
+    /// Check whether lost NTFS boot records can be reconstructed.
+    InspectNtfs(Bounds),
+    /// Restore lost NTFS boot records using the MFTs and root index on a copy.
+    RebuildNtfs(CopyVolume),
     /// Check the mirrored prefix of the NTFS master file table.
     CheckMft(Volume),
     /// Restore one damaged NTFS MFT mirror from a validated donor on a copy.
@@ -274,7 +313,19 @@ struct CopyVolume {
 }
 
 #[derive(Args)]
+struct ExtSelection {
+    /// Select zero-based ext block groups, comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    ext_group: Vec<u64>,
+    /// Select whole ext groups by one-based inode number, comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    ext_inode: Vec<u64>,
+}
+
+#[derive(Args)]
 struct Search {
+    #[command(flatten)]
+    selection: ExtSelection,
     image: PathBuf,
     /// Absolute start in bytes.
     #[arg(long, default_value_t = 0)]
@@ -365,53 +416,68 @@ fn search(
         )
     };
     let mut written = Ok(());
-    let result = rescue::run(&args.image, dst, &opts, cancel, |event| {
-        if written.is_err() {
-            return;
-        }
-        written = match &event {
-            Event::Progress(_) if quiet => Ok(()),
-            _ if json => line(out, &event),
-            Event::Progress(s) => {
-                bar.set_length(s.total);
-                bar.set_position(s.scanned);
-                bar.set_message(format!(
-                    "{} files, {} bytes found, {} bytes in flight",
-                    s.files, s.bytes, s.in_flight_bytes
-                ));
-                Ok(())
+    let result = rescue::run_targeted(
+        &args.image,
+        dst,
+        &opts,
+        &args.selection.ext_group,
+        &args.selection.ext_inode,
+        cancel,
+        |event| {
+            if written.is_err() {
+                return;
             }
-            Event::Found(f) => bar.suspend(|| {
-                write!(
-                    out,
-                    "{}\t{} bytes\t{}\t{:?}\t{}\t{}\t{}",
-                    f.offset,
-                    f.size,
-                    f.extension,
-                    f.integrity,
-                    f.filename.as_deref().unwrap_or("-"),
-                    f.sha256.as_deref().unwrap_or("-"),
-                    f.prediction
-                        .as_ref()
-                        .map(|p| format!("{:?} ({:.3})", p.label, p.similarity))
-                        .unwrap_or_default()
-                )?;
-                for run in &f.fragments {
-                    write!(out, "\tfragment offset={} bytes={}", run.offset, run.size)?;
+            written = match &event {
+                Event::Progress(_) if quiet => Ok(()),
+                _ if json => line(out, &event),
+                Event::Progress(s) => {
+                    bar.set_length(s.total);
+                    bar.set_position(s.scanned);
+                    bar.set_message(format!(
+                        "{} files, {} bytes found, {} bytes in flight",
+                        s.files, s.bytes, s.in_flight_bytes
+                    ));
+                    Ok(())
                 }
-                writeln!(out)
-            }),
-        };
-        if written.is_err() {
-            cancel.cancel();
-        }
-    });
+                Event::Found(f) => bar.suspend(|| {
+                    write!(
+                        out,
+                        "{}\t{} bytes\t{}\t{:?}\t{}\t{}\t{}",
+                        f.offset,
+                        f.size,
+                        f.extension,
+                        f.integrity,
+                        f.filename.as_deref().unwrap_or("-"),
+                        f.sha256.as_deref().unwrap_or("-"),
+                        f.prediction
+                            .as_ref()
+                            .map(|p| format!("{:?} ({:.3})", p.label, p.similarity))
+                            .unwrap_or_default()
+                    )?;
+                    for run in &f.fragments {
+                        write!(out, "\tfragment offset={} bytes={}", run.offset, run.size)?;
+                    }
+                    writeln!(out)
+                }),
+            };
+            if written.is_err() {
+                cancel.cancel();
+            }
+        },
+    );
     bar.finish_and_clear();
     written?;
     let s = result?;
     if json {
         line(out, &json!({"event":"summary","data":s}))
     } else {
+        if s.skipped_unselected > 0 {
+            writeln!(
+                out,
+                "{} bytes outside selected ext groups",
+                s.skipped_unselected
+            )?;
+        }
         if opts.unallocated {
             writeln!(
                 out,
@@ -722,6 +788,82 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 )?;
             }
         }
+        Identify {
+            image,
+            extended,
+            formats,
+            partial,
+            max_file_size,
+            signature_file,
+        } => {
+            let info = rescue::identify(
+                &image,
+                &Options {
+                    extended,
+                    formats,
+                    partial,
+                    max_file_size,
+                    signature_file,
+                    ..Options::default()
+                },
+                cancel,
+            )?;
+            if json {
+                line(out, &info)?
+            } else if let Some(info) = info {
+                writeln!(
+                    out,
+                    "{} ({})\t{} of {} bytes\t{:?}",
+                    info.extension, info.family, info.size, info.file_size, info.integrity
+                )?
+            } else {
+                writeln!(out, "Unknown file type")?
+            }
+        }
+        ExtSuperblocks { volume: v, length } => {
+            for s in rescue::ext::superblocks(&v.image, v.offset, length, cancel)? {
+                report(out, json, &s)?;
+            }
+        }
+        ExtRanges {
+            volume: v,
+            selection: s,
+        } => {
+            for r in
+                rescue::ext::target_ranges(&v.image, v.offset, &s.ext_group, &s.ext_inode, cancel)?
+            {
+                report(out, json, &r)?;
+            }
+        }
+        InspectNtfs(Bounds {
+            volume: v,
+            length,
+            sector_size,
+        }) => report(
+            out,
+            json,
+            &rescue::ntfs::inspect_boot_rebuild(&v.image, v.offset, length, sector_size, cancel)?,
+        )?,
+        RebuildNtfs(CopyVolume {
+            bounds:
+                Bounds {
+                    volume: v,
+                    length,
+                    sector_size,
+                },
+            dst,
+        }) => report(
+            out,
+            json,
+            &rescue::ntfs::rebuild_boot(
+                &v.image,
+                &dst.output,
+                v.offset,
+                length,
+                sector_size,
+                cancel,
+            )?,
+        )?,
         CheckMft(v) => report(
             out,
             json,

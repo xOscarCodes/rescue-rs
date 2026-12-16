@@ -308,7 +308,9 @@ pub fn verify_with_cancel(dir: &Path, cancel: &Cancel) -> io::Result<Verificatio
             let s: Stats = serde_json::from_reader(file.take(16384))?;
             result.completed = !s.cancelled
                 && s.scanned == s.total
-                && s.skipped_allocated <= s.total
+                && s.skipped_allocated
+                    .checked_add(s.skipped_unselected)
+                    .is_some_and(|n| n <= s.total)
                 && s.files == result.checked
                 && s.fragmented == fragmented
                 && match s.fragment_block_size {

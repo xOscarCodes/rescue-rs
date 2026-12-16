@@ -41,7 +41,7 @@ mod textvol;
 mod tga;
 mod translated;
 mod variants;
-pub use engine::run;
+pub use engine::{run, run_targeted};
 pub use identify::{Identification, identify};
 pub use output::{Verification, verify, verify_with_cancel};
 
@@ -149,6 +149,9 @@ pub struct Stats {
     /// Bytes excluded by filesystem allocation metadata.
     #[serde(default)]
     pub skipped_allocated: u64,
+    /// Bytes outside selected groups. Counted before filtering by allocation.
+    #[serde(default)]
+    pub skipped_unselected: u64,
     pub candidates: u64,
     pub rejected: u64,
     pub files: u64,

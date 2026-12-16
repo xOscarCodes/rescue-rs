@@ -271,3 +271,66 @@ fn bigalloc_group_zero_and_shifted_backup_addresses() -> io::Result<()> {
     assert_eq!(superblocks(&image, OFFSET, None, &c)?, copies[1..]);
     Ok(())
 }
+
+#[test]
+fn carve_group_union_stops_at_each_boundary_and_respects_the_window() -> io::Result<()> {
+    use rescue::{Event, Options, run_targeted};
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("image");
+    let sig = d.path().join("extra.sig");
+    fs::write(&sig, "target 0 \"UniqueMarker42\"\n")?;
+    let mut bytes = fixture(1024, 0, 1);
+    for g in 1..=5 {
+        let pos = at(1024, g) + 4096;
+        bytes[pos..pos + 14].copy_from_slice(b"UniqueMarker42");
+    }
+    fs::write(&image, bytes)?;
+    let opts = Options {
+        offset: OFFSET,
+        length: Some((at(1024, 4) + 8192 - BASE) as u64),
+        formats: vec!["target".into()],
+        signature_file: Some(sig),
+        ..Options::default()
+    };
+    let out = d.path().join("out");
+    let mut hits = vec![];
+    let stats = run_targeted(
+        &image,
+        Some(&out),
+        &opts,
+        &[2, 4, 4],
+        &[33],
+        &Cancel::default(),
+        |ev| {
+            if let Event::Found(f) = ev {
+                hits.push((f.offset, f.size))
+            }
+        },
+    )?;
+    assert_eq!(
+        hits,
+        vec![
+            ((at(1024, 2) + 4096) as u64, 61440),
+            ((at(1024, 4) + 4096) as u64, 4096)
+        ]
+    );
+    assert_eq!(stats.scanned, stats.total);
+    assert_eq!(stats.skipped_allocated, 0);
+    assert_eq!(stats.skipped_unselected, stats.total - 65536 - 8192);
+    assert!(rescue::verify(&out)?.ok());
+    let other = d.path().join("other");
+    assert!(
+        run_targeted(
+            &image,
+            Some(&other),
+            &opts,
+            &[999],
+            &[],
+            &Cancel::default(),
+            |_| {}
+        )
+        .is_err()
+    );
+    assert!(!other.exists());
+    Ok(())
+}

@@ -72,7 +72,7 @@ fn classify(arg: &clap::Arg) -> Kind {
         "map" => Kind::Map,
         "scheme" => Kind::Scheme,
         "formats" => Kind::Names,
-        "volumes" => Kind::Numbers,
+        "volumes" | "ext_group" | "ext_inode" => Kind::Numbers,
         "path" | "sha256" | "format" => Kind::Text,
         "offset"
         | "length"
@@ -150,7 +150,11 @@ pub(super) fn build(writes: bool) -> Tools {
         if write && !writes {
             continue;
         }
-        let desc = cmd.get_about().map(|s| s.to_string()).unwrap_or_default();
+        let desc = if op == "acquire" {
+            "Copy a regular file to a raw image directory.".to_owned()
+        } else {
+            cmd.get_about().map(|s| s.to_string()).unwrap_or_default()
+        };
         let spec = definition(&name, &desc, props, json!(required), write);
         tools.insert(
             name,
