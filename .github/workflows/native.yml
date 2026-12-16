@@ -50,6 +50,10 @@ jobs:
             target
             desktop/target
           key: build-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.release }}-${{ hashFiles('Cargo.lock', 'desktop/Cargo.lock') }}
+          # A local version bump changes both lockfiles. Cargo still checks every
+          # restored crate and rebuilds changed sources on the same toolchain.
+          restore-keys: |
+            build-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.release }}-
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets
