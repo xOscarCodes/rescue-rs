@@ -459,6 +459,20 @@ fn hfs_partition_replay_cannot_extend_into_the_next_volume() -> io::Result<()> {
         fs::write(&src, &disk)?;
         let (_, scopes) = inspect_scoped(&src, 512, false, &cancel)?;
         assert_eq!(scopes.len(), 1);
+        for length in [0, 1024, (VOLUME - 1) as u64, u64::MAX] {
+            assert!(
+                rescue::filesystem::replay_range(
+                    &src,
+                    None,
+                    &dest,
+                    BASE as u64,
+                    Some(length),
+                    &cancel
+                )
+                .is_err()
+            );
+            assert!(!dest.exists());
+        }
         let result = replay_selected(&src, None, &dest, &scopes[0], &cancel);
         if size < VOLUME {
             assert!(result.is_err());

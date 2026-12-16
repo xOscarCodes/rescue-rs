@@ -263,7 +263,11 @@ async def external_log(executable):
         for bad in [payload.name, "../ref.journal", str(ref_j)]:
             await call("replay_journal", **request, external_journal=bad, fail=True)
             assert not (out / "result").exists()
-        report, = (await call("replay_journal", **request, external_journal=journal.name))["records"]
+        size = disk.stat().st_size
+        for length in [0, size - 512, size + 512]:
+            await call("replay_journal", **request, external_journal=journal.name, length=length, fail=True)
+            assert not (out / "result").exists()
+        report, = (await call("replay_journal", **request, external_journal=journal.name, length=size))["records"]
         assert report["external_journal"] and report["filesystem"] == "ext"
         assert (report["transactions"], report["blocks"], report["revokes"]) == (2, 2, 1)
         ours, theirs = (out / "result").read_bytes(), ref.read_bytes()

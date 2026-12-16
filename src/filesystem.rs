@@ -116,8 +116,29 @@ pub fn replay_journal(
     base: u64,
     cancel: &Cancel,
 ) -> io::Result<JournalReport> {
+    replay_range(image, None, dest, base, None, cancel)
+}
+
+/// Replay on a whole-disk copy, constraining filesystem metadata and replay
+/// targets to the supplied byte range. A missing length extends to image end.
+pub fn replay_range(
+    image: &Path,
+    journal: Option<&Path>,
+    dest: &Path,
+    base: u64,
+    length: Option<u64>,
+    cancel: &Cancel,
+) -> io::Result<JournalReport> {
+    cancel.check()?;
     let snapshot = Snapshot::open(image)?;
-    replay(&snapshot, None, dest, base, snapshot.size, cancel)
+    let end = match length {
+        Some(n) => base
+            .checked_add(n)
+            .filter(|&end| end > base && end <= snapshot.size)
+            .ok_or_else(|| invalid("invalid journal replay range"))?,
+        None => snapshot.size,
+    };
+    replay(&snapshot, journal, dest, base, end, cancel)
 }
 
 /// Replay on a whole-disk copy, restricting filesystem reads and journal targets

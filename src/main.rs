@@ -203,6 +203,9 @@ enum Command {
     ReplayJournal {
         #[command(flatten)]
         volume: Volume,
+        /// Partition length in bytes. Limits replay targets and filesystem reads.
+        #[arg(long)]
+        length: Option<u64>,
         /// Single-user external ext3/4 journal device image. Read only.
         #[arg(long)]
         external_journal: Option<PathBuf>,
@@ -1456,18 +1459,17 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
         ReplayJournal {
             volume: v,
             dst,
+            length,
             external_journal,
         } => {
-            let report = match external_journal.as_deref() {
-                Some(journal) => filesystem::replay_external_journal(
-                    &v.image,
-                    journal,
-                    &dst.output,
-                    v.offset,
-                    cancel,
-                )?,
-                None => filesystem::replay_journal(&v.image, &dst.output, v.offset, cancel)?,
-            };
+            let report = filesystem::replay_range(
+                &v.image,
+                external_journal.as_deref(),
+                &dst.output,
+                v.offset,
+                length,
+                cancel,
+            )?;
             if json {
                 line(out, &report)?;
             } else {
