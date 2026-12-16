@@ -1,5 +1,18 @@
 # Recovery and verification benchmark
 
+## Rescue 0.4.0
+
+At commit `8c0bac4`, all ten noise trials recovered the 32 PNGs byte for byte. Each scan examined 53,372 candidates and wrote 8,408,448 bytes. The sparse image yielded no candidates or files. These counts match 0.3.0. The [20 measurements](benchmark-0.4.csv) use the same benchmark and fixtures as 0.3.0.
+
+| 256 MiB input | Workers | Median MiB/s | Range in MiB/s | Maximum RSS in KiB | Median throughput vs. 0.3.0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Noise and PNGs | 1 | 706.16 | 405.87–963.67 | 9,212 | −21.6% |
+| Noise and PNGs | 4 | 1,381.65 | 881.03–1,650.30 | 15,452 | +0.4% |
+| Sparse zeros | 1 | 7,916.97 | 7,041.27–8,593.39 | 9,020 | −16.8% |
+| Sparse zeros | 4 | 9,107.90 | 7,961.69–9,771.63 | 15,224 | −15.1% |
+
+Four workers delivered 1.96 times the median throughput of one worker on noise in this run. The single-worker trials varied from 406 to 964 MiB/s. Other jobs shared the x86-64 Linux VM (four-CPU quota, 16 GiB RAM, OverlayFS, Rust 1.100.1). The two versions ran at different times, so these differences include scheduling and load effects. Both images fit in the page cache, and sparse reads can avoid physical I/O.
+
 ## Rescue 0.3.0
 
 At commit `0645ba0`, all ten noise trials recovered the 32 PNGs byte for byte, with 53,372 candidates per scan. There were no findings in the sparse image. The table shows median throughput from the [20 measurements](benchmark-0.3.csv). It covers the default format catalog, output writes and verification. The images fit in memory, so these numbers describe the cached test workload. Sparse zero reads can be especially fast.
