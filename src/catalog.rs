@@ -1,5 +1,5 @@
 use crate::*;
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 #[derive(Deserialize)]
 struct Rule {
@@ -164,6 +164,13 @@ pub(crate) fn identify_signatures(opts: &Options) -> io::Result<Vec<Signature>> 
     select(opts, catalog)
 }
 
+// Keep the built-in order. For custom rules, file_sig.c chooses the earliest
+// offset, then the longest matching prefix there. Stable sorting keeps the
+// first definition when two patterns are identical.
+pub(crate) fn priority(s: &Signature) -> (Option<usize>, Reverse<usize>) {
+    ((!s.structured).then_some(s.offset), Reverse(s.magic.len()))
+}
+
 fn select(opts: &Options, (mut list, mut sigs): Registry) -> io::Result<Vec<Signature>> {
     if let Some(path) = &opts.signature_file {
         let builtin: std::collections::BTreeSet<_> = list.keys().cloned().collect();
@@ -182,7 +189,15 @@ fn select(opts: &Options, (mut list, mut sigs): Registry) -> io::Result<Vec<Sign
             sigs.push(rule);
         }
     }
+    // PhotoRec's "custom" family selects the entire explicit signature file.
+    // Preserve the narrower meaning for existing rules literally named custom.
+    let all_custom = opts.signature_file.is_some()
+        && !list.contains_key("custom")
+        && opts.formats.iter().any(|key| key == "custom");
     for key in &opts.formats {
+        if all_custom && key == "custom" {
+            continue;
+        }
         if !list.contains_key(key) {
             return Err(invalid(format!(
                 "unknown or disabled format '{key}', see 'rescue formats'"
@@ -190,7 +205,7 @@ fn select(opts: &Options, (mut list, mut sigs): Registry) -> io::Result<Vec<Sign
         }
     }
     if !opts.formats.is_empty() {
-        sigs.retain(|s| opts.formats.contains(&s.key))
+        sigs.retain(|s| (all_custom && !s.structured) || opts.formats.contains(&s.key))
     }
     Ok(sigs)
 }

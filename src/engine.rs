@@ -3,7 +3,6 @@ use crate::{output::Output, *};
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use rayon::prelude::*;
 use std::{
-    cmp::Reverse,
     collections::BTreeMap,
     path::Path,
     sync::atomic::AtomicU64,
@@ -146,7 +145,7 @@ impl Scanner {
         Self::validate_options(opts, overlap)?;
         // Long patterns disambiguate common prefixes. Preserve registration
         // order for ties and always try a parser before a signature estimate.
-        signatures.sort_by_key(|s| (block_only(s), !s.structured, Reverse(s.magic.len())));
+        signatures.sort_by_key(|s| (block_only(s), catalog::priority(s)));
         let split = signatures.partition_point(|s| !block_only(s));
         let mut aligned = Vec::new();
         if split != signatures.len() {

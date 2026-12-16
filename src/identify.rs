@@ -1,7 +1,7 @@
 //! Identify the file at byte zero, independently of its name and suffix.
 use crate::{Cancel, Integrity, Options, View, catalog, invalid, source::Snapshot};
 use serde::Serialize;
-use std::{cmp::Reverse, io, path::Path, sync::atomic::AtomicU64};
+use std::{io, path::Path, sync::atomic::AtomicU64};
 
 /// A recognized file prefix. Compare the two lengths before assuming that the
 /// whole file was recognized. Estimates and partial matches are tentative.
@@ -44,7 +44,7 @@ impl<'a> Matcher<'a> {
         }
         let mut signatures = catalog::identify_signatures(opts)?;
         // Preserve precedence of the footer-validated reader at byte zero.
-        signatures.sort_by_key(|s| (s.key != "tga", !s.structured, Reverse(s.magic.len())));
+        signatures.sort_by_key(|s| (s.key != "tga", catalog::priority(s)));
         let span = signatures
             .iter()
             .map(|s| s.offset + s.magic.len())
