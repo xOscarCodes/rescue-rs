@@ -65,15 +65,18 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 | Inspect and document results | [`fidentify` and `identify-tree`](docs/identify.md), [`organize`](docs/organize.md) and [`dfxml`](docs/dfxml.md) | Embedded metadata is advisory. DFXML reports byte runs and SHA-256. |
 | Restore a [volume boot record](docs/boot.md) | `repair-boot` for FAT32, exFAT or NTFS | One intact record and the exact volume bounds are required. |
 
+To import a [saved PhotoRec session](docs/photorec-session.md), supply the original image and sector size. Run `rescue scan disk.img --photorec-session saved/photorec.ses --sector-size 512` to preview the remaining ranges.
+
 Use [`--photorec-compat`](docs/photorec-fallback.md) to include some incomplete files that PhotoRec saves. Review `.estimated` outputs separately. They can include unrelated data.
 
 Run `rescue formats` for 178 default keys and `rescue formats --extended` for all 347. Extended search includes 67 keys with mixed coverage and 98 that rely on estimated endings. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
 
 ## What the comparisons cover
 
+- [Progressive JPEG recovery](docs/progressive-jpeg.md) matched the original bytes for 96 sector arrangements across two encodings. Both overwritten controls were rejected.
 - [63 live and deleted files](docs/filesystem-comparison.md) on FAT12, FAT16, FAT32, exFAT, ext2, ext3, ext4 and NTFS matched their originals.
 - [21 repaired or rebuilt partition tables](docs/partition-recovery.md) exposed all 38 expected ranges to both Rescue and TestDisk. The checks included lost primary boot sectors and ext superblocks.
-- [52 of 53 complete files](docs/comparison.md) matched byte for byte with `--extended`. The TAR member was intact and optional record padding was omitted.
+- [52 of 53 complete files](docs/comparison.md) matched byte for byte with `--extended`. Specifying the TAR writer’s known record size with `--extended --tar-blocking-factor 20` preserved the optional padding for **53 of 53** exact matches.
 - [790 checked identification probes](docs/comparison.md#checked-fidentify-labels) matched the upstream label or unknown result with and without a family filter. A header label can lack a measurable file end.
 - [782 isolated carving probes](docs/carving-comparison.md) produced the same results with `--photorec-compat` and PhotoRec. Both saved 181 files with matching bytes and suffixes and skipped 601. Extended mode alone skipped 19 of the 181. [24 nonempty fixtures](docs/variant-checks.md) test the affected families and both QuarkXPress headers.
 

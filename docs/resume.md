@@ -1,5 +1,7 @@
 # Continue an interrupted file recovery
 
+For a C PhotoRec `photorec.ses` file, see [importing remaining search ranges](photorec-session.md). The steps below apply to Rescue recovery directories.
+
 Use `recover --continue-from` after a cancellation or an error that left a complete prefix of saved files. Keep the old directory intact. Choose a **new directory** on storage separate from the source. Allow space for another copy of all previously recovered files and the remaining results.
 
 For example, if the first command stopped after reaching its file limit, increase the limit for the second command.
