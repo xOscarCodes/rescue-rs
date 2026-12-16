@@ -14,6 +14,7 @@ pub use source::View;
 pub mod ai;
 mod catalog;
 pub mod disk;
+pub mod fat;
 mod engine;
 mod formats;
 mod extra;

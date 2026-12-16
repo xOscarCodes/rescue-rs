@@ -445,6 +445,15 @@ pub fn export(
     cancel: &Cancel,
 ) -> io::Result<String> {
     let snapshot = crate::source::Snapshot::open(image)?;
+    export_snapshot(&snapshot, destination, offset, length, cancel)
+}
+pub(crate) fn export_snapshot(
+    snapshot: &crate::source::Snapshot,
+    destination: &Path,
+    offset: u64,
+    length: u64,
+    cancel: &Cancel,
+) -> io::Result<String> {
     let file = &snapshot.file;
     let view = View::new(file, offset, length, cancel)?;
     if length == 0 || offset + length > file.metadata()?.len() {

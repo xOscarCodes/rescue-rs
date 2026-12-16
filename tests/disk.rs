@@ -110,3 +110,42 @@ fn extended_partitions_cycle_and_deep_search() -> io::Result<()> {
     assert!(inspect(&image, 123, false, &Cancel::default()).is_err());
     Ok(())
 }
+
+#[test]
+fn fat12_only_restores_free_clusters() -> io::Result<()> {
+    use rescue::fat::*;
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("fat");
+    let dst = d.path().join("restored");
+    let cancel = Cancel::default();
+    let mut b = vec![0u8; 128 * 512];
+    b[510..512].copy_from_slice(&[85, 170]);
+    b[12] = 2;
+    b[13] = 1;
+    b[14] = 1;
+    b[16] = 2;
+    b[17] = 16;
+    b[19] = 128;
+    b[21] = 0xf8;
+    b[22] = 1;
+    let entry = 3 * 512;
+    b[entry..entry + 11].copy_from_slice(b"\xe5ICTURE JPG");
+    b[entry + 11] = 0x20;
+    b[entry + 26] = 2;
+    put32(&mut b, entry + 28, 700);
+    b[4 * 512..4 * 512 + 700].fill(0x42);
+    fs::write(&image, &b)?;
+    let mut items = vec![];
+    deleted(&image, 0, &cancel, |f| items.push(f))?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "_ICTURE.JPG");
+    assert!(items[0].contiguous_free);
+    undelete(&image, 0, entry as u64, &dst, &cancel)?;
+    assert_eq!(fs::read(&dst)?, vec![0x42; 700]);
+    b[2 * 512 + 4] = 0xf0;
+    fs::write(&image, &b)?;
+    let other = d.path().join("occupied");
+    assert!(undelete(&image, 0, entry as u64, &other, &cancel).is_err());
+    assert!(!other.exists());
+    Ok(())
+}
