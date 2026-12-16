@@ -16,6 +16,7 @@ const partition = () => range.value === "" ? null : Number(range.value);
 function lock(busy: boolean) {
   state.busy = busy;
   document.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>(".lock").forEach(el => { el.disabled = busy; });
+  button("batch").disabled = busy || !state.image;
   button("inspect").disabled = busy || !state.image;
   button("browse").disabled = busy || !state.image;
   button("journal").disabled = busy || !state.image;

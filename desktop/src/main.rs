@@ -6,13 +6,14 @@ mod journal;
 #[cfg(test)]
 #[path = "../../tests/common/ntfs.rs"]
 mod ntfs_image;
+mod photorec;
 mod volume;
 
 use rescue::{Cancel, Event, Finding, Options, Stats, Verification, disk};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -56,6 +57,7 @@ struct Session {
     image: Option<PathBuf>,
     parent: Option<PathBuf>,
     model: Option<PathBuf>,
+    photorec_session: Option<PathBuf>,
     layout: Option<disk::Layout>,
     scopes: Vec<disk::ScanScope>,
     browser: Option<browse::Browser>,
@@ -88,6 +90,7 @@ impl Session {
 
     fn select_image(&mut self, path: PathBuf) {
         self.image = Some(path);
+        self.photorec_session = None;
         self.layout = None;
         self.scopes.clear();
         self.browser = None;
@@ -149,35 +152,58 @@ impl Workspace {
     }
 
     fn recover(&self, config: Settings, cancel: Cancel) -> Reply<Report> {
-        let (image, destination, opts) = {
+        let (image, opts) = {
+            let s = self.lock();
+            (
+                s.image.clone().ok_or("Choose a source image.")?,
+                config.options(&s)?,
+            )
+        };
+        self.save(true, |destination, event| {
+            rescue::run(&image, Some(destination), &opts, &cancel, event).map_err(|e| e.to_string())
+        })
+    }
+
+    fn save(
+        &self,
+        folder_before_progress: bool,
+        run: impl FnOnce(&Path, &mut dyn FnMut(Event)) -> Reply<Stats>,
+    ) -> Reply<Report> {
+        let destination = {
             let mut s = self.lock();
-            let image = s.image.clone().ok_or("Choose a source image.")?;
             let parent = s.parent.as_ref().ok_or("Choose a destination.")?;
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|e| e.to_string())?
                 .as_millis();
             let dst = parent.join(format!("Rescue-{stamp}"));
-            let opts = config.options(&s)?;
             s.report = Report::default();
-            (image, dst, opts)
+            dst
         };
-        let result = rescue::run(&image, Some(&destination), &opts, &cancel, |event| {
+        let result = run(&destination, &mut |event| {
             let mut s = self.lock();
-            // The first event follows successful creation of a fresh folder.
-            s.report.output.get_or_insert_with(|| destination.clone());
+            // FAT discovery can emit progress before any folder exists.
+            if folder_before_progress || matches!(event, Event::Found(_)) {
+                s.report.output.get_or_insert_with(|| destination.clone());
+            }
             s.report.record(event);
         });
         let mut s = self.lock();
         match result {
-            Ok(stats) => s.report.stats = stats,
-            Err(error) => s.report.error = Some(error.to_string()),
+            Ok(stats) => {
+                if !stats.cancelled {
+                    s.report.output = Some(destination);
+                }
+                s.report.stats = stats;
+            }
+            Err(error) => s.report.error = Some(error),
         }
         Ok(s.report.clone())
     }
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     threads: usize,
     limit_mib: u32,
@@ -225,6 +251,7 @@ enum Target {
     Image,
     Destination,
     Model,
+    Session,
 }
 
 #[tauri::command]
@@ -243,6 +270,9 @@ async fn choose(
                 Target::Destination => dialog
                     .set_title("Select a parent folder for the recovered files")
                     .blocking_pick_folder(),
+                Target::Session => dialog
+                    .set_title("Select a saved PhotoRec session (photorec.ses)")
+                    .blocking_pick_file(),
                 Target::Model => dialog
                     .set_title("Select a local Rescue model")
                     .blocking_pick_file(),
@@ -260,6 +290,7 @@ async fn choose(
                 Target::Image => s.select_image(path),
                 Target::Destination => s.parent = Some(path),
                 Target::Model => s.model = Some(path),
+                Target::Session => s.photorec_session = Some(path),
             }
             Ok(Some(display))
         })
@@ -390,6 +421,9 @@ fn main() {
             volume::volume_bounds,
             volume::volume_tool,
             catalog,
+            photorec::script_summary,
+            photorec::preview_batch,
+            photorec::recover_batch,
             recover,
             progress,
             cancel,

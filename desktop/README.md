@@ -6,6 +6,7 @@ Run from this directory. The UI build checks TypeScript and bundles assets local
 
 ```sh
 npm ci
+npm test
 npm run build
 cargo test --locked
 cargo build --release --locked
@@ -16,7 +17,7 @@ Use `rescue-desktop.exe` on Windows. A custom `CARGO_TARGET_DIR` changes the out
 
 ## Choose a method
 
-For a known name or path, [browse the volume](#browse-an-existing-filesystem) first. A surviving record can describe several fragments. If that fails, scan for file types using the steps below. The [CLI guide](../docs/guide.md) covers dry scans, deep inspection, image export, partition reconstruction on a new copy, custom signatures and model training.
+For a known name or path, [browse the volume](#browse-an-existing-filesystem) first. A surviving record can describe several fragments. If that fails, scan for file types using the steps below. For a saved search, a PhotoRec command or a quick-formatted FAT volume, open [PhotoRec & FAT recovery](#photorec--fat-recovery). The [CLI guide](../docs/guide.md) covers dry scans, deep inspection, image export, partition reconstruction on a new copy, custom signatures and model training.
 
 ## Recover files by type
 
@@ -27,6 +28,31 @@ For a known name or path, [browse the volume](#browse-an-existing-filesystem) fi
 5. Use **Verify files** for the last output, or **Verify folder** to select another run. Verification checks the saved bytes against the local manifest. It cannot prove authenticity or that the original file was intact. Handle recovered files as untrusted data.
 
 Only native picker selections supply file paths. The app uses no shell, external scripts or general filesystem permission in the webview. Use **Cancel verification** to stop a long check.
+
+## PhotoRec & FAT recovery
+
+Choose an image, then open **PhotoRec & FAT recovery…** below Scan settings. The dialog has its own recovery method, logical sector size and limits. The ordinary scan’s file filters, model and other settings stay separate. Choosing another image clears the session and resets the dialog.
+
+| Method | How to select the search |
+| --- | --- |
+| **Saved PhotoRec session** | Keep **Whole image** selected. Pick the original `photorec.ses` separately. Rescue ignores the saved device name and applies the saved partition, pass, file types and remaining sector ranges after the cursor. The save cannot identify the disk or its sector size. Confirm both independently. |
+| **PhotoRec script** | Keep **Whole image** selected. Paste the comma-separated search command alone. Review the syntax summary. Preview or recovery resolves the partition on the image. |
+| **Quick-formatted FAT volume** | Choose an exact FAT12, FAT16 or FAT32 partition after inspection, or open a standalone volume. Leave **Require a readable FAT allocation map** checked unless the boot record was lost. Rescue excludes allocated and disputed clusters whenever a current FAT survives. |
+
+For example, this [PhotoRec command](../docs/photorec-cmd.md) selects JPEG and PNG families on a standalone image.
+
+```text
+partition_none,fileopt,everything,disable,jpg,enable,png,enable,search
+```
+
+Use `partition_gpt,3` in place of `partition_none` for GPT slot 3. Omit `/cmd`, paths and shell quotes. Rescue parses the supported tokens locally. Use the CLI for custom signatures. **Allow weaker PhotoRec matches and suffixes** adds more estimates to signature scans. [Saved sessions](../docs/photorec-session.md) run one pass. Earlier PhotoRec output stays separate and duplicates are possible.
+
+**Every [FAT directory result](../docs/fat-unformat.md) is an estimate.** This includes the `unformat` pass in a saved session. Rescue assumes contiguous clusters and saves every eligible record as an offset-based `.bin` file regardless of the saved signature filters. The bytes may belong to another file. A typed script using `status=unformat` must omit `fileopt`, `blocksize`, `options` and compatibility matching.
+
+1. Check the source, sector size and limits. Leave **Max total (MiB)** blank for no total byte limit. An oversized FAT batch fails before saving any files.
+2. **Preview scan** runs the full search read-only, even without a destination. Check the file count, bytes and skipped space. **Cancel preview** stops it. The last recovery report stays available.
+3. To save, select a separate drive under **Destination** in the main window. Reopen the dialog if necessary. Keep the image and any session file unchanged. **Start recovery** inside the dialog runs the search again and saves to a fresh folder. The main window’s **Start recovery** always runs an ordinary signature scan.
+4. Use **Cancel recovery** or **Verify files** as for ordinary scans. Verification checks the saved bytes and manifest. It cannot establish the original boundaries or contents.
 
 ## Browse an existing filesystem
 

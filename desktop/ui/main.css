@@ -17,7 +17,7 @@ header { padding: 0 var(--pad); background: white; border-bottom: 1px solid var(
 header strong { font-size: 23px; letter-spacing: -.8px }
 .protection { margin: 0 16px 0 auto; color: var(--teal); font-size: 13px; font-weight: 550; gap: 6px }
 .protection svg, .outline svg { width: 17px; height: 17px }
-button, input, select { font: inherit; color: inherit; background: white; border: 1px solid #cdd8d9; border-radius: 8px; padding: 9px 13px; min-width: 0 }
+button, input, select, textarea { font: inherit; color: inherit; background: white; border: 1px solid #cdd8d9; border-radius: 8px; padding: 9px 13px; min-width: 0 }
 button { font-weight: 600; justify-content: center; cursor: pointer; transition: background .14s }
 button:hover:not(:disabled) { background: #edf7f4; border-color: #7ab5aa }
 :focus-visible { outline: 3px solid #52b59e; outline-offset: 3px }
@@ -30,7 +30,7 @@ h2 { font-size: 16px; letter-spacing: -.2px }
 p, small { color: var(--muted); font-size: 13px }
 p { line-height: 1.55; overflow-wrap: anywhere }
 main { display: grid; grid-template-columns: clamp(278px, 33%, 382px) minmax(0, 1fr); min-height: 0 }
-aside { display: flex; flex-direction: column; padding: var(--pad); background: white; border-right: 1px solid var(--line); gap: clamp(20px, 4vh, 38px); overflow: auto }
+aside { display: flex; flex-direction: column; padding: var(--pad); background: white; border-right: 1px solid var(--line); gap: clamp(18px, 3.2vh, 34px); overflow: auto }
 aside h2 { font-size: 14px; font-weight: 620; margin-bottom: 10px }
 aside p, .source-actions, #range { margin-top: 10px }
 .picker { width: 100%; padding: 15px 13px; justify-content: flex-start; gap: 11px; border-radius: 10px; font-weight: 500 }
@@ -234,3 +234,26 @@ dialog .row h2, .row label { margin: 0 }
 #savePartial { width: auto }
 .loss { background: #fdf1d9; color: #785018; padding: 11px 13px; border-radius: 8px }
 .partialLink { color: #935500 }
+
+
+#batch { margin-top: 12px }
+#batchDialog { width: min(580px, 95vw); max-height: 94vh }
+#batchTitle { margin-bottom: 12px }
+#batchScope { white-space: pre-wrap; color: #245c53; background: #edf7f4; padding: 10px 13px; border-radius: 8px; max-height: 14vh; margin-bottom: 14px }
+#batchForm .inputs { margin-bottom: 10px; gap: 12px }
+#batchForm .inputs label { margin: 0; gap: 5px; font-size: 13px; font-weight: 600 }
+#batchForm .inputs:first-of-type label:last-child { flex: 0 0 132px }
+#batchForm :is(select, input) { font-weight: 400; font-size: 14px }
+#batchForm .picker { padding: 10px 13px }
+#batchScript label { margin-bottom: 5px }
+#script { display: block; resize: vertical; width: 100%; font: 13px/1.55 ui-monospace, monospace }
+#scriptSummary.valid { color: var(--teal); font-weight: 600 }
+#scriptSummary.invalid { color: #933522 }
+#batchStatus { color: var(--teal); font-variant-numeric: tabular-nums }
+#batchStatus:empty { display: none }
+#batchForm .footer button:first-child { margin-right: auto }
+#saveBatch { width: auto; font-size: 14px }
+@media (max-height: 700px) {
+  #batchDialog { padding: 15px 20px }
+  #batchForm :is(.option-group, .footer) { margin-top: 10px; padding-top: 10px }
+}

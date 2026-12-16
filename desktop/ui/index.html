@@ -51,6 +51,7 @@
     <section class="setup">
       <button class="lock" id="options" aria-haspopup="dialog" aria-describedby="summary"><svg><use href="#sliders"/></svg>Scan settings<svg><use href="#next"/></svg></button>
       <p id="summary"></p>
+      <button class="link lock" id="batch" aria-haspopup="dialog" disabled>PhotoRec &amp; FAT recovery…</button>
     </section>
     <button class="primary" id="start" disabled><svg><use href="#scan"/></svg><span>Start recovery</span></button>
   </aside>
@@ -162,6 +163,56 @@
     <div class="row footer">
       <button type="button" id="selection" class="link lock"></button>
       <button type="submit" class="primary lock">Done</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="batchDialog" aria-labelledby="batchTitle">
+  <form id="batchForm">
+    <h2 id="batchTitle">PhotoRec &amp; FAT recovery</h2>
+    <p id="batchScope"></p>
+    <div class="inputs">
+      <label>Recovery method
+        <select class="lock" id="batchMethod">
+          <option value="session">Saved PhotoRec session</option>
+          <option value="script">PhotoRec script</option>
+          <option value="fat">Quick-formatted FAT volume</option>
+        </select>
+      </label>
+      <label>Logical sector
+        <select class="lock" id="batchSector">
+          <option value="512">512 B</option><option value="1024">1024 B</option>
+          <option value="2048">2048 B</option><option value="4096">4096 B</option>
+        </select>
+      </label>
+    </div>
+    <div id="batchSession">
+      <button type="button" class="picker lock" id="session"><svg><use href="#folder"/></svg><span>Choose photorec.ses…</span><svg><use href="#next"/></svg></button>
+      <p>Confirm the same disk and sector size. The save cannot verify either. Rescue ignores the saved device name and scans only the remaining ranges.</p>
+    </div>
+    <div id="batchScript" hidden>
+      <label for="script">PhotoRec command</label>
+      <textarea class="lock" id="script" rows="2" spellcheck="false" placeholder="partition_none,fileopt,everything,disable,jpg,enable,search"></textarea>
+      <p id="scriptSummary" role="status"></p>
+    </div>
+    <div id="batchFat" hidden>
+      <label><input class="lock" type="checkbox" id="requireMap" checked>Require a readable FAT allocation map</label>
+      <p>Select one complete FAT12, FAT16 or FAT32 volume. Clear this only for a lost boot record. A surviving map always limits recovery to free clusters.</p>
+    </div>
+    <label id="compatLabel"><input class="lock" type="checkbox" id="batchCompat">Allow weaker PhotoRec matches and suffixes</label>
+    <div class="inputs option-group">
+      <label>Max file size (MiB)<input class="lock" id="batchLimit" type="number" min="1" max="4294967295" value="1024" required></label>
+      <label>Max files<input class="lock" id="batchFiles" type="number" min="1" max="4294967295" value="100000" required></label>
+      <label>Max total (MiB)<input class="lock" id="batchTotal" type="number" min="1" max="4294967295" placeholder="Unlimited"></label>
+    </div>
+    <p class="loss" id="batchHelp"></p>
+    <div class="notice" role="alert"></div>
+    <progress id="batchProgress" max="100" aria-label="Scan preview" hidden></progress>
+    <p id="batchStatus" role="status"></p>
+    <div class="row footer">
+      <button type="button" class="outline lock dismiss">Close</button>
+      <button type="button" class="outline" id="stopPreview" hidden>Cancel preview</button>
+      <button type="submit" class="outline lock" id="preview">Preview scan</button>
+      <button type="button" class="primary lock" id="saveBatch">Start recovery</button>
     </div>
   </form>
 </dialog>

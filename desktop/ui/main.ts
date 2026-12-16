@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import "./main.css";
 import { get, text, input, button, dialog, range, partition, size, state, start, error, action, display } from "./common";
 import { loadFormats, signatureSettings, validSettings, showTypes } from "./formats";
+import { resetBatch, setupBatch } from "./batch";
+import { Batch, coverage } from "./batchPlan";
 import "./browse";
 import { verify } from "./verify";
 import "./journal";
@@ -15,7 +17,7 @@ type Finding = {
 };
 type Snapshot = {
   stats: {
-    skipped_allocated: number; fragmented: number; fragment_ambiguous: number;
+    skipped_unselected: number; skipped_allocated: number; fragmented: number; fragment_ambiguous: number;
     fragment_limited: number; fragment_block_size: number;
     total: number; scanned: number; elapsed_ms: number; files: number;
     bytes: number; in_flight_bytes: number; cancelled: boolean; candidates: number; rejected: number;
@@ -84,6 +86,7 @@ for (const id of ["image", "destination", "model"] as const) {
     if (id === "image") {
       clearRange();
       clearReport();
+      resetBatch();
     }
     if (id === "model") button("clearModel").hidden = false;
   });
@@ -123,6 +126,7 @@ function inspect(deep = false) {
     text("#layout", deep ? "Searching for surviving volume headers…" : "Reading the partition table…");
     const layout = await invoke<Layout>("inspect", { sector: Number(sector.value), deep })
       .finally(() => { text("#layout", ""); button("stopDeep").hidden = true; button("deep").hidden = false; });
+    get<HTMLSelectElement>("#batchSector").value = sector.value;
     const list = layout.partitions;
     range.replaceChildren(new Option("Whole image · " + size(layout.size), ""));
     list.forEach((p, i) => {
@@ -186,12 +190,13 @@ function render(report: Snapshot, done: boolean) {
     "Multi-run search · " + size(s.fragment_block_size) + " blocks", s.fragmented + " joined",
     s.fragment_ambiguous + " ambiguous", s.fragment_limited + " hit search limits"
   ].join(" · "));
+  const { skipped, searched } = coverage(s);
   text("#scanned", size(s.scanned) + " of " + size(s.total) +
-    (s.skipped_allocated ? " covered · " + size(s.skipped_allocated) + " skipped" : " scanned") +
+    (skipped ? " covered · " + size(skipped) + " skipped" : " scanned") +
     (!done && s.in_flight_bytes ? " · Copying " + size(s.in_flight_bytes) : ""));
   text("#files", s.files.toLocaleString());
   text("#bytes", size(s.bytes));
-  text("#speed", s.elapsed_ms ? size((s.scanned - s.skipped_allocated) * 1000 / s.elapsed_ms) + "/s" : "—");
+  text("#speed", s.elapsed_ms ? size(searched * 1000 / s.elapsed_ms) + "/s" : "—");
   text("#elapsed", time(s.elapsed_ms));
   results(report.recent, report.output);
   if (!done) return;
@@ -202,7 +207,7 @@ function render(report: Snapshot, done: boolean) {
 }
 
 let recovering = false;
-async function run() {
+async function run(batch?: Batch) {
   clearReport();
   state.hasReport = recovering = true;
   get(".status").classList.add("active");
@@ -227,7 +232,9 @@ async function run() {
     if (!finished) setTimeout(poll, 250);
   }
   try {
-    const response = invoke<Snapshot>("recover", { settings: settings() });
+    const response = batch
+      ? invoke<Snapshot>("recover_batch", { request: batch })
+      : invoke<Snapshot>("recover", { settings: settings() });
     setTimeout(poll, 250);
     render(await response, true);
   } catch (err) {
@@ -244,6 +251,7 @@ async function run() {
     get("#start use").setAttribute("href", "#scan");
   }
 }
+setupBatch(run);
 start.onclick = () => {
   if (!recovering) return action(run);
   start.disabled = true;
