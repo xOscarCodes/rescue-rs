@@ -1,7 +1,7 @@
 //! Uniform, read-only access to filesystem records. Never use an image-supplied
 //! path as an output filename. IDs are meaningful only for the original snapshot
 //! at the given volume offset.
-use crate::{Cancel, View, disk, ext, fatvol, invalid, ntfs, source::Snapshot};
+use crate::{Cancel, View, disk, ext, fatvol, hfs, invalid, ntfs, source::Snapshot};
 use serde::Serialize;
 use std::{io, path::Path};
 
@@ -13,6 +13,7 @@ pub enum Filesystem {
     Exfat,
     Ntfs,
     Ext,
+    Hfs,
 }
 
 /// A reachable directory entry or a surviving record. Allocation checks
@@ -44,6 +45,9 @@ fn detect_in(s: &Snapshot, base: u64, cancel: &Cancel) -> io::Result<Filesystem>
     v.read_at(0, bytes)?;
     s.check()?;
     match disk::filesystem(bytes).map(|v| v.0) {
+        _ if matches!(bytes.get(1024..1028), Some(b"H+\0\x04") | Some(b"HX\0\x05")) => {
+            Ok(Filesystem::Hfs)
+        }
         Some("exFAT") => Ok(Filesystem::Exfat),
         Some("FAT12" | "FAT16" | "FAT32") => Ok(Filesystem::Fat),
         Some("NTFS") => Ok(Filesystem::Ntfs),
@@ -80,6 +84,7 @@ pub fn list(
     }
     match filesystem {
         Filesystem::Ext => read!(ext),
+        Filesystem::Hfs => read!(hfs),
         Filesystem::Ntfs => read!(ntfs),
         Filesystem::Fat | Filesystem::Exfat => read!(fatvol),
     }
@@ -97,6 +102,7 @@ pub fn recover(
     let snapshot = Snapshot::open(image)?;
     let reader = match detect_in(&snapshot, base, cancel)? {
         Filesystem::Ext => ext::recover_in,
+        Filesystem::Hfs => hfs::recover_in,
         Filesystem::Ntfs => ntfs::recover_in,
         Filesystem::Fat | Filesystem::Exfat => fatvol::recover_in,
     };
@@ -125,6 +131,7 @@ pub(crate) fn free_ranges_in(
 ) -> io::Result<()> {
     match detect_in(snapshot, base, cancel)? {
         Filesystem::Ext => ext::free_ranges_in(snapshot, base, cancel, visit),
+        Filesystem::Hfs => hfs::free_ranges_in(snapshot, base, cancel, visit),
         Filesystem::Ntfs => ntfs::free_ranges_in(snapshot, base, cancel, visit),
         Filesystem::Fat | Filesystem::Exfat => {
             fatvol::free_ranges_in(snapshot, base, cancel, visit)

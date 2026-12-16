@@ -26,6 +26,7 @@ pub mod filesystem;
 mod formats;
 mod fragments;
 mod headers;
+pub mod hfs;
 mod media;
 pub mod ntfs;
 mod output;

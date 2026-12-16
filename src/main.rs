@@ -118,7 +118,7 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
-    /// List FAT, exFAT, NTFS or ext records and their recovery IDs.
+    /// List FAT, exFAT, NTFS, HFS+ or ext records and their recovery IDs.
     FsList {
         #[command(flatten)]
         volume: Volume,
