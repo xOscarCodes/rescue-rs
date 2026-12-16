@@ -9,7 +9,7 @@ Both Rescue 0.2.0 builds recovered all 32 PNGs byte for byte in every noise tria
 | Noise with PNGs | 1 | 67.46 | 372.79 | 291.41–569.82 | 5,816 → 8,896 |
 | Noise with PNGs | 4 | 117.55 | 512.07 | 226.85–757.34 | 12,208 → 15,324 |
 
-Throughput columns give medians of five runs. The [40 measurements](benchmark.csv) compare baseline `07b9d7e` with optimized `e719515`. The updated scanner checks two-byte prefixes, falls back to Aho-Corasick on dense matches and serves format probes from the scan buffer where possible. It can skip byte searches on all-zero buffers when every byte-search signature requires a nonzero byte. It still checks aligned signatures. Larger search tables increased peak memory by about 3 MiB.
+Throughput columns give medians of five runs. The [40 measurements](benchmark.csv) compare baseline `07b9d7e` with optimized `e719515` (the scanner change integrated as `004dd92` on the release branch). These measurements precede the final build. The updated scanner checks two-byte prefixes, falls back to Aho-Corasick on dense matches and serves format probes from the scan buffer where possible. It can skip byte searches on all-zero buffers when every byte-search signature requires a nonzero byte. It still checks aligned signatures. Larger search tables increased peak memory by about 3 MiB.
 
 The builds ran separately on a shared x86-64 Linux VM with a four-CPU quota, 16 GiB of memory, OverlayFS and Rust 1.100.1. Competing builds and scheduling varied between runs. Both images fit in the page cache, and sparse reads can avoid physical I/O. The observed differences include those effects. These results cannot predict physical disk speed, recovery rates on damaged media or scaling on an idle machine.
 

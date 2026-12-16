@@ -1,8 +1,8 @@
 # Rescue 0.2
 
-Rescue is an independent Rust port of selected [TestDisk and PhotoRec](https://github.com/cgsecurity/testdisk) workflows. Inspect a raw disk image, recover named files from filesystem records or find files by their contents when names and directories are gone. The CLI and optional desktop app use the same recovery library.
+Rescue is an independent Rust port of selected [TestDisk and PhotoRec](https://github.com/cgsecurity/testdisk) workflows. Inspect a raw disk image or E01, Ex01 or S01 evidence set, recover named files from filesystem records or find files by their contents when names and directories are gone. The CLI and optional desktop app use the same recovery library.
 
-**Work from a stable image.** Stop writing to the affected drive. Preserve the original and acquire a raw image with a separate imaging tool. Rescue opens a regular image file read-only. It needs random access and cannot take a device or pipe as input. Choose a private destination on a different drive with enough free space. Every output path passed with `-o` must be new.
+**Work from a stable image.** Stop writing to the affected drive. Preserve the original. The [acquire command](docs/acquire.md) copies regular files and supported Unix block devices. Analysis and recovery open seekable image files read-only. Choose a private destination on a different drive with enough free space. Use new output paths. Only `acquire --resume` continues a compatible incomplete copy.
 
 ## First recovery
 
@@ -28,13 +28,14 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 
 | Goal | Start here | What to check |
 | --- | --- | --- |
-| Find a missing volume | `inspect --deep`, then `export` for an exact byte range | Review overlapping candidates. A signature can survive after a volume is lost. |
-| Copy a named or deleted file | `fs-list` and `fs-recover` on [FAT12/16/32 or exFAT](docs/fatvol.md), [NTFS](docs/ntfs.md) or [ext2/3/4](docs/ext.md) | Use the same image, volume offset and record ID. Free clusters may have been reused. |
+| Find a [missing volume](docs/legacy.md) | `inspect --deep`, then `export` for an exact byte range | Review overlapping candidates. A signature can survive after a volume is lost. |
+| Copy a named or deleted file | `fs-list` and `fs-recover` on [FAT12/16/32 or exFAT](docs/fatvol.md), [NTFS](docs/ntfs.md), [ext2/3/4](docs/ext.md) or [HFS+/HFSX](docs/hfs.md) | Use the same image, volume offset and record ID. Free clusters may have been reused. HFS readers list existing files only. |
 | Recover by file type | `scan` and `recover`, optionally with `--unallocated` on those filesystems | Carving usually loses names and paths. Free-space scans require readable allocation metadata. |
 | Recover a split file | [Fragment search](docs/fragments.md) with `--fragments` | Selected JPEG, PNG, gzip, ZIP and Ogg variants only. Tries one forward gap. |
-| Reconstruct a partition table | `repair-gpt` from a valid backup or `rebuild` from selected volume starts | Both write a full image copy. Review the new table before relying on it. |
+| Reconstruct a partition table | `repair-gpt` from the surviving valid GPT or `rebuild` from selected volume starts | Both write a full image copy. Review the new table before relying on it. |
+| Restore a [volume boot record](docs/boot.md) | `repair-boot` for FAT32, exFAT or NTFS | One intact record and the exact volume bounds are required. |
 
-Run `rescue formats` for the default catalog and `rescue formats --extended` for opt-in families too. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
+Run `rescue formats` for 178 default keys and `rescue formats --extended` for all 346. Extended search includes 18 keys with mixed coverage and 147 that rely on estimated endings. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
 
 ## Optional desktop
 
@@ -65,5 +66,7 @@ cargo test --locked --all-targets
 cargo test --locked --no-default-features
 cargo test --locked --manifest-path desktop/Cargo.toml
 ```
+
+The [native CI workflow](.github/workflows/native.yml) runs Rust tests, frontend checks, the desktop build and a CLI recovery on Windows, Intel and Apple silicon macOS, and Linux when run on GitHub.
 
 The fixtures cover filesystem records and allocation maps, disk tables, parser boundaries, fragment joins, output collisions, cancellation and verification. They cannot predict success on a damaged drive. See [validation notes](docs/validation.md) for measurement context and [NOTICE](NOTICE) for upstream attribution. Licensed under [GPL-2.0-or-later](LICENSE).

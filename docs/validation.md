@@ -1,26 +1,46 @@
 # Validation and coverage
 
-Rescue 0.1.0 targets regular raw images. The tests used fresh, synthetic inputs on x86-64 Debian Linux. No physical storage device, real damaged drive, Windows or macOS build was tested. Check important findings against independent records before relying on them.
+Rescue 0.2.0 was built on x86-64 Debian Linux. The tests used synthetic files and newly formatted disk images. No physical storage device or failing drive was used. Keep the original media and independently check important results.
+
+## Platform results
+
+| Kit | Checks performed | What remains unverified |
+| --- | --- | --- |
+| Linux x86-64 | 231 library, CLI and integration tests passed, including the two optional formatter tests. Six desktop backend tests passed. The release app recovered and verified the sample through GTK file pickers. | Hardware acquisition, other distributions and real damaged drives |
+| Windows x86-64 | Cross-built with MinGW. Under Wine 10, 223 tests and six desktop backend tests passed. Two formatter tests were skipped. The release CLI passed the recovery, acquisition and tamper checks. | Native Windows, device paths, WebView2 UI and OS security prompts |
+| macOS 12+ Intel and Apple silicon | Cross-linked CLI, desktop and Rust test executables for both architectures. Checked the two universal binaries for correct slice bytes, CPU types and system library paths. | No macOS execution, real SDK build, signing, notarization or Gatekeeper check |
+
+The Linux desktop needs GTK 3 and WebKitGTK 4.1. Windows needs the Edge WebView2 Runtime. Keep the included loader DLL alongside the desktop executable. Windows and macOS downloads are development builds without publisher signatures. Build locally if OS security settings block launch.
+
+The macOS cross-build used Zig’s linker, system library declarations and framework stubs, including WebKit and UniformTypeIdentifiers declarations derived from Rust FFI bindings. Xcode and its SDK were unavailable. A successful link cannot verify symbol availability on the target OS. Use a native Mac with Xcode Command Line Tools for production builds. The repository includes a [native CI workflow](../.github/workflows/native.yml) for all four targets. The workflow was not run on GitHub.
 
 ## Reproduce the checks
 
-Use current stable Rust. The optional desktop requires the [desktop dependencies and frontend build](../desktop/README.md). The [fuzz instructions](../fuzz/README.md) use nightly Rust and cargo-fuzz separately.
+Use current stable Rust. Install the [desktop dependencies](../desktop/README.md), Node.js 22 or newer and Python 3.12. Run from the source root. If you set `CARGO_TARGET_DIR`, pass the actual CLI path to `tools/smoke.py`.
 
 ```sh
 cargo fmt --check
 cargo test --locked --all-targets
 cargo test --locked --no-default-features
 cargo clippy --locked --all-targets -- -D warnings
-cargo run --locked --release --no-default-features --example benchmark > runs.csv
+cargo build --locked --release
+python3 tools/smoke.py
 (cd desktop && npm ci && npm run build)
 cargo test --locked --manifest-path desktop/Cargo.toml
+cargo build --locked --release --manifest-path desktop/Cargo.toml
 ```
 
-The suite covers byte-exact extraction, signatures and footers across chunk boundaries, one and multiple workers, a sparse range crossing 4 GiB, partial and embedded files, CRC failures, output limits, cancellation, collisions and changed source metadata. It exercises missing or extra files, changed digests, invalid records, ordering and local model classification. Disk tests include EBR cycles, lost volume candidates, 512 and 4096 byte sectors, validation of both GPT CRCs, repair into a separate file, exact volume export and FAT12 undelete. The FAT16 and FAT32 paths need independent real-volume validation.
+On Linux, install `mkfs.fat`, `mkfs.exfat` with sector-size support, `mkntfs` and `ntfscp` on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. The library-only run passed 221 tests with two skipped. Counts for separate configurations overlap.
 
-The deterministic robustness suite includes 230 mutated header cases and 96 synthetic disk metadata cases. An AddressSanitizer-enabled libFuzzer smoke run on the integrated Rust code completed 12,000 executions with 4 KiB maximum input length, seed 326493 and the included dictionary. No crash, timeout or invariant failure occurred. This small test cannot establish exhaustive safety or validate all file variants.
+## What the tests exercise
 
-The Tauri app ran on a virtual Linux display at [1100 × 760](desktop.png) and [800 × 600](desktop-small.png). The automated native workflow selected an image and destination through the file pickers, started recovery and verified the saved files. The check used an isolated GTK/WebKit installation with a relocated helper path. Install your platform's normal Tauri runtime libraries to run the desktop binary.
+- Image acquisition with simulated short reads, media errors, sector substitution, cancellation and interrupted-copy checks. Compressed E01, Ex01 and S01 inputs include a split E01 set, exact decoded bytes and a missing-segment failure.
+- Byte-exact recovery across chunks with one or multiple workers, a sparse range crossing 4 GiB, embedded files, corrupt checksums, false positives, output limits, cancellation, path collisions and changed source metadata.
+- Single-gap fragment joins, ambiguous mappings, free-space scans and verification of saved ranges. The release smoke test reconstructs a split gzip payload, changes a saved file and checks that verification fails.
+- GPT checksums, MBR and GPT reconstruction, boot records, legacy labels, named and deleted records, compressed and sparse data, file forks and allocation chains. A separate HFS+ image generated with xorriso yielded 201 byte-identical regular files. The symbolic link was skipped.
+- A Linux AddressSanitizer [libFuzzer smoke run](../fuzz/README.md) completed 12,000 executions with 4 KiB maximum input size, seed 326493 and the included signature dictionary. No crash, timeout or invariant failure occurred. This run cannot establish exhaustive safety.
+
+The desktop ran on a virtual Linux display at [1100 × 760](desktop.png) and [800 × 600](desktop-small.png). Automated interaction selected an image and a destination, started recovery, verified all 13 saved files and opened a [FAT directory with live and deleted entries](browser.png). Tests used an isolated GTK/WebKit installation with a relocated helper path. GTK logged widget event warnings during scripted picker interactions. All selections and verification completed.
 
 ## Comparison on a known image
 
@@ -44,28 +64,8 @@ A 16 MiB zero-filled image contained 13 generated samples starting at successive
 
 Both tools located all 13. Rescue matched 12 original hashes and PhotoRec matched 10. Each length match in the table was also a hash match. The Rust TAR output ended after two zero blocks, preserving the archived member and omitting optional record padding. The longer reference outputs included zero-filled space up to the next header. The same Rust engine found six additional contiguous AIFF, AU, ICO, Ogg, PSD and TIFF samples with the expected lengths. These are examples of boundary behavior on specific inputs. They do not estimate real-media recovery rates.
 
-## Throughput
+## Coverage and performance
 
-The [benchmark](../examples/benchmark.rs) measures the entire library recovery and verification cycle. It includes parsing, hashing, output synchronization and verification. It excludes generation of test data and separate byte comparisons. Each configuration has one warmup and five timed runs in individual processes, alternating worker counts. Inputs are 256 MiB each. The noise image contains 32 distinct PNGs beginning three bytes before a 2 MiB chunk boundary. Every trial checked the expected file count, offsets, integrity status and bytes.
+See the [format inventory](formats.md) for all 790 source registrations and the [benchmark](benchmark.md) for individual throughput and memory measurements. The inventory compares signature triggers and strategies for finding file ends. It cannot establish that every C callback or all variants behave identically.
 
-Measurements used Rust 1.100.1 on a four-CPU shared Linux environment with 16 GiB RAM and OverlayFS. See [raw trials](benchmark.csv). The benchmarked library revision was b9d9898. Later changes included stricter parsing, custom signatures and additional progress reporting.
-
-| Input | Workers | Median MiB/s | Peak resident KiB |
-|---|---:|---:|---:|
-| Sparse zeros | 1 | 527.55 | 4,088 |
-| Sparse zeros | 4 | 1,883.07 | 10,224 |
-| Noise and 32 PNGs | 1 | 526.50 | 4,216 |
-| Noise and 32 PNGs | 4 | 900.68 | 10,560 |
-
-Both inputs fit in the page cache. Sparse zero blocks can be especially fast. Physical disks, other workloads and the selected formats can change throughput substantially. These figures exclude optional classification and the extended signature search.
-
-## Format boundaries
-
-The default catalogue has 21 structured families. Names are filter keys. The saved extension can differ within a family, such as WebP under RIFF or DOCX under ZIP. Additional discovery rules bring the total to 218 family keys. They use conservative length and diversity filters on upstream signatures, with no claim of equivalent callback logic. Estimated files can contain unrelated bytes.
-
-- JPEG, GIF, BMP, TIFF, ICO, QOI, PSD and PNG use format-aware checks. PNG includes chunk checksums. TIFF supports classic strip and tile layouts. PSD handles raw and run-length encoded composites.
-- MP4, RIFF, AIFF, AU, MIDI and Ogg use selected container structures. Single-stream Ogg includes page CRCs. MP4 boxes whose length depends on the enclosing file's end cannot be trusted in raw disk space.
-- ZIP, gzip, 7z, CAB and TAR use selected header, length and trailer checks. ZIP is classic and single-volume. CRC checks are limited to supported unencrypted payloads within the expansion allowance. Gzip covers one member with at most 512 MiB expanded. 7z checks header CRCs. Archives are never unpacked into the destination.
-- PDF requires a plausible cross-reference destination. Incremental revisions may be missed. SQLite uses the on-disk page geometry and counters. Neither parser proves logical document or database consistency.
-
-There is no general fragment reconstruction, RAID assembly, automatic bad-sector retry, free-space-only scan, resume checkpoint, EWF reader, filesystem browser, or general in-place partition and boot-sector repair. Preserve the raw image and use established specialist tools for those workflows.
+Metadata readers can follow multiple extents where records survive. Without that metadata, [fragment search](fragments.md) supports one forward gap for five families. Unsupported cases include arbitrary fragment permutations, journal replay, encrypted volume recovery and repairs to the original drive. An estimated result may include unrelated bytes. A verified output may still contain incomplete data.

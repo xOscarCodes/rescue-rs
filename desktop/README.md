@@ -20,7 +20,7 @@ For a known name or path, [browse the volume](#browse-an-existing-filesystem) fi
 
 ## Recover files by type
 
-1. Pick a raw image. **Inspect partitions** reads the partition table at the chosen sector size. Select a partition from the resulting range menu or keep the whole image. The desktop does a quick inspection. Deep searches and partition export are available through the CLI.
+1. Pick a raw image or the first segment of an E01, Ex01 or S01 set. **Inspect partitions** reads the partition table at the chosen sector size. Select a partition from the resulting range menu or keep the whole image. Use **Deep search** to check sector boundaries for lost volumes. Review overlaps before selecting one. Use the CLI for partition export, acquisition and repairs.
 2. Select a trusted parent directory on a separate drive. Each recovery creates a new child folder named `Rescue-<Unix milliseconds>`. Keep the source image unchanged during inspection and recovery.
 3. Adjust **Scan settings** if necessary. Estimated or partial files can contain unrelated data. A local model trained with Rescue can label files without uploading them. Its labels do not determine integrity.
 4. Start recovery. The table shows the latest 100 files. Hover over a filename for its SHA-256. The full list is in `manifest.jsonl`. Cancellation preserves committed files and records an incomplete run. Closing the window during recovery requests cancellation. Close again after the worker stops.
@@ -30,7 +30,7 @@ Only native picker selections supply file paths. The app uses no shell, external
 
 ## Browse an existing filesystem
 
-Choose an image containing one volume, or inspect a partitioned image and select the desired partition in the range menu. Choose **Browse files** to list FAT12/16/32, exFAT, NTFS or ext2/3/4 records. Whole image starts at byte zero. Choose the destination when saving each record. See the reader notes for [FAT and exFAT](../docs/fatvol.md), [NTFS](../docs/ntfs.md) and [ext](../docs/ext.md).
+Choose an image containing one volume, or inspect a partitioned image and select the desired partition in the range menu. Choose **Browse files** to list FAT12/16/32, exFAT, NTFS, ext2/3/4 or HFS+/HFSX records. Whole image starts at byte zero. Choose the destination when saving each record. See the reader notes for [FAT and exFAT](../docs/fatvol.md), [NTFS](../docs/ntfs.md) [ext](../docs/ext.md) and [HFS](../docs/hfs.md). HFS lists live records only.
 
 - Search for a case-insensitive substring of a path. **Deleted only** and **Recoverable only** can be combined. The browser lists up to 100 entries per page. Listings over the 32 MiB cache budget require a new metadata scan for each search or page.
 - **Save as…** rechecks the file by its exact ID. Choose a fresh filename on a separate drive. The dialog suggests a neutral filename derived from the record ID. Names stored inside the image are only display labels. Existing paths cannot be overwritten.

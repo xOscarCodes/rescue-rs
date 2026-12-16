@@ -1,6 +1,24 @@
 # Recovery guide
 
-Start with the [build and first recovery](../README.md). Use a stable raw image and a trusted, existing parent directory on a separate drive. Size and modification-time checks can catch some changes during a run. They cannot freeze a live source. If the image changes, discard the results and start again from a stable copy.
+Start with the [build and first recovery](../README.md). Use a stable disk image and a trusted, existing parent directory on a separate drive. Size and modification-time checks can catch some changes during a run. They cannot freeze a live source. If the image changes, discard the results and start again from a stable copy.
+
+## Prepare the image
+
+Start with a stable, seekable regular file. The CLI can also [acquire a raw copy](acquire.md) of a regular file or supported Unix block device. Keep the source offline and choose a directory on another drive. A successful acquisition produces a verified image, a bad-sector map and a report.
+
+```sh
+rescue acquire disk.img -o /mnt/recovery/capture
+rescue inspect /mnt/recovery/capture/image.dd
+```
+
+For an EWF evidence set, point analysis and recovery directly at the **first segment** with extension `.E01`, `.Ex01` or `.S01`. Keep all numbered segments together with consistent capitalization, up to 99 parts. Rescue decompresses data as needed with a 16 MiB chunk cache and an 8 MiB table cache. Use logical offsets and lengths in the decoded disk. Export and repair create raw copies. The acquisition command instead copies one file's physical bytes.
+
+```sh
+rescue inspect evidence.E01
+rescue scan evidence.E01 --formats pdf,jpg
+```
+
+The EWF reader uses strict parsing. Preserve and independently verify evidence hashes. There is no automatic full-media digest comparison or decryption. Other extensions are treated as raw data. Never select a later segment as a raw image by mistake.
 
 ## Choose a recovery method
 
@@ -14,11 +32,11 @@ rescue export disk.img --offset 1048576 --length 67108864 -o /mnt/recovery/volum
 rescue scan disk.img --offset 1048576 --length 67108864 --formats pdf,zip
 ```
 
-Use the original logical sector size for inspection and GPT recovery. Supported sizes are 512 (default), 1024, 2048 and 4096. Deep inspection searches sector boundaries for surviving volume metadata, including FAT, exFAT, NTFS, ext2/3/4 and XFS. Review warnings and overlapping candidates. A filesystem signature alone cannot establish that the volume is usable.
+Use the original logical sector size for inspection and GPT recovery. Supported sizes are 512 (default), 1024, 2048 and 4096. Deep inspection searches sector boundaries for surviving volume metadata, including FAT, exFAT, NTFS, ext2/3/4 and XFS. See [legacy partitions and volume signatures](legacy.md) for other recognized layouts. Review warnings and overlapping candidates. A filesystem signature alone cannot establish that the volume is usable.
 
 ### Reconstruct a partition table on a copy
 
-Reserve room for a full second image. If the primary GPT is invalid and the backup passes validation, use the backup first.
+Reserve room for a full second image. If just one GPT is valid, use it to restore its counterpart.
 
 ```sh
 rescue repair-gpt disk.img --sector-size 512 -o /mnt/recovery/restored.img
@@ -35,6 +53,15 @@ rescue inspect /mnt/recovery/rebuilt.img --sector-size 512
 ```
 
 Rescue infers lengths from recognized filesystem metadata. The image and volumes must be sector-aligned. Volumes must fit without overlapping each other or the new table. GPT permits up to 128 entries and generates new identifiers. `--scheme mbr` permits four primary entries within 32-bit sector addressing and rejects an image with a valid GPT. Rebuilding cannot recover original partition padding, bootloader code or an extended partition chain. A plausible new layout can still omit data. Keep the original image.
+
+### Repair a volume boot record on a copy
+
+For FAT32, exFAT or NTFS, use the exact volume bounds including the backup region. Review [boot record checks](boot.md) before proceeding. Both boot records cannot be corrupt. Reserve space for another complete disk image.
+
+```sh
+rescue repair-boot disk.img --offset 1048576 --length 67108864 --sector-size 512 -o /mnt/recovery/boot.img
+rescue inspect /mnt/recovery/boot.img
+```
 
 ### Browse and export a filesystem record
 
@@ -53,6 +80,7 @@ Replace `42` with the exact decimal `id` from a successful listing of the same u
 | [FAT and exFAT](fatvol.md) | Nested paths, long names, live chains and some deleted entries | Deleted classic FAT files depend on a contiguous free run. Some exFAT deletions retain fragmented chains. |
 | [NTFS](ntfs.md) | Resident and fragmented data, named streams, sparse and supported LZNT1 data | Each ID selects one stream. Requires readable MFT and allocation metadata. No EFS decryption. |
 | [ext2/3/4](ext.md) | Direct and indirect blocks, extents, inline files and surviving deleted inodes | Unlink often clears sizes or mappings. No journal replay or encrypted subtree recovery. |
+| [HFS+ and HFSX](hfs.md) | Live catalog entries, data and resource forks, overflow extents | No deleted catalog entries, hard-link resolution, journal replay or decompression. |
 
 `recoverable` means metadata checks found a way to read the file. Export can still fail, and free blocks can contain newer data or zeros. These commands export individual files without restoring a directory tree, permissions or timestamps. If listing fails, discard partial results. If the needed record is gone, try carving.
 
@@ -101,7 +129,7 @@ rescue verify /mnt/recovery/free-photos
 
 ### Check format coverage
 
-Use the [catalog](formats.md) to choose keys. Parser notes cover [translated boundary rules](translated.md), [archives and binaries](archive.md), [media and legacy documents](media.md), [technical formats](technical.md), [text and volume images](textvol.md) and [specialist formats](remain.md). Check the integrity of each finding. A header length or end marker may be the only evidence for a structural boundary.
+Use the [catalog](formats.md) to choose keys. Parser notes cover [translated boundary rules](translated.md), [archives and binaries](archive.md), [media and legacy documents](media.md), [technical formats](technical.md), [text and volume images](textvol.md) [specialist formats](remain.md) and [supplemental variants](variants.md). Check the integrity of each finding. A header length or end marker may be the only evidence for a structural boundary.
 
 ### Use a custom signature
 
@@ -136,7 +164,7 @@ rescue --json recover disk.img --threads 4 --max-output-bytes 8589934592 -o /mnt
 
 Interactive progress goes to stderr in human mode. In JSON mode, scan and recovery emit one object per line on stdout. Each has an `event` and `data`. A `found` event contains a finding, with null filename and hash during dry scans. A `progress` event or final `summary` contains counters including `scanned`, `total`, `files`, `bytes`, `elapsed_ms` and `cancelled`. The range starts at `range_offset`. During copies, `in_flight_bytes` tracks the temporary file separately from committed bytes. A long format check can delay an update. Use `--quiet` to suppress progress.
 
-`deleted` and `fs-list` emit one JSON object per entry and can produce no lines. Other JSON commands emit a single value. Check exit status even if stdout contains results. Success returns 0, runtime or verification failure 1, argument parsing failure 2 and cooperative cancellation 130. Use Ctrl-C to request cancellation of a scan or recovery.
+`deleted` and `fs-list` emit one JSON object per entry and can produce no lines. Acquisition emits progress and a final summary on success. Other JSON commands emit a single value. Check exit status even if stdout contains results. Success returns 0, runtime or verification failure 1, argument parsing failure 2 and cooperative cancellation 130. Use Ctrl-C to request cancellation of acquisition, a scan or recovery.
 
 ## Optional local classifier
 

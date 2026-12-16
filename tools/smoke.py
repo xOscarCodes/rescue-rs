@@ -14,7 +14,7 @@ binary = (Path(sys.argv[1]) if len(sys.argv) > 1 else
 
 def run(*args, expected=0):
     result = subprocess.run([str(binary), "--quiet", "--json", *args],
-                            cwd=directory, capture_output=True, text=True, timeout=120)
+                            cwd=Path(directory).resolve(), capture_output=True, text=True, timeout=120)
     if result.returncode != expected:
         raise RuntimeError((args, result.returncode, result.stderr))
     return [json.loads(line) for line in result.stdout.splitlines()]
@@ -40,3 +40,20 @@ with tempfile.TemporaryDirectory() as directory:
     assert run("verify", "saved", expected=1)[0]["failed"] == 1
     assert image.read_bytes() == raw
     print("Fragment recovery and tamper detection passed.")
+
+    # Acquisition copies physical bytes. A complete result is immutable.
+    aep = b"RIFX\x00\x00\x00\x0cEgg!LIST\x00\x00\x00\x00"
+    pbm = b"P1\n# plain\n3 2\n011\n1 0 1\n"
+    packed = bytes(1021) + aep + bytes(2245) + pbm + bytes(125)
+    (root / "variants.dd").write_bytes(packed)
+    summary = run("acquire", "variants.dd", "-o", "copy")[-1]["data"]
+    assert summary["failed_sectors"] == 0
+    assert summary["sha256"] == hashlib.sha256(packed).hexdigest()
+    run("acquire", "variants.dd", "-o", "copy", "--resume", expected=1)
+    assert (root / "copy/image.dd").read_bytes() == packed
+    args = ("scan", "copy/image.dd", "--formats", "pnm,riff", "--chunk-size", "1024")
+    assert run(*args)[-1]["data"]["files"] == 0
+    records = [item["data"] for item in run(*args, "--extended") if item["event"] == "found"]
+    assert [(r["offset"], r["size"], r["extension"]) for r in records] == [
+        (1021, len(aep), "aep"), (3286, len(pbm), "pbm")]
+    print("Image acquisition and supplemental format discovery passed.")
