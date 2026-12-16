@@ -88,6 +88,24 @@ impl Header {
         Ok(header)
     }
 
+    /// Organized copies and older runs have no descriptor. If one exists,
+    /// also match source metadata for regions without any recovered files.
+    pub fn check_source(dir: &Path, image: &source::Snapshot, stats: &Stats) -> io::Result<()> {
+        let file = match regular(&dir.join(NAME)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let header = Self::read(&file)?;
+        if header.source != image.identity()?
+            || header.offset != stats.range_offset
+            || header.length != stats.total
+        {
+            return Err(invalid("image or range differs from the recorded recovery"));
+        }
+        Ok(())
+    }
+
     pub fn verify(path: &Path) -> io::Result<()> {
         Self::read(&regular(path)?)?;
         Ok(())
