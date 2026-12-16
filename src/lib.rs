@@ -16,6 +16,7 @@ mod catalog;
 pub mod disk;
 mod engine;
 mod formats;
+mod extra;
 mod output;
 pub use engine::run;
 pub use output::{Verification, verify};

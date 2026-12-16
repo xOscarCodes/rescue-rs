@@ -230,7 +230,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 continue;
             }
             let integrity = if sig.structured {
-                match formats::probe(&sig.key, &view) {
+                match extra::probe(&sig.key, &view) {
                     Ok(Some(extent)) if (minimum..=limit).contains(&extent.size) => {
                         self.pending = None;
                         return self.publish(offset, extent);
@@ -317,7 +317,8 @@ pub fn run(
     event: impl FnMut(Event),
 ) -> io::Result<Stats> {
     let start = Instant::now();
-    let file = File::open(image)?;
+    let snapshot = source::Snapshot::open(image)?;
+    let file = &snapshot.file;
     let size = file.metadata()?.len();
     let available = size
         .checked_sub(opts.offset)
@@ -326,10 +327,10 @@ pub fn run(
     if total > available {
         return Err(invalid("requested range exceeds image size"));
     }
-    let selected = View::new(&file, opts.offset, total, cancel)?;
+    let selected = View::new(file, opts.offset, total, cancel)?;
     let scanner = Scanner::new(catalog::signatures(opts)?, opts)?;
     let mut recovery = Recovery {
-        image: &file,
+        image: file,
         end: opts.offset + total,
         opts,
         cancel,
@@ -356,6 +357,7 @@ pub fn run(
     {
         return Err(error);
     }
+    snapshot.check()?;
     recovery.stats.cancelled = cancel.cancelled();
     recovery.progress(true);
     recovery.output.finish(&recovery.stats)?;

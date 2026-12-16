@@ -153,6 +153,8 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
     let mut lines = BufReader::new(regular(&dir.join("manifest.jsonl"))?);
     let mut line = Vec::new();
     let mut last = None;
+    let mut first = None;
+    let mut max_end = 0u64;
     let mut bytes = 0u64;
     let mut seen = 0u64;
     loop {
@@ -172,6 +174,12 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
         {
             return Err(invalid("inconsistent manifest entry"));
         }
+        first.get_or_insert(f.offset);
+        max_end = max_end.max(
+            f.offset
+                .checked_add(f.size)
+                .ok_or_else(|| invalid("manifest extent overflow"))?,
+        );
         last = Some(f.offset);
         result.checked += 1;
         bytes = bytes
@@ -215,7 +223,9 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
             result.completed = !s.cancelled
                 && s.scanned == s.total
                 && s.files == result.checked
-                && s.bytes == bytes;
+                && s.bytes == bytes
+                && s.files.checked_add(s.rejected) == Some(s.candidates)
+                && max_end - first.unwrap_or(0) <= s.total;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),

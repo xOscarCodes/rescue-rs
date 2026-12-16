@@ -4,7 +4,6 @@ use crate::{Cancel, View, invalid};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
-    fs::File,
     io::{self, Seek, SeekFrom, Write},
     path::Path,
 };
@@ -127,7 +126,9 @@ fn gpt(v: &View<'_>, ss: u64, primary: bool) -> io::Result<Option<Gpt>> {
         }
         let label = String::from_utf16_lossy(
             &e[56..128]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| le16(p, 0))
                 .take_while(|&n| n != 0)
                 .collect::<Vec<_>>(),
@@ -180,7 +181,7 @@ fn mbr(v: &View<'_>, ss: u64, l: &mut Layout) -> io::Result<bool> {
         return Ok(false);
     }
     let mut protective = false;
-    for e in b[446..510].chunks_exact(16) {
+    for e in b[446..510].as_chunks::<16>().0 {
         let (kind, start, len) = mbr_entry(e);
         if kind == 0 {
             continue;
@@ -363,9 +364,10 @@ fn deep_scan(v: &View<'_>, l: &mut Layout) -> io::Result<()> {
 /// Validate tables and optionally search every sector for surviving volume metadata.
 pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Result<Layout> {
     let ss = sector_size(sector)?;
-    let file = File::open(image)?;
-    let size = file.metadata()?.len();
-    let view = View::new(&file, 0, size, cancel)?;
+    let snapshot = crate::source::Snapshot::open(image)?;
+    let file = &snapshot.file;
+    let size = snapshot.size;
+    let view = View::new(file, 0, size, cancel)?;
     let mut l = Layout {
         scheme: "unknown".into(),
         sector_size: sector,
@@ -378,7 +380,11 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
     if let Some(g) = primary {
         l.scheme = "GPT".into();
         if let Some(b) = backup {
-            if b.entries != g.entries || b.header[40..72] != g.header[40..72] {
+            if b.entries != g.entries
+                || b.header[40..72] != g.header[40..72]
+                || b.header[80..88] != g.header[80..88]
+                || b.header[8..16] != g.header[8..16]
+            {
                 l.warnings.push("Valid GPT copies disagree".into())
             }
         } else {
@@ -409,6 +415,7 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
     if deep {
         deep_scan(&view, &mut l)?
     }
+    snapshot.check()?;
     Ok(l)
 }
 fn stage(dst: &Path) -> io::Result<tempfile::NamedTempFile> {
@@ -437,8 +444,9 @@ pub fn export(
     length: u64,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let file = File::open(image)?;
-    let view = View::new(&file, offset, length, cancel)?;
+    let snapshot = crate::source::Snapshot::open(image)?;
+    let file = &snapshot.file;
+    let view = View::new(file, offset, length, cancel)?;
     if length == 0 || offset + length > file.metadata()?.len() {
         return Err(invalid("empty or out-of-bounds export"));
     }
@@ -447,6 +455,7 @@ pub fn export(
     if n != length {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
+    snapshot.check()?;
     commit(out, destination, cancel)?;
     Ok(digest)
 }
@@ -459,12 +468,13 @@ pub fn repair_gpt(
     cancel: &Cancel,
 ) -> io::Result<()> {
     let ss = sector_size(sector)?;
-    let file = File::open(image)?;
-    let size = file.metadata()?.len();
+    let snapshot = crate::source::Snapshot::open(image)?;
+    let file = &snapshot.file;
+    let size = snapshot.size;
     if size % ss != 0 {
         return Err(invalid("image has a partial final sector"));
     }
-    let mut view = View::new(&file, 0, size, cancel)?;
+    let mut view = View::new(file, 0, size, cancel)?;
     if gpt(&view, ss, true)?.is_some() {
         return Err(invalid("primary GPT already validates"));
     }
@@ -487,5 +497,6 @@ pub fn repair_gpt(
     if gpt(&check, ss, true)?.is_none() {
         return Err(io::Error::other("rebuilt primary GPT failed validation"));
     }
+    snapshot.check()?;
     commit(out, destination, cancel)
 }

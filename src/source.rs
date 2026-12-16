@@ -46,6 +46,9 @@ impl<'a> View<'a> {
         if pos > self.len || buf.len() as u64 > self.len - pos {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
+        if self.cancel.cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
         if let Some(bytes) = self.probe_bytes_left {
             // Charge a logical read once, even if the OS retries it. Never
             // allow a rejected request to wrap the counter back to u64::MAX.
@@ -99,5 +102,37 @@ impl Seek for View<'_> {
             .filter(|p| *p <= self.len)
             .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         Ok(self.pos)
+    }
+}
+/// Metadata checks catch accidental modifications, but cannot enforce a snapshot.
+pub(crate) struct Snapshot {
+    pub file: File,
+    pub size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+impl Snapshot {
+    pub fn open(path: &std::path::Path) -> io::Result<Self> {
+        if !path.metadata()?.is_file() {
+            return Err(invalid("expected a regular, seekable image file"));
+        }
+        let file = File::open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(invalid("expected a regular, seekable image file"));
+        }
+        Ok(Self {
+            file,
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+    pub fn check(&self) -> io::Result<()> {
+        let meta = self.file.metadata()?;
+        if meta.len() != self.size || meta.modified().ok() != self.modified {
+            return Err(io::Error::other(
+                "source changed, discard these results and retry on a stable image",
+            ));
+        }
+        Ok(())
     }
 }

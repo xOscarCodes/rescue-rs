@@ -47,11 +47,14 @@ fn valid_label(s: &str) -> bool {
 }
 impl Model {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        if !path.metadata()?.is_file() {
+            return Err(invalid("model must be a regular file"));
+        }
         let f = File::open(path)?;
         if !f.metadata()?.is_file() || f.metadata()?.len() > MAX_MODEL {
             return Err(invalid("invalid model file or too large"));
         }
-        let m: Self = serde_json::from_reader(f.take(MAX_MODEL))?;
+        let m: Self = serde_json::from_reader(io::BufReader::new(f.take(MAX_MODEL)))?;
         if m.version != 1
             || !(2..=128).contains(&m.centroids.len())
             || m.centroids.iter().any(|(k, v)| {
@@ -96,7 +99,7 @@ pub fn train(samples: &Path, destination: &Path) -> io::Result<usize> {
             ));
         }
         let mut sum = vec![0.; 256];
-        let mut n = 0;
+        let mut has_samples = false;
         for sample in fs::read_dir(item.path())? {
             let e = sample?;
             if !e.file_type()?.is_file() {
@@ -106,9 +109,9 @@ pub fn train(samples: &Path, destination: &Path) -> io::Result<usize> {
             for (a, b) in sum.iter_mut().zip(x) {
                 *a += b
             }
-            n += 1;
+            has_samples = true;
         }
-        if n == 0 {
+        if !has_samples {
             return Err(invalid(format!("empty class {label}")));
         }
         centroids.insert(label, normalized(sum));
@@ -121,9 +124,15 @@ pub fn train(samples: &Path, destination: &Path) -> io::Result<usize> {
         version: 1,
         centroids,
     };
-    let mut out = File::create_new(destination)?;
+    let mut out = tempfile::NamedTempFile::new_in(
+        destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")),
+    )?;
     out.write_all(&serde_json::to_vec(&model)?)?;
-    out.sync_all()?;
+    out.as_file().sync_all()?;
+    out.persist_noclobber(destination).map_err(|e| e.error)?;
     Ok(n)
 }
 #[cfg(test)]

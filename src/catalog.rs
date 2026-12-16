@@ -11,6 +11,7 @@ struct Rule {
 
 fn registry(extended: bool) -> (BTreeMap<String, Format>, Vec<Signature>) {
     let mut sigs = formats::signatures();
+    sigs.extend(extra::signatures());
     let mut list = BTreeMap::new();
     for s in &sigs {
         list.entry(s.key.clone()).or_insert_with(|| Format {
@@ -28,7 +29,7 @@ fn registry(extended: bool) -> (BTreeMap<String, Format>, Vec<Signature>) {
                 "7z" => "7-Zip archive",
                 "tar" => "Tape archive",
                 "gz" => "gzip stream",
-                _ => &s.key,
+                _ => extra::description(&s.key).unwrap_or(&s.key),
             }
             .to_string(),
             structured: true,
@@ -45,7 +46,9 @@ fn registry(extended: bool) -> (BTreeMap<String, Format>, Vec<Signature>) {
             let magic: Vec<u8> = r
                 .hex
                 .as_bytes()
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
                 .collect();
             if sigs
