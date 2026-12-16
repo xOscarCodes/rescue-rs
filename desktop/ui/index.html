@@ -49,7 +49,7 @@
       <p>Use a separate drive. Rescue creates a new folder for each run.</p>
     </section>
     <section class="setup">
-      <button class="lock" id="options"><svg><use href="#sliders"/></svg>Scan settings<svg><use href="#next"/></svg></button>
+      <button class="lock" id="options" aria-haspopup="dialog" aria-describedby="summary"><svg><use href="#sliders"/></svg>Scan settings<svg><use href="#next"/></svg></button>
       <p id="summary"></p>
     </section>
     <button class="primary" id="start" disabled><svg><use href="#scan"/></svg><span>Start recovery</span></button>
@@ -142,8 +142,15 @@
       </div>
     </div>
     <div id="fileTypes" hidden>
-      <label><input type="checkbox" id="extended">Include extended signatures</label>
-      <p>Extended matches may have estimated boundaries and include unrelated data.</p>
+      <fieldset id="signatures">
+        <legend>Signature matching</legend>
+        <div class="row">
+          <label><input class="lock" type="radio" name="signatures" id="standard" checked>Standard</label>
+          <label><input class="lock" type="radio" name="signatures" id="extended" aria-describedby="signatureRisk">Extended</label>
+          <label><input class="lock" type="radio" name="signatures" id="photorecCompat" aria-describedby="signatureRisk">PhotoRec compatibility</label>
+        </div>
+        <p id="signatureRisk">Extended and PhotoRec estimates may include unrelated data. PhotoRec adds weaker matches to Extended and uses suffixes such as .DS_Store.</p>
+      </fieldset>
       <div class="row filter">
         <input type="search" id="formatSearch" aria-label="Find file types" placeholder="Search by extension or description">
         <button type="button" id="allFormats" class="link">Select all</button>

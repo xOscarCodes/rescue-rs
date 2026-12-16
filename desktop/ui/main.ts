@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import "./main.css";
 import { get, text, input, button, dialog, range, partition, size, state, start, error, action, display } from "./common";
-import { loadFormats, selectedFormats, validSettings, showTypes } from "./formats";
+import { loadFormats, signatureSettings, validSettings, showTypes } from "./formats";
 import "./browse";
 import { verify } from "./verify";
 import "./journal";
@@ -31,8 +31,7 @@ const settings = () => ({
   limit_mib: input("limit").valueAsNumber,
   partial: input("partial").checked,
   embedded: input("embedded").checked,
-  extended: input("extended").checked,
-  formats: selectedFormats(),
+  ...signatureSettings(),
   fragments: input("fragments").checked,
   fragment_block_size: Number(get<HTMLSelectElement>("#block").value),
   unallocated: input("unallocated").checked,
@@ -51,8 +50,8 @@ function summary() {
   text("#summary", [
     s.threads + (s.threads === 1 ? " thread" : " threads"),
     size(s.limit_mib * 1048576) + " per file",
-    s.formats.length ? s.formats.length + (s.formats.length === 1 ? " file type" : " file types")
-      : s.extended ? "Extended signatures" : "Standard signatures",
+    s.photorec_compat ? "PhotoRec compatibility" : s.extended ? "Extended signatures" : "Standard signatures",
+    s.formats.length && s.formats.length + (s.formats.length === 1 ? " file type" : " file types"),
     s.unallocated && "Free space only", s.fragments && "Multi-run search (" + size(s.fragment_block_size) + ")",
     s.partial && "Partial files", s.embedded && "Embedded files", state.model && "AI labels"
   ].filter(Boolean).join(" · "));

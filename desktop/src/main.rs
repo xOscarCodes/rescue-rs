@@ -167,6 +167,8 @@ struct Settings {
     partial: bool,
     embedded: bool,
     extended: bool,
+    #[serde(default)]
+    photorec_compat: bool,
     formats: Vec<String>,
     fragments: bool,
     fragment_block_size: u64,
@@ -192,6 +194,7 @@ impl Settings {
             partial: self.partial,
             embedded: self.embedded,
             extended: self.extended,
+            photorec_compat: self.photorec_compat,
             ai_model: s.model.clone(),
             ..Options::default()
         })
@@ -399,12 +402,49 @@ mod tests {
             partial: false,
             embedded: false,
             extended: true,
+            photorec_compat: false,
             formats: vec![],
             fragments: false,
             fragment_block_size: 512,
             unallocated: false,
             partition: None,
         }
+    }
+
+    #[test]
+    fn photorec_estimates_and_suffixes_require_explicit_opt_in() {
+        let root = tempfile::tempdir().unwrap();
+        let image = root.path().join("signatures.img");
+        let mut data = vec![0; 65536];
+        // A zero-sided FDS image only passes the compatibility reader.
+        data[..4].copy_from_slice(b"FDS\x1a");
+        data[512..520].copy_from_slice(b"\0\0\0\x01Bud1");
+        std::fs::write(&image, &data).unwrap();
+        let ws = Workspace::default();
+        ws.lock().select_image(image.clone());
+        for compat in [false, true] {
+            let parent = tempfile::tempdir().unwrap();
+            ws.lock().parent = Some(parent.path().into());
+            let config = Settings {
+                extended: !compat,
+                photorec_compat: compat,
+                formats: vec!["fds".into(), "dsstore".into()],
+                ..settings()
+            };
+            let result = ws.recover(config, Cancel::default()).unwrap();
+            assert_eq!(result.error, None);
+            assert!(rescue::verify(&result.output.unwrap()).unwrap().ok());
+            assert_eq!(result.recent.len(), if compat { 2 } else { 1 });
+            assert_eq!(
+                result.recent[0].extension,
+                if compat { "DS_Store" } else { "dsstore" }
+            );
+            if compat {
+                assert_eq!(result.recent[1].extension, "fds");
+                assert_eq!(result.recent[1].integrity, rescue::Integrity::Estimated);
+            }
+        }
+        assert_eq!(std::fs::read(image).unwrap(), data);
     }
 
     #[test]

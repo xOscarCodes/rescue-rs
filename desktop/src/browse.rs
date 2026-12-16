@@ -572,6 +572,7 @@ mod tests {
                     partial: false,
                     embedded: false,
                     extended: true,
+                    photorec_compat: false,
                     formats: vec!["blend".into()],
                     fragments: true,
                     fragment_block_size: 4096,

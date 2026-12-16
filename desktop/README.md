@@ -90,7 +90,17 @@ After an unclean shutdown, replay can make committed changes visible, including 
 
 ## Narrow a scan
 
-In **Scan settings**, choose **File types** to filter the native signature catalog by extension or description. **Clear all** clears the whole selection, then check the desired families. For example, choose ZIP for ZIP-based documents. Extended signatures are optional and may produce estimated files. See the [format inventory](../docs/formats.md) for coverage.
+In **Scan settings**, choose **File types** and select a matching mode. The app starts in **Standard**. Check the summary before starting each recovery, as the mode stays selected when you change images.
+
+| Mode | What Rescue saves |
+| --- | --- |
+| **Standard** | Matches from the standard catalog. Estimated files are excluded. |
+| **Extended** | Matches from the larger catalog, including files with estimated boundaries. |
+| **PhotoRec compatibility** | Extended matches plus additional estimates from weaker signatures or incomplete headers. Rescue uses PhotoRec suffixes for some files. |
+
+**Estimated files may be false matches or contain unrelated data.** Check the Integrity column. Turning off **Keep partial files** does not exclude estimates. Compatibility mode does not override a rejected fragment search.
+
+Search by extension or description. Choose **Clear all** to clear the whole selection, then check the desired families. For example, choose ZIP for ZIP-based documents. In PhotoRec compatibility mode you can also search by output suffix, such as `.DS_Store` for the DSSTORE family or `.cp_` for CP. Switching modes keeps your selections and scans only families available in the chosen mode. See the [format inventory](../docs/formats.md) for coverage.
 
 **Scan unallocated space only** uses the selected volume’s allocation metadata. Progress includes skipped areas. Average speed counts only scanned bytes. Files cannot span separate free runs. If the metadata is damaged, turn this option off and scan the entire selected range.
 
