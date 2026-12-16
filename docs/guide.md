@@ -22,6 +22,7 @@ The EWF reader uses strict parsing. Preserve and independently verify evidence h
 
 ## Choose a recovery method
 
+- To reuse a command line, see the supported [TestDisk](testdisk-cmd.md) and [PhotoRec](photorec-cmd.md) scripts. Use [partition slots and geometry](architecture.md) to check the selected range.
 - To copy a named directory, use [`fs-copy`](fs-copy.md). A damaged boot sector can sometimes be bypassed by [reading from its backup](fs-backup.md).
 - For a quick-formatted FAT disk, [search surviving directory records](fat-unformat.md). For a damaged ext volume, [locate backup superblocks](ext-search.md).
 - For a cancelled carve, [continue into a new directory](resume.md). Once verified, [organize a new copy](organize.md), [export a DFXML report](dfxml.md) or [save the remaining bytes](remaining.md).
@@ -187,7 +188,7 @@ A UTF-8 text file can contain lines with an extension, a byte offset in the cand
 datrec 4 "DATAREC",0x0102
 ```
 
-Run `rescue scan disk.img --signature-file custom.sig --formats datrec`. This accepts a subset of the PhotoRec syntax. Use 1–16 ASCII letters or digits for a distinct extension. Structured family names are reserved. Each pattern is limited to 4,095 bytes and must end within the first 65,535 bytes. The file may contain 256 rules and 64 KiB of pattern bytes in at most 512 KiB of text. Short patterns can quickly exceed the hit or output limits.
+Run `rescue scan disk.img --signature-file custom.sig --formats datrec`. Select all [custom rules](custom-signatures.md) with `--formats custom`. This accepts a subset of the PhotoRec syntax. Use 1–16 ASCII letters or digits for a distinct extension. Structured family names are reserved. Each pattern is limited to 4,095 bytes and must end within the first 65,535 bytes. The file may contain 256 rules and 64 KiB of pattern bytes in at most 512 KiB of text. Short patterns can quickly exceed the hit or output limits.
 
 ## Interpret and verify results
 

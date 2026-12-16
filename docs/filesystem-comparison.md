@@ -6,6 +6,11 @@ size and deletion flag. Both copies had the same SHA-256 as the original.
 The 45 cases include 31 live files and 14 deletions. Several payloads repeat
 across volumes to expose differences between filesystems.
 
+The 0.5.0 run also checked the [TestDisk script interface](testdisk-cmd.md)
+against `fs-list` and `fs-copy` on the same images. Recursive listings, tree
+exports and deleted-only exports had to agree with those native commands.
+The driver verifies each manifest and compares every saved file by digest.
+
 | Volume | Size in MiB | Live files | Deleted files | Matching directories |
 | --- | ---: | ---: | ---: | ---: |
 | FAT12 | 2 | 4 | 2 | 1 |

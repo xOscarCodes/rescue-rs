@@ -1,5 +1,18 @@
 # Recovery and verification benchmark
 
+## Rescue 0.5.0
+
+At `ea4a6f2` the benchmark recovered and verified all 32 PNGs on every noisy image. Each trial processed 53,372 candidates and wrote 8,408,448 bytes. The sparse image produced zero candidates and files. The comparison used the release-profile benchmark executable from 0.4.0, then 0.5.0 twice, then 0.4.0 again. The [80 raw measurements](benchmark-0.5.csv) include ten trials per version, input and worker count.
+
+| 256 MiB input | Workers | 0.4.0 median MiB/s | 0.5.0 median MiB/s | 0.5.0 range in MiB/s | 0.5.0 peak RSS in KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Noise and PNGs | 1 | 733.13 | 774.68 | 572.92–944.85 | 9,220 |
+| Noise and PNGs | 4 | 1,297.86 | 1,358.62 | 728.24–1,645.73 | 15,404 |
+| Sparse zeros | 1 | 8,507.39 | 7,242.01 | 2,848.51–8,415.37 | 9,072 |
+| Sparse zeros | 4 | 8,813.47 | 7,634.34 | 5,026.42–9,668.41 | 15,148 |
+
+With four workers the 0.5.0 median on noise was 1.75 times the single-worker median. Both noise medians increased slightly compared with the paired 0.4.0 run. Both sparse medians fell by 13–15%. Each input fit in the page cache of a shared Linux VM. Scheduling and memory traffic can affect these results. The benchmark measures ordinary recovery and verification. It excludes device acquisition, damaged media and the opt-in fragment search.
+
 ## Rescue 0.4.0
 
 At commit `8c0bac4`, all ten noise trials recovered the 32 PNGs byte for byte. Each scan examined 53,372 candidates and wrote 8,408,448 bytes. The sparse image yielded no candidates or files. These counts match 0.3.0. The [20 measurements](benchmark-0.4.csv) use the same benchmark and fixtures as 0.3.0.

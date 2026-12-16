@@ -1,20 +1,20 @@
 # Validation and coverage
 
-Rescue 0.4.0 is tested on synthetic files and newly formatted disk images. The tests do not exercise failing hardware. Preserve the original and independently check important results.
+Rescue 0.5.0 is tested on synthetic files and newly formatted disk images. The tests do not exercise failing hardware. Preserve the original and independently check important results.
 
 ## Platform results
 
-The [native matrix](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) builds on each operating system. Publication requires all four jobs and packaging to succeed. The [release notes](https://github.com/xOscarCodes/rescue-rs/releases/tag/v0.4.0) link to the native run for the exact shipped revision. See [download verification](downloads.md) for checksums and signed build provenance.
+The [native matrix](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) builds on each operating system. Publication requires all four jobs and packaging to succeed. The [release notes](https://github.com/xOscarCodes/rescue-rs/releases/tag/v0.5.0) link to the native run for the exact shipped revision. See [download verification](downloads.md) for checksums and signed build provenance.
 
 | Host | Checks | Limits |
 | --- | --- | --- |
 | Ubuntu 24.04 x86-64 | Rust and frontend builds, tests, CLI recovery and verification, Tauri startup and catalog queries under Xvfb | Other distributions and physical device acquisition |
-| Windows Server 2022 x86-64 | Native MSVC builds, tests, release CLI smoke test and WebView2 startup with both catalogs | Interactive picker flows, Windows device paths and publisher signing |
+| Windows Server 2022 x86-64 | Native MSVC builds, tests, release CLI smoke test and WebView2 startup with both catalogs | Interactive picker flows, physical disk acquisition and publisher signing |
 | macOS 15 Intel and Apple silicon | Native builds and tests, release CLI smoke test, WebKit startup with both catalogs on each architecture | Older macOS versions, full interactive workflows and Gatekeeper behavior on downloaded files |
 
 GitHub Actions combines both tested Mac slices, checks the architectures, signs the binaries and repeats the smoke tests on an Apple silicon runner. Apple notarization requires a Developer ID Application identity and Apple notary credentials. See the release asset name and notes for the outcome.
 
-The Linux desktop needs GTK 3 and WebKitGTK 4.1. Windows needs the Edge WebView2 Runtime. Keep any included DLLs beside the executables. Build from source if OS security settings block an unsigned or unnotarized build.
+On each runner, [disk discovery](../tools/check_devices.py) checks OS inventory metadata without reading physical disk contents. These checks cannot validate acquisition on real devices. The Linux desktop needs GTK 3 and WebKitGTK 4.1. Windows needs the Edge WebView2 Runtime. Keep any included DLLs beside the executables. Build from source if OS security settings block an unsigned or unnotarized build.
 
 ## Reproduce the checks
 
@@ -27,29 +27,43 @@ cargo test --locked --no-default-features
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked --release
 python3 tools/smoke.py
+python3 tools/check_devices.py
 (cd desktop && npm ci && npm run build)
 cargo test --locked --manifest-path desktop/Cargo.toml
 cargo build --locked --release --manifest-path desktop/Cargo.toml
 python3 tools/check_ui.py
 ```
 
-On Linux, install dosfstools, mtools, `mkfs.exfat` and `sfdisk` with sector-size support, NTFS-3G tools, TestDisk, e2fsprogs and CPython 3.12 on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. The `--no-default-features` configuration exercises the library separately. These test sets overlap.
+On Linux, install dosfstools, mtools, `mkfs.exfat` and `sfdisk` with sector-size support, NTFS-3G tools, TestDisk, e2fsprogs and CPython 3.12 on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. Set `REFERENCE_BIN` to the directory containing the pinned reference programs and `TESTDISK_BIN` and `PHOTOREC_BIN` to their executable paths. Set `RESCUE_TESTDISK` to the [NTFS-enabled build](filesystem-comparison.md#reproduce-on-linux) to compare partial exports. The `--no-default-features` configuration exercises the library separately. These test sets overlap.
 
-At `962eef3` on Linux, 526 tests passed with the optional fixtures enabled. The library-only configuration passed 489 tests with 16 optional tests skipped. All 14 desktop backend tests passed. The packaged CLI test checks all 13 sample outputs, including the shorter TAR without optional padding, and verifies the manifest.
+At `ea4a6f2` on Linux, 596 tests passed with the optional fixtures enabled. The library-only configuration passed 546 tests with 22 optional tests skipped. All 20 desktop backend tests passed. The packaged CLI test checks all 13 sample outputs, including the shorter TAR without optional padding, and verifies the manifest.
 
-The [official Python MCP client test](../tools/mcp_smoke.py) negotiated protocol `2025-11-25` with 20 read-only tools and 47 total tools when writes were explicitly enabled. It exercised progress, scope enforcement and recovery using the release CLI. To repeat in a Python virtual environment run `python -m pip install 'mcp>=1.22,<2'` and `python tools/mcp_smoke.py target/release/rescue`.
+The [official Python MCP client test](../tools/mcp_smoke.py) negotiated protocol `2025-11-25` with 21 read-only tools and 49 total tools without device grants when writes were explicitly enabled. It exercised PhotoRec selection, TestDisk analysis, progress, scope enforcement and recovery using the release CLI. To repeat in a Python virtual environment run `python -m pip install 'mcp>=1.22,<2'` and `python tools/mcp_smoke.py target/release/rescue`.
 
 ## What the tests exercise
 
 - Image acquisition with simulated short reads, media errors, sector substitution, cancellation and interrupted-copy checks. Compressed E01, Ex01 and S01 inputs include a split E01 set, exact decoded bytes and a missing-segment failure.
 - Byte-exact recovery across chunks with one or multiple workers, a sparse range crossing 4 GiB, embedded files, corrupt checksums, false positives, output limits, cancellation, path collisions and changed source metadata.
-- An automatically recovered PNG split across 128 runs, reordered pieces, ambiguous mappings, free-space scans and verification of saved ranges. Explicit maps cover non-aligned fragments and digest-guided permutations. The release smoke test reconstructs a split gzip payload, changes a saved file and checks that verification fails.
+- An automatically recovered PNG split across 128 runs, reordered pieces before the header, shuffled ten-unit payloads, JPEG layouts with two gaps, ambiguous mappings, free-space scans and verification of saved ranges. Explicit maps cover non-aligned fragments and digest-guided permutations. The release smoke test reconstructs a split gzip payload, changes a saved file and checks that verification fails.
 - Journal replay on new images, including committed and incomplete transactions, revoked blocks, circular logs, checksums and source preservation. Linux comparisons use `e2fsck -E journal_only` on six ext configurations. A [desktop ext4 test](journal.png) produced the same bytes as the CLI and passed `e2fsck -fn`.
 - Explicit and inferred MBR and GPT layouts, logical partitions, TestDisk log import and export, FAT root and mirror checks, NTFS boot reconstruction and MFT mirror repair on copies, extent validation and read-only verification of exported directory trees.
 - GPT checksums, MBR and GPT reconstruction, boot records, legacy labels, named and deleted records, compressed and sparse data, file forks and allocation chains. A separate HFS+ image generated with xorriso yielded 201 byte-identical regular files. The symbolic link was skipped.
-- A Linux AddressSanitizer [libFuzzer smoke run](../fuzz/README.md) completed 100,000 executions in 281 seconds using a retained corpus, a 4 KiB maximum input size, seed 326493 and the included signature dictionary. The target exercises deep partition discovery and samples identification and metadata parsing. No crash, timeout or invariant failure occurred. This run cannot establish exhaustive safety.
+- A Linux AddressSanitizer [libFuzzer smoke run](../fuzz/README.md) completed 100,000 executions in 548 seconds on the `041168b` recovery code using a retained corpus, a 4 KiB maximum input size, seed 326493 and the included signature dictionary. The target exercises deep partition discovery, script parsing, alignment, fragment handling, identification and metadata parsing. This run preceded the final JPEG queue and ext script changes. No crash, timeout or invariant failure occurred. This run cannot establish exhaustive safety.
 
 The desktop ran on a virtual Linux display at [1100 × 760](desktop.png) and [800 × 600](desktop-small.png). Automated interaction selected an image and a destination, started recovery, verified all 13 saved files and opened a [FAT directory with live and deleted entries](browser.png). Tests used an isolated GTK/WebKit installation with a relocated helper path. GTK logged widget event warnings during scripted picker interactions. All selections and verification completed.
+
+Further desktop interaction on Linux copied a FAT folder and [verified its contents](copy-verified.png), selected a backup boot record and checked the [partial NTFS confirmation](partial-ntfs.png) using simulated cluster reuse. The backend tests cover cancellation and copy quotas separately.
+
+## Upstream comparisons
+
+| Test set | Result |
+| --- | --- |
+| [TestDisk partitions and PhotoRec slots](architecture.md#verification) | All 16 partition layouts and 30 selection ranges matched on the tested images. |
+| [Listing and export](filesystem-comparison.md) | 45 of 45 files matched their originals, including 14 deleted entries. Rescue also showed three NTFS system paths. |
+| [PhotoRec scripts](photorec-cmd.md#reproduce-the-comparison) | Eight selection scripts returned matching bytes. See the documented differences in ext inode numbering and offsets. |
+| [Fragmented layouts](fragment-comparison.md) | 25 of 25 original hashes matched with `--fragments`. Five overwritten controls produced no result. |
+| [Carving sparse signature probes](carving-comparison.md) | Of 782 probes, both tools wrote the same bytes for 162. Only PhotoRec wrote a file for 19. Neither wrote a file for 601. |
+| [Nonempty variants](variant-checks.md) | All 24 checked upstream labels matched, and Rust reproduced each generated input exactly. |
 
 ## Comparison on a known image
 

@@ -1,9 +1,10 @@
 # Checking the 21 header disagreements with nonempty inputs
 
-The [0.4.0 comparison](comparison.md) reported 21 registrations where
+The [0.4.0 comparison](https://github.com/xOscarCodes/rescue-rs/blob/v0.4.0/docs/comparison.md) reported 21 registrations where
 `fidentify +HINT --check` labeled a zero-filled 64 KiB probe and a selected
 Rescue scan found nothing at offset zero. A signature alone can satisfy a C
 header callback even when it provides no information about the file end.
+In 0.5.0 both QuarkXPress probes also match. The [other 19](carving-comparison.md#differences) still differ on the sparse probes.
 
 [The focused test](../tests/variant_checks.py) generates **24 nonempty
 fixtures for those 21 registrations**. Against the pinned 7.3-WIP build at

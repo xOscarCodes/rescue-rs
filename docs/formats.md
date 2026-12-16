@@ -249,7 +249,7 @@ separate Rescue key without its own upstream hint.
 | `evt` | Default | [Boundary](translated.md) | `evt` (1) | Windows Event Log |
 | `evtx` | Default | [Boundary](translated.md) | `evtx` (1) | Microsoft Event Log |
 | `exe` | Extended | [Mixed](../src/boundaries.rs) | `exe` (1) | MS Windows executable |
-| `exr` | Default | [Boundary](media.md) | `exr` (1) | OpenEXR scanline image |
+| `exr` | Default | [Boundary](media.md) | `exr` (1) | OpenEXR scanline or tiled image |
 | `exs` | Extended | [Estimate](technical.md) | `exs` (1) | Apple Logic |
 | `ext2` | Extended | [Boundary](textvol.md) | `ext2_fs` (1) | ext2/3/4 volume image |
 | `fasttxt` | Extended | [Mixed](textvol.md) | `fasttxt` (95) | Text with named headers, including XML and RTF |
@@ -362,7 +362,7 @@ separate Rescue key without its own upstream hint.
 | `nk2` | Default | [Boundary](remain.md) | `nk2` (1) | Outlook Nickfile |
 | `nsf` | Extended | [Estimate](technical.md) | `nsf` (1) | Lotus Notes |
 | `oci` | Default | [Boundary](translated.md) | `oci` (1) | OpenCanvas Image |
-| `ogg` | Default | [Boundary](../src/extra.rs) | `ogg` (1) | Ogg single-stream audio/video |
+| `ogg` | Default | [Boundary](../src/extra.rs) | `ogg` (1) | Ogg audio/video |
 | `one` | Default | [Boundary](translated.md) | `one` (1) | Microsoft OneNote |
 | `orf` | Extended | [Mixed](../src/boundaries.rs) | `orf` (2) | Olympus Raw Format picture |
 | `pa` | Default | [Boundary](translated.md) | `pa` (1) | PowerArchiver |

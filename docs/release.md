@@ -1,25 +1,27 @@
-Rescue 0.4.0 adds a local MCP server to the standalone CLI, a volume inspector to the Tauri desktop app and new tools for recovering directories and repairing copies of disk images.
+Rescue 0.5.0 can image a selected disk, run common TestDisk and PhotoRec scripts, recover more fragmented files and export folders from the desktop app. Each CLI download includes the local MCP server.
 
 ### Choose a download
 
 | System | Desktop only | CLI with MCP | Full kit |
 | --- | --- | --- | --- |
-| Windows x86-64 | `rescue-desktop-v0.4.0-windows-x86_64.exe` | `rescue-v0.4.0-windows-x86_64.exe` | `rescue-v0.4.0-windows-x86_64.zip` |
-| macOS 12+, Intel and Apple silicon | `rescue-desktop-v0.4.0-macos-universal-….zip` | `rescue-v0.4.0-macos-universal-…` | `rescue-v0.4.0-macos-universal-….zip` |
-| Linux x86-64 | `rescue-desktop-v0.4.0-linux-x86_64` | `rescue-v0.4.0-linux-x86_64` | `rescue-v0.4.0-linux-x86_64.tar.gz` |
+| Windows x86-64 | `rescue-desktop-v0.5.0-windows-x86_64.exe` | `rescue-v0.5.0-windows-x86_64.exe` | `rescue-v0.5.0-windows-x86_64.zip` |
+| macOS 12+, Intel and Apple silicon | `rescue-desktop-v0.5.0-macos-universal-….zip` | `rescue-v0.5.0-macos-universal-…` | `rescue-v0.5.0-macos-universal-….zip` |
+| Linux x86-64 | `rescue-desktop-v0.5.0-linux-x86_64` | `rescue-v0.5.0-linux-x86_64` | `rescue-v0.5.0-linux-x86_64.tar.gz` |
 
 The full kit includes both apps, a 16 MiB sample with 13 known files, the guide, license notices and corresponding source. Extract the Mac desktop ZIP to keep `Rescue.app` together. Standalone Unix binaries may need `chmod +x`. The Windows desktop needs WebView2. On Linux use Ubuntu 24.04 or a compatible system with GTK 3, WebKitGTK 4.1 and Ayatana AppIndicator.
 
-[Check SHA-256 and GitHub build provenance](https://github.com/xOscarCodes/rescue-rs/blob/v0.4.0/docs/downloads.md) before launch. The Windows binaries have no Authenticode signature. GitHub verifies the release workflow identity independently of any operating system publisher check.
+[Check SHA-256 and GitHub build provenance](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/downloads.md) before launch. The Windows binaries have no Authenticode signature. GitHub verifies the release workflow identity independently of any operating system publisher check.
 
 ### What's new
 
-- [Connect a local MCP client](https://github.com/xOscarCodes/rescue-rs/blob/v0.4.0/docs/mcp.md) to inspect images, run recovery jobs, follow progress, cancel work and verify results. Access defaults to read-only. Saving files requires an explicit write grant and a separate destination root.
-- Browse and export directory trees with SHA-256 manifests, inspect ReiserFS, search for orphan FAT directories after a quick format and select ext block groups. Review volume evidence in the desktop app before saving a repaired copy.
-- Load TestDisk partition logs, locate lost volumes via backup structures, build explicit MBR or GPT layouts, compare NTFS mirror records and reconstruct supported boot sectors on new copies.
-- Continue interrupted scans in a fresh directory, export uncarved bytes, identify files recursively, organize copies from metadata and produce DFXML reports.
-- Recognize additional ZIP subtypes and TGA images, reject false positives and validate more file endings. In a [controlled comparison](https://github.com/xOscarCodes/rescue-rs/blob/v0.4.0/docs/comparison.md), extended scanning reproduced 52 of 53 originals byte for byte. The TAR member survived without optional archive padding.
+- Inspect OS disk metadata with `rescue devices`. [Acquire an explicitly selected disk](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/acquire.md) to separate storage. The [MCP server](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/mcp.md) requires a grant for each device, plus a separate output folder and explicit permission for writes.
+- Run [TestDisk analysis, backup and directory export](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/testdisk-cmd.md) or [PhotoRec search scripts](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/photorec-cmd.md). Select partition slots, alignment, file families or ext groups. Both the CLI and MCP validate the script before starting recovery.
+- Use the desktop app to copy a folder or volume, verify the result and browse a volume from a valid backup boot record. Individual [NTFS exports](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/ntfs.md) can explicitly replace reused clusters with zeros. Batch recovery remains strict.
+- Recover pieces stored before a file header or in shuffled order. The [fragment comparison](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/fragment-comparison.md) reproduced 25 of 25 fragmented originals exactly with `--fragments`. Five overwritten controls produced no files with this option.
+- Recover [additional format variants](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/variant-checks.md) including tiled OpenEXR, grouped Ogg, streamed FLAC and older archive and packet capture layouts. Load [custom signature rules](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/custom-signatures.md) from an explicit file.
 
-### Before using real media
+### Evidence and limits
 
-Preserve the original and recover to a separate drive. [Workflow coverage](https://github.com/xOscarCodes/rescue-rs/blob/v0.4.0/docs/parity.md) is incomplete. Automatic fragment search is bounded. External journals, ext4 fast commits and some format variants remain unsupported. Of 347 selectable keys, 98 rely on estimated endings and 67 use estimates for some variants. A matching digest cannot establish that a file was complete before it was saved. A [paired benchmark](https://github.com/xOscarCodes/rescue-rs/blob/v0.4.0/docs/benchmark.md) measured lower throughput than 0.3.0 on a shared VM.
+In [filesystem comparisons](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/filesystem-comparison.md), both tools reproduced all 45 live and deleted files. An [extended scan](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/comparison.md) matched 52 of 53 originals byte for byte. TAR lost optional padding. These tests use generated images. They do not measure recovery rates on failing drives. [Repeated benchmarks](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/benchmark.md) showed higher median throughput on noise and lower medians on sparse images than 0.4.0 on the same shared host.
+
+Preserve the original and recover to a separate drive. [Workflow coverage](https://github.com/xOscarCodes/rescue-rs/blob/v0.5.0/docs/parity.md) is incomplete. Automatic fragment search is bounded. External journals, ext4 fast commits, some script commands and specialized format variants remain unsupported. Of 347 selectable keys, 98 rely on estimated endings and 67 use estimates for some variants. A matching output digest cannot establish that a recovered file was originally intact.

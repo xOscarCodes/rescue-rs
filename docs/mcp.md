@@ -71,6 +71,19 @@ Run `tools/list` in the client to discover available operations and their schema
 
 For deleted NTFS records, `rescue_fs_list` can include `recoverable_percent` and `lost_bytes`. Strict `rescue_fs_recover` rejects reused clusters. To explicitly export the surviving parts, pass `partial_ntfs: true` together with the record ID and a new output path. The [partial recovery report](ntfs.md) includes the number of bytes replaced by zeros.
 
+## Compatibility scripts
+
+Use the same restricted paths, job controls and quotas as the native commands. On a regular image-only connection the server advertises 21 tools by default and 49 with writes enabled. A disk grant changes that count.
+
+| Tool | Example arguments |
+| --- | --- |
+| `rescue_testdisk` | `{"image":"disk.dd","script":"partition_gpt,advanced,3,list,recursive,fullpathname"}` |
+| `rescue_testdisk_copy` | `{"image":"disk.dd","script":"partition_gpt,analyse,backup","output":"partition.log"}` |
+| `rescue_testdisk_copy` | `{"image":"disk.dd","script":"partition_gpt,advanced,3,undelete,allundelete","output":"deleted","max_files":200,"background":true}` |
+| `rescue_scan` | `{"image":"disk.dd","photorec_cmd":"partition_none,fileopt,everything,disable,png,enable,search"}` |
+
+Check the volume number with `rescue_inspect` first. [TestDisk scripts](testdisk-cmd.md) that save files require the separate write tool. A backup creates one new log file. A directory export produces a tree suitable for `rescue_verify`. To save a [PhotoRec selection](photorec-cmd.md), pass `photorec_cmd` and `output` to `rescue_recover`. Scripts accept neither host paths nor shell commands.
+
 ## Optional whole-disk acquisition
 
 Ordinary sessions can only access image files. Even `--allow-writes` alone grants no physical disk access. If the operator needs a physical copy, first run `rescue devices` outside the client. Grant a specific offline disk by appending `--allow-device` followed by its exact reported path to the launch arguments. Repeat for each disk. This exposes `rescue_devices` with only the selected records. Restart after a device change. The grant is sensitive. Keep media attached and the source offline and write-protected.

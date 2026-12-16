@@ -1,6 +1,6 @@
 # Differential tests against PhotoRec and TestDisk
 
-Rescue 0.4.0 at `962eef3` recovered **52 of 53 original byte sequences exactly** with
+Rescue 0.5.0 at `ea4a6f2` recovered **52 of 53 original byte sequences exactly** with
 `--extended` and 43 with default settings. PhotoRec recovered 32 exactly in its
 default whole-image search. These counts describe two deliberately simple,
 zero-filled images. They cannot predict recovery from used or damaged media.
@@ -9,7 +9,17 @@ The primary comparison used the [upstream revision in NOTICE](../NOTICE),
 `1656893508ab347212b9694e3fef40e6c26c3be4` (7.3-WIP). A second run used Debian
 7.2. Both reference builds gave identical PhotoRec carve and TestDisk partition results. See the [pinned build
 metadata](comparison/versions.json) and [Debian metadata](comparison/versions-7.2.json)
-for optional libraries, Python, FFmpeg and executable hashes. The pinned run used the Linux 0.4.0 CLI. The Debian run predates the TGA, JAR and ABR changes.
+for optional libraries, Python, FFmpeg and executable hashes. The pinned run used the Linux 0.5.0 CLI. The Debian run predates the TGA, JAR and ABR changes.
+
+Other comparisons address different questions.
+
+| Evidence | Scope |
+| --- | --- |
+| [Isolated PhotoRec carves](carving-comparison.md) | 782 recoverable registrations, two PNG controls on every image and the bytes written by both tools |
+| [Nonempty variants](variant-checks.md) | 24 targeted files with checked upstream labels and exact Rust output |
+| [Scattered files](fragment-comparison.md) | 25 fragmented layouts plus five intact and five overwritten controls |
+| [Disk interpretation](architecture.md#verification) | 16 TestDisk layouts and 30 PhotoRec selections across seven architectures |
+| [Filesystem exports](filesystem-comparison.md) | 45 original files across seven filesystems, including 14 deleted entries |
 
 ## Carved files
 
@@ -60,8 +70,8 @@ fields, payloads, checksums or terminators required for a valid file.
 
 | Probe comparison against 7.3-WIP | Same label | Different labels | fidentify only | Rescue only | Neither |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| All 790 registrations, unrestricted | 156 | 9 | 73 | 6 | 546 |
-| 782 recoverable registrations, selected family with checks | 156 | 4 | 21 | 0 | 601 |
+| All 790 registrations, unrestricted | 158 | 9 | 71 | 6 | 546 |
+| 782 recoverable registrations, selected family with checks | 158 | 4 | 19 | 0 | 601 |
 
 The unrestricted result compares `fidentify` with Rescue's extended scan
 at byte zero. The CSV separately records `fidentify --check`. Rescue always
@@ -72,7 +82,7 @@ The second row limits Rescue to `--formats KEY` and requests the upstream
 hint via `fidentify +HINT --check`. It excludes eight registrations whose
 upstream hint disables recovery. The 782 remaining rows cover 342 distinct
 Rescue keys. The four spelling differences are DB/db, cp_/cp,
-DS_Store/dsstore and MYI/myi. Rescue now rejects the empty ABR record that previously passed without the additional records required upstream. The 21 upstream-only
+DS_Store/dsstore and MYI/myi. Both QuarkXPress headers now survive embedded, shorter matches. The 19 upstream-only
 rows include FLAC and EXR probes even though Rescue recovered both complete
 fixtures exactly. Some upstream formats have no final check.
 

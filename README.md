@@ -4,7 +4,7 @@
 
 Rescue is an independent Rust port of selected [TestDisk and PhotoRec](https://github.com/cgsecurity/testdisk) workflows. Inspect a raw disk image or E01, Ex01 or S01 evidence set, recover named files from filesystem records or find files by their contents when names and directories are gone. The standalone CLI, Tauri 2 desktop app and local MCP server use the same recovery library.
 
-**Work from a stable image.** Stop writing to the affected drive. Preserve the original. The [acquire command](docs/acquire.md) copies regular files and supported Unix block devices. Analysis and recovery open seekable image files read-only. Choose a private destination on a different drive with enough free space. Use new output paths. Only `acquire --resume` continues writing into an earlier acquisition. [Continue an interrupted carve](docs/resume.md) with `recover --continue-from` and a fresh destination.
+**Work from a stable image.** Stop writing to the affected drive. Preserve the original. Use [disk discovery and acquisition](docs/acquire.md) on Linux, Windows or macOS to identify an offline disk and copy it to a separate device. The `acquire` command also copies regular files and supported Unix block devices. Analysis and recovery open seekable image files read-only. Choose a private destination on a different drive with enough free space. Use new output paths. Only `acquire --resume` continues writing into an earlier acquisition. [Continue an interrupted carve](docs/resume.md) with `recover --continue-from` and a fresh destination.
 
 ![Rescue desktop at 100% after recovering 13 sample files, with size and integrity details](docs/desktop.png)
 
@@ -50,12 +50,14 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 
 | Goal | Start here | What to check |
 | --- | --- | --- |
+| Choose a whole disk to image | `devices` then [`acquire-disk`](docs/acquire.md) | Check the disk identity and destination drive before reading. MCP requires an explicit disk grant. |
+| Reuse a command script | [TestDisk analysis and file export](docs/testdisk-cmd.md) or [PhotoRec selections](docs/photorec-cmd.md) | Check the original [table slot](docs/architecture.md). Unsupported commands fail before recovery starts. |
 | Find a [missing volume](docs/legacy.md) | `inspect --deep`, then `export` for an exact byte range | Review overlapping candidates. A signature can survive after a volume is lost. |
 | Browse a volume with a damaged primary | [Read from a backup](docs/fs-backup.md) with `fs-list --use-backup` | Supply the exact FAT32, exFAT or NTFS volume bounds and sector size. |
 | Copy an entire folder | [`fs-copy`](docs/fs-copy.md), then `verify` | Review encoded host names and per-file SHA-256 records. [ReiserFS 3.x](docs/reiser.md) supports live records. |
 | Copy a named or deleted file | `fs-list` and `fs-recover` on [FAT12/16/32 or exFAT](docs/fatvol.md), [NTFS](docs/ntfs.md), [ext2/3/4](docs/ext.md) or [HFS+/HFSX](docs/hfs.md) | Use the same image, volume offset and record ID. Free clusters may have been reused. HFS readers list existing files only. |
 | Recover by file type | `scan` and `recover`, optionally with `--unallocated` on those filesystems | Carving usually loses names and paths. Free-space scans require readable allocation metadata. |
-| Recover a split file | [Fragment search](docs/fragments.md) with `--fragments` | Searches multiple runs, including reordered pieces, for selected JPEG, PNG, gzip, ZIP and Ogg variants. |
+| Recover a split file | [Fragment search](docs/fragments.md) with `--fragments` | Searches up to 128 runs, including pieces before the header and out-of-order data. [Tested layouts](docs/fragment-comparison.md) cover JPEG, PNG, gzip, ZIP and Ogg. |
 | Join known ranges | [`assemble`](docs/guide.md#assemble-known-ranges) with a JSON map | Supply a digest, a format check or an explicit `--raw` export. `--reorder` tests every order of up to eight pieces. |
 | Recover pending metadata | `replay-journal` for [ext3/ext4](docs/extjournal.md) or [HFS+/HFSX](docs/hfsjournal.md) | Replay supported internal journals on a new raw copy. Inspect that copy separately. |
 | Reconstruct a partition table | `repair-gpt` from the surviving valid GPT or `rebuild` from selected volume starts | Both write a full image copy. Review the new table before relying on it. |
@@ -64,6 +66,14 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 | Restore a [volume boot record](docs/boot.md) | `repair-boot` for FAT32, exFAT or NTFS | One intact record and the exact volume bounds are required. |
 
 Run `rescue formats` for 178 default keys and `rescue formats --extended` for all 347. Extended search includes 67 keys with mixed coverage and 98 that rely on estimated endings. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
+
+## What the comparisons cover
+
+- [45 live and deleted files](docs/filesystem-comparison.md) on FAT12, FAT16, FAT32, ext2, ext3, ext4 and NTFS matched the originals in both tools. The driver also checked scripted exports.
+- [52 of 53 complete files](docs/comparison.md) matched byte for byte with `--extended`. The TAR member was intact and optional record padding was omitted.
+- [782 isolated signature tests](docs/carving-comparison.md) found 19 incomplete probes where only PhotoRec wrote a file. [24 nonempty fixtures](docs/variant-checks.md) test the affected families and both QuarkXPress headers.
+
+These generated images test specific inputs. Results from damaged media depend on the surviving metadata and file contents.
 
 ## Connect an AI client
 
@@ -94,6 +104,19 @@ Choose an image and use **Inspect partitions** to select a volume. Open **Browse
 ![Filesystem browser showing a live file and a deleted file inside a FAT directory](docs/browser.png)
 
 *Filter by deleted or recoverable entries, then use **Save as…** to export one record to a new file.*
+
+<details>
+<summary>See folder export and partial NTFS recovery</summary>
+
+![Copy folder dialog showing a deleted-only filter, maximum file count and a size limit](docs/copy-tree.png)
+
+Use **Copy folder…** to include all subfolders. After export, run **Verify files** on the new directory to [check the saved bytes](docs/copy-verified.png).
+
+![Partial NTFS export prompt showing how many bytes Rescue would replace with zeros](docs/partial-ntfs.png)
+
+Individual [NTFS exports](docs/ntfs.md) can preserve the surviving bytes when some clusters have been reused. Review the estimated loss before approving a partial export. Batch exports keep the strict checks.
+
+</details>
 
 <details>
 <summary>See journal replay on an ext4 image</summary>

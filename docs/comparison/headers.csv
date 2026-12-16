@@ -402,8 +402,8 @@ index,key,callback,recover,fidentify,checked,rescue,integrity,result,hint,select
 400,qdf,qdf,1,qdf,qdf,qdf,estimated,same label,qdf,qdf,qdf,qdf,same label
 401,qkt,qkt,1,qkt,qkt,qkt,estimated,same label,qkt,qkt,qkt,qkt,same label
 402,qxd,qxd,1,qxd,qxd,qxd,estimated,same label,qxd,qxd,qxd,qxd,same label
-403,qxd,qxp,1,qxp,qxp,,,fidentify only,qxd,qxp,qxp,,fidentify only
-404,qxd,qxp,1,qxp,qxp,,,fidentify only,qxd,qxp,qxp,,fidentify only
+403,qxd,qxp,1,qxp,qxp,qxp,estimated,same label,qxd,qxp,qxp,qxp,same label
+404,qxd,qxp,1,qxp,qxp,qxp,estimated,same label,qxd,qxp,qxp,qxp,same label
 405,r3d,r3d,1,,,,,neither,r3d,,,,neither
 406,r3d,r3d_v2,1,,,,,neither,r3d,,,,neither
 407,ra,ra,1,,,,,neither,ra,,,,neither

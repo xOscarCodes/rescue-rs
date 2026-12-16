@@ -1,7 +1,7 @@
 # Carving fragmented files
 
 On 25 synthetic images with every original byte present in separate runs,
-Rescue 0.5.0 with [fragment search](fragments.md) saved 23 files exactly.
+Rescue 0.5.0 with [fragment search](fragments.md) saved all 25 files exactly.
 PhotoRec 7.3-WIP with brute force saved one exactly. These small fixtures
 exercise specific joins. They cannot predict recovery rates on used disks.
 
@@ -10,13 +10,15 @@ exercise specific joins. They cannot predict recovery rates on used disks.
 | PhotoRec `paranoid` | 0 | 10 | 15 |
 | PhotoRec `paranoid_bf` | 1 | 13 | 11 |
 | Rescue without fragment search | 0 | 3 | 22 |
-| Rescue `--fragments` | 23 | 0 | 2 |
+| Rescue `--fragments` | 25 | 0 | 0 |
 
 PhotoRec recovered the JPEG across a sector of `0xff`. Changing the gap
 to `0xa5` left it without a file. Its three additional ZIP outputs with
-brute force matched the original length but differed in content. Rescue
-reported `fragment_limited` on the two JPEG misses, with two gaps and
-with the last two sectors swapped. Both searches reached a work limit.
+brute force matched the original length but differed in content. In the first Rescue run two JPEG cases reached the work limit.
+Searching layouts with fewer jumps first recovered both the two-gap
+and swapped-sector examples. A [separate regression](../tests/fragments.rs)
+duplicates the final JPEG sector and checks that Rescue reports ambiguity
+instead of choosing a location.
 
 ## Fixtures and controls
 
@@ -52,7 +54,7 @@ and requires a new CSV path. The recorded run used these SHA-256 digests.
 
 ```text
 2fc4a77cf464b3038135bcaf08fe8d61edc49ee5ea75eee8733eda193a1b31bb  photorec
-060fbba3fc701c1c2876746caf5a4c22fe099a1d7defbc851c77f461e8ea5fa0  rescue
+75427f65b6af57a117c305b080c7d63a083baa6de4bc6886400961541dba9718  rescue
 ```
 
 ```sh
