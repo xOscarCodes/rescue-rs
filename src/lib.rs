@@ -55,6 +55,7 @@ mod remain;
 mod remaining;
 mod resume;
 mod technical;
+pub mod testdisk_cmd;
 mod textvol;
 mod tga;
 mod translated;
