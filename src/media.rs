@@ -79,7 +79,11 @@ const RULES: &[(&str, &str, &[&[u8]])] = &[
     ),
     ("dpx", "Digital Picture Exchange", &[b"SDPX", b"XPDS"]),
     ("rtf", "Rich Text Format", &[b"{\\rtf"]),
-    ("exr", "OpenEXR scanline image", &[b"\x76\x2f\x31\x01"]),
+    (
+        "exr",
+        "OpenEXR scanline or tiled image",
+        &[b"\x76\x2f\x31\x01"],
+    ),
     ("ts", "MPEG transport stream", &[b"G\x40\0", b"G\x40\x11"]),
     (
         "m2ts",

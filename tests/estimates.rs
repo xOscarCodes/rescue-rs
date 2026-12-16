@@ -110,3 +110,31 @@ fn shortened_text_must_preserve_its_match_and_complete_utf8() -> io::Result<()> 
     assert_eq!(kept[0].size, win.len() as u64 - 1);
     Ok(())
 }
+
+#[test]
+fn quark_project_keeps_both_leading_bytes_and_the_endian_tag() -> io::Result<()> {
+    for marker in [b"IIXPR3", b"MMXPR3"] {
+        // file_qxd.c header_check_qxp accepts this full eight-byte header.
+        // XPR3 at offset four is its suffix, not a second document.
+        let mut bytes = vec![0x7b; 1022];
+        bytes.extend([0, 0]);
+        bytes.extend(marker);
+        bytes.resize(1086, 0);
+        bytes.extend(b"XPR3standalone");
+        let hits = shortened("qxd", &bytes, 1200, b"NEXTHEADER")?;
+        assert_eq!(hits.len(), 2);
+        assert_eq!(
+            (hits[0].offset, hits[0].size, hits[0].extension.as_str()),
+            (1022, 64, "qxp")
+        );
+        assert_eq!(
+            (hits[1].offset, hits[1].size, hits[1].extension.as_str()),
+            (1086, 114, "qxd")
+        );
+        assert!(
+            hits.iter()
+                .all(|f| f.integrity == rescue::Integrity::Estimated)
+        );
+    }
+    Ok(())
+}

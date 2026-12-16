@@ -167,3 +167,32 @@ fn abr_requires_contiguous_records_to_byte_500() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn pcap_length_order_depends_on_format_version() -> io::Result<()> {
+    for (major, minor, old, accepted) in [
+        (1, 0, true, true),
+        (2, 2, true, true),
+        (2, 3, true, true),
+        (2, 3, false, true),
+        (2, 4, false, true),
+        (2, 4, true, false),
+    ] {
+        let mut bytes = vec![0xd4, 0xc3, 0xb2, 0xa1, major, 0, minor, 0];
+        bytes.extend([0; 8]);
+        for field in [32u32, 1, 1577836800, 123456] {
+            bytes.extend(field.to_le_bytes());
+        }
+        for field in if old { [60u32, 32] } else { [32, 60] } {
+            bytes.extend(field.to_le_bytes());
+        }
+        bytes.extend([0; 128]);
+        assert_eq!(
+            check("pcap", &bytes)?.map(|e| e.size),
+            accepted.then_some(72)
+        );
+        bytes[16] = 31;
+        assert!(check("pcap", &bytes)?.is_none());
+    }
+    Ok(())
+}

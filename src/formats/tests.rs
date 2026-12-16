@@ -261,3 +261,32 @@ fn riff_requires_media_lists() {
         exact("riff", kind, &riff_bytes(&body));
     }
 }
+
+#[test]
+fn tar_gnu_base256_and_historical_signed_checksum() {
+    let mut archive = vec![0; 2048];
+    archive[..3].copy_from_slice("éx".as_bytes());
+    archive[124] = 0x80;
+    archive[135] = 3;
+    archive[257..265].copy_from_slice(b"ustar  \0");
+    archive[512..515].copy_from_slice(b"abc");
+    for size in [3, u64::MAX, u64::MAX - 511] {
+        archive[128..136].copy_from_slice(&size.to_be_bytes());
+        archive[148..156].fill(b' ');
+        let sum = archive[..512]
+            .iter()
+            .map(|&b| i32::from(b as i8))
+            .sum::<i32>();
+        archive[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        if size == 3 {
+            exact("tar", "tar", &archive);
+            archive[1] ^= 1;
+            assert!(test_probe("tar", &archive).unwrap().is_none());
+        } else {
+            assert_eq!(
+                test_probe("tar", &archive).unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+        }
+    }
+}

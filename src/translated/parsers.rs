@@ -499,11 +499,18 @@ pub(super) fn par2(v: &View<'_>) -> Size {
 pub(super) fn pcap(v: &View<'_>) -> Size {
     let h = read::<24>(v, 0)?;
     let snaplen = le32(&h[16..]);
-    require!((1..=262144).contains(&snaplen) && le16(&h[6..]) <= 4);
+    let version = (le16(&h[4..]), le16(&h[6..]));
+    require!((1..=262144).contains(&snaplen) && version.1 <= 4);
     records(v, 24, 1, |p: &[u8; 16]| {
-        let n = le32(&p[8..]);
-        (n > 0 && n <= snaplen && n <= le32(&p[12..]) && le32(&p[4..]) < 1_000_000)
-            .then_some(16 + n)
+        // libpcap stored original length first before 2.3. Both orders
+        // occur in 2.3, but 2.4 must never exceed the on-wire length.
+        let (a, b) = (le32(&p[8..]), le32(&p[12..]));
+        let (n, original) = if version < (2, 3) || (version == (2, 3) && a > b) {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        (n > 0 && n <= snaplen && n <= original && le32(&p[4..]) < 1_000_000).then_some(16 + n)
     })
 }
 

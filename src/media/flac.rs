@@ -174,7 +174,7 @@ impl Bits<'_> {
             7 => self.take(16)? + 1,
             _ => 256 << (code - 8),
         };
-        require!(samples <= info.max_samples && done + samples <= info.total);
+        require!(samples <= info.max_samples && (info.total == 0 || done + samples <= info.total));
         let hz = match rate {
             12 => self.take(8)? * 1000,
             13 => self.take(16)?,
@@ -237,11 +237,7 @@ pub(super) fn flac(v: &View<'_>) -> Probe {
         max_samples: be16(&h[6..]),
     };
     require!(
-        be16(&h[4..]) >= 16
-            && info.max_samples >= be16(&h[4..])
-            && info.hz > 0
-            && info.bits >= 4
-            && info.total > 0
+        be16(&h[4..]) >= 16 && info.max_samples >= be16(&h[4..]) && info.hz > 0 && info.bits >= 4
     );
     let mut p = 42;
     let mut last = h[0] >= 128;
@@ -273,7 +269,18 @@ pub(super) fn flac(v: &View<'_>) -> Probe {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(None),
             Err(e) => return Err(e),
         }
-        if done == info.total {
+        // RFC 9639 permits an unknown sample count for non-seekable
+        // encoders. A following frame sync commits us to checking that
+        // frame, including both CRCs. Never skip a damaged final frame.
+        if info.total == 0 {
+            let remaining = v.len() - r.pos;
+            if remaining == 0
+                || read::<1>(v, r.pos)?[0] != 0xff
+                || read::<1>(v, r.pos + 1)?[0] & 0xfe != 0xf8
+            {
+                return found(v, "flac", r.pos);
+            }
+        } else if done == info.total {
             return found(v, "flac", r.pos);
         }
     }

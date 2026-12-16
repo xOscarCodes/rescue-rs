@@ -29,18 +29,33 @@ pub(super) fn tar(v: &View<'_>) -> Probe {
             require!(pos > 512 && read::<512>(v, pos)? == [0; 512]);
             return complete(v, pos + 512, "tar", Integrity::Structural);
         }
-        require!(h[0] != 0 && &h[257..262] == b"ustar");
-        let sum = h[..148]
-            .iter()
-            .chain(&h[156..])
-            .map(|&x| u64::from(x))
-            .sum::<u64>()
-            + 8 * 32;
-        require!(octal(&h[148..156]) == Some(sum));
-        let Some(size) = octal(&h[124..136]) else {
+        require!(h[0] != 0 && (&h[257..263] == b"ustar\0" || &h[257..265] == b"ustar  \0"));
+        let Some(expected) = octal(&h[148..156]) else {
             return Ok(None);
         };
-        pos += size.div_ceil(512) * 512;
+        // Early tar implementations added signed characters. Still require
+        // an exact checksum, including eight spaces for the checksum field.
+        let (mut sum, mut signed) = (256u64, 256i64);
+        for &x in h[..148].iter().chain(&h[156..]) {
+            sum += u64::from(x);
+            signed += i64::from(x as i8);
+        }
+        require!(expected == sum || Some(expected) == u64::try_from(signed).ok());
+        // GNU base-256 stores a positive big-endian length with a marker
+        // bit. Reject negative and overflowing sizes before block rounding.
+        let size = if h[124] == 0x80 {
+            require!(h[125..128] == [0; 3]);
+            u64::from_be_bytes(h[128..136].try_into().unwrap())
+        } else if let Some(size) = octal(&h[124..136]) {
+            size
+        } else {
+            return Ok(None);
+        };
+        let blocks = size.div_ceil(512);
+        if blocks > (v.len() - pos) / 512 {
+            return truncated();
+        }
+        pos += blocks * 512;
     }
     Ok(None)
 }

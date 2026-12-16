@@ -405,3 +405,145 @@ fn exr_scanline_table_rejects_aliases() {
     put(&mut b, table, &start.to_le_bytes());
     assert!(scan("exr", &b, true, false).is_empty());
 }
+
+#[test]
+fn streaming_flac_checks_every_frame_despite_unknown_sample_count() {
+    // A pipe encoder leaves STREAMINFO's sample count at zero.
+    let mut flac =
+        b"fLaC\x80\0\0\x22\x02\x40\x02\x40\0\0\x0c\0\0\x0c\x01\xf4\0\xf0\0\0\0\0".to_vec();
+    flac.extend([0; 16]);
+    flac.extend([255, 248, 100, 8, 0, 15, 206, 0, 0, 0, 14, 133]);
+    check("flac", "flac", &flac);
+    assert_eq!(scan("flac", &flac, false, false)[0].size, flac.len() as u64);
+    let frame = flac[42..].to_vec();
+    flac.extend(&frame[..3]);
+    assert!(scan("flac", &flac, false, false).is_empty());
+    flac.extend(&frame[3..]); // duplicate frame zero
+    assert!(scan("flac", &flac, true, false).is_empty());
+    flac[50] ^= 1;
+    assert!(scan("flac", &flac, true, false).is_empty());
+}
+
+fn ogg_page(serial: u32, sequence: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+    let mut page = b"OggS\0".to_vec();
+    page.push(flags);
+    page.extend([0; 8]);
+    page.extend(serial.to_le_bytes());
+    page.extend(sequence.to_le_bytes());
+    page.extend([0; 4]);
+    if payload.is_empty() {
+        page.push(0);
+    } else {
+        page.extend([1, payload.len().try_into().unwrap()]);
+        page.extend(payload);
+    }
+    let mut crc = 0u32;
+    for &b in &page {
+        crc ^= u32::from(b) << 24;
+        for _ in 0..8 {
+            crc = (crc << 1) ^ if crc >> 31 == 1 { 0x04c11db7 } else { 0 };
+        }
+    }
+    le(&mut page, 22, crc);
+    page
+}
+
+#[test]
+fn multiplexed_ogg_waits_for_both_streams_and_checks_continuations() {
+    let mut data = ogg_page(1, 0, 2, b"\x01vorbis");
+    data.extend(ogg_page(2, 0, 2, b"\x80theora"));
+    data.extend(ogg_page(1, 1, 0, &[0xaa; 255]));
+    data.extend(ogg_page(2, 1, 4, b"image"));
+    let end = ogg_page(1, 2, 5, b"audio");
+    let full = [&data[..], &end].concat();
+    let files = scan("ogg", &full, true, false);
+    assert_eq!(files.len(), 1);
+    let f = &files[0];
+    assert_eq!(
+        (f.offset, f.size, f.extension.as_str(), f.integrity),
+        (60, full.len() as u64, "ogv", Integrity::Checksum)
+    );
+    let mut bad_crc = end.clone();
+    bad_crc[22] ^= 1;
+    for broken in [
+        bad_crc,
+        ogg_page(1, 2, 4, b"audio"),
+        ogg_page(1, 3, 5, b"audio"),
+        ogg_page(1, 2, 5, &[42; 255]),
+        ogg_page(2, 2, 4, b"audio"),
+        ogg_page(1, 2, 5, b""),
+    ] {
+        let corrupt = [&data[..], &broken].concat();
+        assert!(scan("ogg", &corrupt, false, false).is_empty());
+    }
+    let mut single = ogg_page(1, 0, 2, b"OpusHead");
+    single.extend(ogg_page(1, 1, 4, b""));
+    assert_eq!(
+        scan("ogg", &single, true, false)[0].size,
+        single.len() as u64
+    );
+}
+
+#[test]
+fn exr_tiled_levels_reject_wrong_coordinates_and_impossible_grids() {
+    // 3x2 luminance, 2x2 tiles. The rightmost tile is one pixel wide.
+    for (mode, extra) in [
+        (0, vec![]),
+        (0x11, vec![(0, 1, 1, 4), (0, 2, 2, 2)]),
+        (
+            2,
+            vec![(0, 1, 0, 4), (0, 0, 1, 4), (1, 0, 1, 2), (0, 1, 1, 2)],
+        ),
+    ] {
+        let mut b = vec![118, 47, 49, 1, 2, 2, 0, 0];
+        b.extend(b"compression\0compression\0\x01\0\0\0\0");
+        b.extend(b"channels\0chlist\0\x13\0\0\0Y\0");
+        for field in [1i32, 0, 1, 1] {
+            b.extend(field.to_le_bytes());
+        }
+        b.extend(b"\0dataWindow\0box2i\0\x10\0\0\0");
+        let window = b.len();
+        for field in [0i32, 0, 2, 1] {
+            b.extend(field.to_le_bytes());
+        }
+        b.extend(b"tiles\0tiledesc\0\x09\0\0\0");
+        let desc = b.len();
+        b.extend([2, 0, 0, 0, 2, 0, 0, 0, mode, 0]);
+        let table = b.len();
+        let mut tiles = vec![(0u32, 0, 0, 8), (1, 0, 0, 4)];
+        tiles.extend(extra);
+        b.resize(table + tiles.len() * 8, 0);
+        let first = b.len();
+        for (i, (x, lx, ly, bytes)) in tiles.into_iter().enumerate().rev() {
+            let off = b.len() as u64;
+            put(&mut b, table + i * 8, &off.to_le_bytes());
+            for field in [x, 0, lx, ly, bytes] {
+                b.extend(field.to_le_bytes());
+            }
+            b.resize(b.len() + bytes as usize, 0);
+        }
+        check("exr", "exr", &b);
+        assert!(scan("exr", &b[..b.len() - 1], false, false).is_empty());
+        for at in [
+            5,
+            desc,
+            desc + 4,
+            desc + 8,
+            table,
+            first,
+            first + 4,
+            first + 8,
+            first + 12,
+        ] {
+            let mut bad = b.clone();
+            bad[at] ^= 2;
+            assert!(
+                scan("exr", &bad, false, false).is_empty(),
+                "mode {mode} at {at}"
+            );
+        }
+        le(&mut b, window + 8, i32::MAX as u32);
+        le(&mut b, window + 12, i32::MAX as u32);
+        assert!(scan("exr", &b, false, false).is_empty());
+    }
+}

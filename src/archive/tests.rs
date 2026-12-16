@@ -276,3 +276,20 @@ fn io_errors_partial_and_limits() {
     let data = [b"d8:announce1:x1:y".as_slice(), &[b'l'; 70]].concat();
     rejected("torrent", &data);
 }
+
+#[test]
+fn lzip_members_have_independent_size_fields() {
+    // Two real LZMA1 streams of "hello", including the lzip v1 trailer.
+    let member =
+        hex("4c5a4950010c00341949ee8e6821ffffffb9e0000086a6103605000000000000002900000000000000");
+    let mut archive = member.repeat(2);
+    exact("lz", &archive);
+    for i in [5, 6, 33] {
+        archive[member.len() + i] ^= 8;
+        assert_eq!(
+            inspect("lz", &archive).unwrap().unwrap().size,
+            member.len() as u64
+        );
+        archive[member.len() + i] ^= 8;
+    }
+}

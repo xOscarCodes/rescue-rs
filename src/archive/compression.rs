@@ -79,28 +79,41 @@ pub(super) fn bzip(v: &View<'_>) -> Result<u64> {
     size.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof).into())
 }
 
-pub(super) fn lzip(v: &View<'_>) -> Result<Extent> {
-    let h = read::<7>(v, 0)?;
+fn lzip_header(h: [u8; 7]) -> bool {
     let exponent = h[5] & 31;
-    require((12..=29).contains(&exponent) && (exponent > 12 || h[5] == 12) && h[6] == 0)?;
+    h.starts_with(b"LZIP\x01")
+        && (12..=29).contains(&exponent)
+        && (exponent > 12 || h[5] == 12)
+        && h[6] == 0
+}
+
+pub(super) fn lzip(v: &View<'_>) -> Result<Extent> {
+    require(lzip_header(read(v, 0)?))?;
     within(v, 36)?;
-    // Trailer ends with uncompressed size and total member size. Restrict
-    // scans to 256 MiB and fall back to upstream's header-only estimate.
-    let size = search(v, 28, 256 << 20, 8, |base, b| {
+    // The stored member size is relative to each LZIP header, including
+    // in concatenated archives. Keep one bounded pass across all members.
+    let limit = v.len().min(256 << 20);
+    let mut start = 0;
+    search(v, 28, limit, 8, |base, b| {
         for i in memchr::memchr_iter(0, &b[7..]) {
             let end = base + i as u64 + 8;
-            if le64(&b[i..]) == end {
+            let length = end - start;
+            if length >= 36 && le64(&b[i..]) == length {
                 let raw = le64(&read::<8>(v, end - 16)?);
-                if raw <= end * 1024 {
-                    return Ok(Some(end));
+                if raw <= length * 1024 {
+                    start = end;
+                    if end + 36 > limit || !lzip_header(read(v, end)?) {
+                        return Ok(Some(end));
+                    }
                 }
             }
         }
         Ok(None)
     })?;
-    match size {
-        Some(size) => structural("lz", v, size),
-        None => estimate("lz", v, 36),
+    if start > 0 {
+        structural("lz", v, start)
+    } else {
+        estimate("lz", v, 36)
     }
 }
 

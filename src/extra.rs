@@ -9,7 +9,7 @@ const RULES: &[(&str, &[u8], &str)] = &[
     ("au", b".snd", "Sun/NeXT audio"),
     ("mid", b"MThd", "Standard MIDI sequence"),
     ("cab", b"MSCF\0\0\0\0", "Microsoft Cabinet"),
-    ("ogg", b"OggS\0\x02", "Ogg single-stream audio/video"),
+    ("ogg", b"OggS\0\x02", "Ogg audio/video"),
     ("ico", b"\0\0\x01\0", "Windows icon"),
     ("psd", b"8BPS\0\x01", "Photoshop document"),
     ("qoi", b"qoif", "Quite OK Image"),
@@ -269,39 +269,60 @@ fn tiff(v: &View<'_>) -> Probe {
     }
     found(v, "tif", end)
 }
-// Ogg CRC uses the non-reflected polynomial and starts from zero.
+// RFC 3533 grouping. Each logical stream has its own page sequence and
+// lacing state. All BOS pages precede data pages. Stop once all streams end
+// so an adjacent file with its own BOS remains an independent candidate.
 fn ogg(v: &View<'_>) -> Probe {
     let mut p = 0;
-    let mut serial = 0;
+    let mut streams = std::collections::BTreeMap::new();
+    let mut live = 0;
+    let mut extension = "ogg";
+    let mut headers = true;
     let mut buf = vec![0; 27 + 255 + 255 * 255];
-    let mut continued = false;
-    for sequence in 0..1_000_000 {
+    for _ in 0..1_000_000 {
         v.read_at(p, &mut buf[..27])?;
         let flags = buf[5];
-        if &buf[..5] != b"OggS\0"
-            || le32(&buf[18..]) != sequence
-            || flags > 7
-            || (sequence != 0 && flags & 2 != 0)
-            || (flags & 1 != 0) != continued
-        {
-            return Ok(None);
-        }
-        if sequence == 0 {
-            serial = le32(&buf[14..])
-        } else if serial != le32(&buf[14..]) {
-            return Ok(None);
-        }
+        let serial = le32(&buf[14..]);
+        let bos = flags & 2 != 0;
+        let eos = flags & 4 != 0;
         let n = buf[26] as usize;
-        if n == 0 {
+        if &buf[..5] != b"OggS\0" || flags > 7 || (n == 0 && (!eos || bos)) {
             return Ok(None);
         }
+        if bos {
+            if !headers
+                || streams.len() >= 1024
+                || streams.insert(serial, Some((0, false))).is_some()
+            {
+                return Ok(None);
+            }
+            live += 1;
+        } else {
+            headers = false;
+        }
+        let Some(Some((sequence, continued))) = streams.get_mut(&serial) else {
+            return Ok(None);
+        };
+        if le32(&buf[18..]) != *sequence || (flags & 1 != 0) != *continued {
+            return Ok(None);
+        }
+        *sequence += 1;
         v.read_at(p + 27, &mut buf[27..27 + n])?;
         let size = buf[27..27 + n].iter().map(|&x| x as usize).sum::<usize>();
-        continued = buf[26 + n] == 255;
+        if n > 0 {
+            *continued = buf[26 + n] == 255;
+        }
+        if eos && *continued {
+            return Ok(None);
+        }
         let total = 27 + n + size;
         v.read_at(p + 27 + n as u64, &mut buf[27 + n..total])?;
+        if bos && buf[27] >= 7 && buf[27 + n..total].starts_with(b"\x80theora") {
+            extension = "ogv";
+        }
         let expected = le32(&buf[22..]) as u32;
         buf[22..26].fill(0);
+        // Ogg CRC uses the non-reflected polynomial and starts from zero.
         let mut crc = 0u32;
         for &b in &buf[..total] {
             crc ^= (b as u32) << 24;
@@ -313,12 +334,17 @@ fn ogg(v: &View<'_>) -> Probe {
             return Ok(None);
         }
         p += total as u64;
-        if flags & 4 != 0 && !continued {
-            return Ok(Some(Extent {
-                extension: "ogg".into(),
-                size: p,
-                integrity: Integrity::Checksum,
-            }));
+        if eos {
+            // Keep a tombstone so a second BOS cannot reuse this serial.
+            streams.insert(serial, None);
+            live -= 1;
+            if live == 0 {
+                return Ok(Some(Extent {
+                    extension: extension.into(),
+                    size: p,
+                    integrity: Integrity::Checksum,
+                }));
+            }
         }
     }
     Ok(None)
