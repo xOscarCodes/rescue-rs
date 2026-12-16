@@ -10,6 +10,8 @@ separate from the script. Quote scripts that contain shell wildcard characters.
 | `partition_none,fileopt,everything,disable,jpg,enable,png,enable,wholespace,search` | Only JPEG and PNG families |
 | `partition_gpt,3,fileopt,everything,disable,mov,enable,freespace,search` | MOV family in unallocated space of GPT slot 3 |
 | `partition_i386,1,blocksize,4096,options,keep_corrupted_file,search` | First MBR slot, 4 KiB alignment, allow partial results |
+| `partition_none,ext2_group,0,ext2_group,2,search` | Groups 0 and 2 on a whole-image ext volume |
+| `partition_i386,1,ext2_inode,1993,freespace,search` | Free runs in the group containing inode 1993 on slot 1 |
 
 ## Run a script
 
@@ -36,8 +38,13 @@ explicitly scan a whole image. A missing explicit slot is an error.
 - `wholespace` (default) searches the selected range. `freespace` requires a
   supported allocation map. Rescue also accepts `whole` and `free`.
 - `blocksize,N` requests alignment and sets the fragment block size.
-  Use a decimal power of two from 512 through 65536. Without this option
-  Rescue can search byte by byte. PhotoRec can infer a block size.
+  Use a decimal power of two from 512 through 65536. For ext group or inode
+  selections the default is the filesystem block size. Other scripts can
+  search byte by byte in Rescue. PhotoRec can infer a block size.
+- `ext2_group,N` and `ext2_inode,N` select [whole block groups](ext-search.md)
+  on ext2, ext3 and ext4. Repeat the directive before each decimal number.
+  Use either group numbers or inode numbers in one script. Repeated numbers
+  count once. `freespace` intersects the selection with free runs.
 - `fileopt` takes one or more selector and `enable` or `disable` pairs.
   Apply them left to right. Start with `everything,disable` for an allowlist.
   `everything,enable` includes opt-in PhotoRec recovery families.
@@ -49,7 +56,24 @@ explicitly scan a whole image. A missing explicit slot is an error.
   allowed, up to 65,536 bytes. Empty tokens, repeated partition numbers,
   repeated space or block size directives, an empty final format set and
   unsupported commands fail validation. Interactive mode, geometry edits,
-  session files, ext group/inode lists and disabling validation are unsupported.
+  session files and disabling validation are unsupported.
+
+## Ext selection boundaries
+
+Group numbers start at zero and inode numbers start at one. The selection
+covers the logical group of each inode. File data can live in other groups.
+The primary superblock must pass validation and the full filesystem must
+fit in the selected partition. Rescue rejects missing, out-of-range or
+mixed selectors. The native `--ext-group` and `--ext-inode` flags can be
+combined with each other outside scripts.
+
+The pinned PhotoRec [group calculations](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/ext2grp.c)
+omit the partition start and divide the inode number directly by the number
+of inodes per group. Rescue adds the partition start and subtracts one before
+division. With 16 inodes per group, inode 16 selects group 0 in Rescue and
+group 1 in the reference build. Rescue also clips the final group to the
+declared volume size. Selecting groups does not enable PhotoRec’s ext-specific
+handling of indirect blocks.
 
 ## Format compatibility
 
@@ -64,7 +88,11 @@ Non-recovery hints are unsupported. A separate signature file enables
 
 The library functions `photorec_cmd::parse` and `parse_with_signatures`
 perform no image or output I/O. Callers resolve the partition and constrain the scan range before recovery. The parser sets `Options::alignment` and `Options::fragment_block_size` when the script includes `blocksize`. Rescue’s limits,
-file validation, naming and estimates apply.
+file validation, naming and estimates apply. For ext scripts, `resolve` also
+checks the selected groups and sets both block sizes when omitted. Pass the
+returned options directly to `run`. For `run_targeted` or `resume_targeted`,
+leave the two separate target lists empty. Resume checks the selected numbers
+and their type along with the other recovery settings.
 
 ## Reproduce the comparison
 
@@ -76,8 +104,11 @@ cargo test --lib photorec_cmd
 REFERENCE_BIN=/path/to/testdisk/src cargo test --test photorec_cmd -- --include-ignored
 ```
 
-The test creates a temporary raw image with a PNG and a BMP. Three scripts
-select PNG alone, disable PNG after enabling both, or select both. It compares
-the recovered bytes and checks the input remained intact. This covers aligned
-whole-image filtering. Filesystem layout, free space and damaged files are
-outside this comparison.
+Three scripts select a PNG, a BMP or both from a temporary raw image. Five
+more use synthetic ext2 geometry and distinct BMPs on and off the 1 KiB
+grid. They cover group zero, repeated and discontiguous targets, inode
+selection and a 512-byte override. The tests compare recovered bytes from
+PhotoRec, the Rust library and the default Rust CLI’s `/d … /cmd` form.
+They verify that inputs remain unchanged. The reference comparison uses volumes
+at offset zero and avoids inode multiples at group boundaries. It excludes
+free-space maps, damaged files and indirect blocks.

@@ -415,3 +415,47 @@ fn testdisk_script_scope_is_enforced_before_the_first_write() {
     rw.call("testdisk_copy", args, true);
     assert_eq!(fs::read(image).unwrap(), table);
 }
+
+#[path = "common/ext_cmd.rs"]
+mod ext_cmd;
+
+#[test]
+fn photorec_ext_selection_applies_to_scan_and_recovery() {
+    let tmp = dirs();
+    let root = tmp.path();
+    let source = root.join("src/ext.img");
+    let bytes = ext_cmd::volume();
+    fs::write(&source, &bytes).unwrap();
+    let mut client = Client::start(root, true);
+    let scan = client.call(
+        "scan",
+        json!({"image":"ext.img","photorec_cmd":"partition_none,ext2_inode,16,fileopt,everything,disable,bmp,enable,search"}),
+        false,
+    );
+    assert_eq!(scan["total_records"], 1);
+    assert_eq!(scan["records"][0]["offset"], 5120);
+    assert_eq!(
+        scan["summary"]["skipped_unselected"],
+        bytes.len() - ext_cmd::GROUP
+    );
+    let recover = client.call(
+        "recover",
+        json!({"image":"ext.img","output":"saved","photorec_cmd":"partition_none,ext2_group,1,fileopt,everything,disable,bmp,enable,search"}),
+        false,
+    );
+    assert_eq!(recover["total_records"], 1);
+    let pos = 5120 + ext_cmd::GROUP;
+    let saved = root
+        .join("out/saved")
+        .join(recover["records"][0]["filename"].as_str().unwrap());
+    assert_eq!(fs::read(saved).unwrap(), bytes[pos..pos + 198]);
+    for selection in ["ext2_inode,49", "ext2_group,3", "ext2_group,1,ext2_inode,4"] {
+        client.call(
+            "recover",
+            json!({"image":"ext.img","output":"bad","photorec_cmd":format!("partition_none,{selection},search")}),
+            true,
+        );
+        assert!(!root.join("out/bad").exists());
+    }
+    assert_eq!(fs::read(source).unwrap(), bytes);
+}

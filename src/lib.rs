@@ -73,6 +73,9 @@ pub struct Options {
     /// Restrict file starts to this allocation grid relative to `offset`.
     /// Use a power of two from 512 through 65,536, or None for normal search.
     pub alignment: Option<u32>,
+    /// PhotoRec group or inode selection, bounded by the resolved partition.
+    /// Do not combine this with separate targets passed to `run_targeted`.
+    pub ext_selection: Option<photorec_cmd::ExtSelection>,
     pub threads: usize,
     pub chunk_size: usize,
     pub max_file_size: u64,
@@ -98,6 +101,7 @@ impl Default for Options {
             offset: 0,
             length: None,
             alignment: None,
+            ext_selection: None,
             threads: std::thread::available_parallelism()
                 .map_or(1, usize::from)
                 .min(8),

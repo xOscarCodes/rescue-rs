@@ -48,7 +48,7 @@ pub fn target_ranges(
     inodes: &[u64],
     cancel: &Cancel,
 ) -> io::Result<Vec<TargetRange>> {
-    target_ranges_in(&Snapshot::open(image)?, base, groups, inodes, cancel)
+    target_ranges_in(&Snapshot::open(image)?, base, None, groups, inodes, cancel)
 }
 
 /// Visit directory entries, then surviving deleted inodes without directory names.

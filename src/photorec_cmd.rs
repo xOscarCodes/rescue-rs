@@ -3,6 +3,22 @@ use crate::{Options, fragments, invalid};
 use serde::Deserialize;
 use std::{collections::BTreeSet, io, path::PathBuf, sync::OnceLock};
 
+/// Repeated directives of the same kind select a union of ext block groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtSelection {
+    Groups(Vec<u64>),
+    Inodes(Vec<u64>),
+}
+
+impl ExtSelection {
+    pub(crate) fn targets(&self) -> (&[u64], &[u64]) {
+        match self {
+            Self::Groups(groups) => (groups, &[]),
+            Self::Inodes(inodes) => (&[], inodes),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Command {
     pub options: Options,
@@ -30,6 +46,22 @@ impl Command {
         };
         self.options.offset = p.offset;
         self.options.length = Some(p.size);
+        if let Some(selection) = &self.options.ext_selection {
+            let (groups, inodes) = selection.targets();
+            let ranges = crate::ext::target_ranges_in(
+                &crate::source::Snapshot::open(image)?,
+                p.offset,
+                Some(p.size),
+                groups,
+                inodes,
+                cancel,
+            )?;
+            if self.block_size.is_none() {
+                let size = ranges[0].block_size;
+                self.options.alignment = Some(size as u32);
+                self.options.fragment_block_size = size;
+            }
+        }
         Ok(self.options)
     }
 }
@@ -183,11 +215,29 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
         enabled.insert("custom");
     }
     let mut space = None;
+    let mut groups = BTreeSet::new();
+    let mut inodes = BTreeSet::new();
     while let Some((&word, rest)) = words.split_first() {
         words = rest;
         match word {
             "fileopt" => fileopt(&mut words, &mut enabled, custom)?,
             "options" => options(&mut words, &mut cmd.options)?,
+            "ext2_group" | "ext2_inode" => {
+                let Some((&value, rest)) = words.split_first() else {
+                    return Err(invalid(format!("missing PhotoRec {word} number")));
+                };
+                let n = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&n| !value.starts_with('+') && (word == "ext2_group" || n > 0))
+                    .ok_or_else(|| invalid(format!("invalid PhotoRec {word} number")))?;
+                if word == "ext2_group" {
+                    groups.insert(u64::from(n));
+                } else {
+                    inodes.insert(u64::from(n));
+                }
+                words = rest;
+            }
             "wholespace" | "freespace" | "whole" | "free" => {
                 if space
                     .replace(matches!(word, "free" | "freespace"))
@@ -225,6 +275,12 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
             _ => return Err(invalid(format!("unexpected PhotoRec token {word:?}"))),
         }
     }
+    cmd.options.ext_selection = match (groups.is_empty(), inodes.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(ExtSelection::Groups(groups.into_iter().collect())),
+        (true, false) => Some(ExtSelection::Inodes(inodes.into_iter().collect())),
+        (false, false) => return Err(invalid("choose either ext2_group or ext2_inode")),
+    };
     match (cmd.scheme.as_deref(), cmd.partition) {
         (Some("none"), None | Some(255)) => (),
         (Some("none"), _) => return Err(invalid("partition_none requires a whole image")),
@@ -310,6 +366,23 @@ mod tests {
     }
 
     #[test]
+    fn repeated_ext_selectors_form_a_sorted_set() {
+        let cmd = parse("partition_gpt,3,ext2_group,8,wholespace,ext2_group,0,ext2_group,8,search")
+            .unwrap();
+        assert_eq!(cmd.partition, Some(3));
+        assert_eq!(
+            cmd.options.ext_selection,
+            Some(ExtSelection::Groups(vec![0, 8]))
+        );
+        let cmd = parse("ext2_inode,11,ext2_inode,1,freespace,search").unwrap();
+        assert!(cmd.options.unallocated);
+        assert_eq!(
+            cmd.options.ext_selection,
+            Some(ExtSelection::Inodes(vec![1, 11]))
+        );
+    }
+
+    #[test]
     fn reject_incomplete_ambiguous_or_unsupported_scripts() {
         for script in [
             "",
@@ -333,6 +406,16 @@ mod tests {
             "blocksize,513,search",
             "blocksize,+512,search",
             "blocksize,131072,search",
+            "ext2_group,search",
+            "ext2_inode,search",
+            "ext2_group,,search",
+            "ext2_group,+1,search",
+            "ext2_group,-1,search",
+            "ext2_inode,0,search",
+            "ext2_inode,4294967296,search",
+            "ext2_group,4294967296,search",
+            "ext2_group,1,ext2_inode,3,search",
+            "ext2_inode,3,ext2_group,1,search",
             "whole,free,search",
             "search,search",
             ",search",

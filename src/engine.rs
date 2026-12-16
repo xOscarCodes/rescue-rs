@@ -749,8 +749,8 @@ pub fn run(
 }
 
 /// As with [run], but restrict carving to the union of ext block groups
-/// selected by group number or inode. Both lists empty select the entire
-/// range. Free-space mode intersects each selected group with free runs.
+/// selected by group number or inode. Leave both lists empty when using
+/// PhotoRec selections in `opts`. Free-space mode intersects groups with free runs.
 pub fn run_targeted(
     image: &Path,
     output: Option<&Path>,
@@ -812,10 +812,33 @@ fn recover(
     }
     let selected = View::new(file, opts.offset, total, cancel)?;
     let end = opts.offset + total;
-    let targets = if groups.is_empty() && inodes.is_empty() {
+    // Script bounds describe a partition that must contain the full volume.
+    // Native --length is a scan window and may intentionally cut a group short.
+    let (groups, inodes, volume_length) = if let Some(selection) = &opts.ext_selection {
+        if !groups.is_empty() || !inodes.is_empty() {
+            return Err(invalid("cannot combine PhotoRec and native ext selections"));
+        }
+        if opts.length.is_none() || opts.alignment.is_none() {
+            return Err(invalid(
+                "resolve the PhotoRec ext selection before scanning",
+            ));
+        }
+        let (groups, inodes) = selection.targets();
+        (groups, inodes, opts.length)
+    } else {
+        (groups, inodes, None)
+    };
+    let targets = if volume_length.is_none() && groups.is_empty() && inodes.is_empty() {
         Vec::new()
     } else {
-        ext::target_ranges_in(&snapshot, opts.offset, groups, inodes, cancel)?
+        ext::target_ranges_in(
+            &snapshot,
+            opts.offset,
+            volume_length,
+            groups,
+            inodes,
+            cancel,
+        )?
     };
     let scanner = Scanner::configured(opts)?;
     let mut recovery = Recovery {

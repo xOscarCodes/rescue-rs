@@ -333,6 +333,7 @@ pub fn superblocks(
 pub(crate) fn target_ranges_in(
     snapshot: &Snapshot,
     base: u64,
+    volume_length: Option<u64>,
     groups: &[u64],
     inodes: &[u64],
     cancel: &Cancel,
@@ -343,7 +344,7 @@ pub(crate) fn target_ranges_in(
     if groups.len().saturating_add(inodes.len()) > MAX_TARGETS {
         return Err(unsupported("too many ext group and inode targets"));
     }
-    let view = checked_view(snapshot, base, None, cancel)?;
+    let view = checked_view(snapshot, base, volume_length, cancel)?;
     let sb = read(&view, PRIMARY)?;
     let layout = Geometry::parse(&sb, PRIMARY, view.len())
         .ok_or_else(|| bad("invalid ext primary superblock or checksum"))?;
