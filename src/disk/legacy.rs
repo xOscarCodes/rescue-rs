@@ -4,17 +4,17 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-fn be16(b: &[u8], p: usize) -> u16 {
+pub(super) fn be16(b: &[u8], p: usize) -> u16 {
     u16::from_be_bytes(b[p..p + 2].try_into().unwrap())
 }
-fn be32(b: &[u8], p: usize) -> u32 {
+pub(super) fn be32(b: &[u8], p: usize) -> u32 {
     u32::from_be_bytes(b[p..p + 4].try_into().unwrap())
 }
-fn be64(b: &[u8], p: usize) -> u64 {
+pub(super) fn be64(b: &[u8], p: usize) -> u64 {
     u64::from_be_bytes(b[p..p + 8].try_into().unwrap())
 }
 
-fn text(b: &[u8]) -> String {
+pub(super) fn text(b: &[u8]) -> String {
     let nul = b.iter().position(|&x| x == 0).unwrap_or(b.len());
     String::from_utf8_lossy(&b[..nul])
         .trim_end()
@@ -349,9 +349,12 @@ pub(super) fn tables(view: &View<'_>, layout: &mut Layout) -> io::Result<()> {
     Ok(())
 }
 
-// A complete primary Btrfs superblock at 64 KiB is the furthest probe.
-// The scan window has this much lookahead, including at chunk boundaries.
-pub(super) const LOOKAHEAD: usize = 65536 + 4096;
+// Reiser4's format block follows its 4 KiB master block at 64 KiB.
+// Deep VMFS discovery works backwards from the volume header instead of
+// adding a megabyte of lookahead to every read.
+const BTRFS_END: usize = 65536 + 4096;
+pub(super) const LOOKAHEAD: usize = BTRFS_END + 512;
+pub(super) const VMFS_AT: u64 = 1 << 20;
 
 fn fatx(b: &[u8]) -> bool {
     &b[..4] == b"FATX" && le32(b, 8).is_power_of_two() && le32(b, 8) <= 128 && le32(b, 12) > 0
@@ -491,7 +494,7 @@ fn btrfs(s: &[u8], budget: &mut Probes) -> Option<u64> {
         || le64(s, 120) > total
         || le32(s, 233) != sector
         || size > total
-        || size < LOOKAHEAD as u64
+        || size < BTRFS_END as u64
         || le64(s, 217) > size
         || !size.is_multiple_of(sector as u64)
     {
@@ -518,7 +521,7 @@ fn btrfs(s: &[u8], budget: &mut Probes) -> Option<u64> {
     valid.then_some(size)
 }
 
-fn ufs(s: &[u8], version2: bool) -> Option<u64> {
+fn ufs(s: &[u8], version2: bool, offset: u64) -> Option<u64> {
     let magic = if version2 { 0x19540119 } else { 0x00011954 };
     let (word, wide) = if le32(s, 1372) == magic {
         (
@@ -533,7 +536,7 @@ fn ufs(s: &[u8], version2: bool) -> Option<u64> {
     let block = word(s, 48);
     let frag = word(s, 52);
     let count = if version2 {
-        if wide(s, 1000) != 65536 {
+        if wide(s, 1000) != offset {
             return None;
         }
         wide(s, 1080)
@@ -550,7 +553,17 @@ fn ufs(s: &[u8], version2: bool) -> Option<u64> {
         return None;
     }
     let size = count.checked_mul(frag as u64)?;
-    (size >= if version2 { 65536 + 8192 } else { 8192 + 8192 }).then_some(size)
+    (size >= offset + 8192).then_some(size)
+}
+
+// Called after a successful UFS2 probe. fs_sblockloc distinguishes
+// an 8 KiB primary from a 64 KiB primary when extracting replica IDs.
+fn ufs2_header(b: &[u8]) -> &[u8] {
+    if ufs(&b[8192..], true, 8192).is_some() {
+        &b[8192..]
+    } else {
+        &b[65536..]
+    }
 }
 
 fn jfs(s: &[u8]) -> Option<u64> {
@@ -594,9 +607,141 @@ fn lvm2(s: &[u8]) -> Option<u64> {
     (!crc.finalize() == le32(s, 16) && size >= 4096 && size.is_multiple_of(512)).then_some(size)
 }
 
+// TestDisk lvm.h, pv_disk_v2_t. The classic "HM" label has two
+// versions that predate LVM2. Its extent allocation map uses 4-byte entries.
+fn lvm1(b: &[u8], sector: u64) -> Option<u64> {
+    let sectors = le32(b, 444);
+    let extent = le32(b, 452);
+    let total = le32(b, 456);
+    if !matches!(le16(b, 2), 1 | 2)
+        || !b[172..=236].contains(&0)
+        || le32(b, 436) > 1
+        || !matches!(le32(b, 440), 0 | 2)
+        || !(2..=1 << 31).contains(&sectors)
+        || le32(b, 448) > 256
+        || !(16..=1 << 25).contains(&extent)
+        || !extent.is_multiple_of(16)
+        || total > le32(b, 40) / 4
+        || total > sectors / extent
+        || le32(b, 460) > total
+    {
+        return None;
+    }
+    Some(sectors as u64 * sector)
+}
+
+fn sysv4(s: &[u8]) -> Option<u64> {
+    // Release 4 aligns s_fsize to a four-byte boundary. Release 2
+    // shares the magic but uses different field offsets.
+    let (half, word) = if le32(s, 504) == 0xfd187e20 {
+        (
+            le16 as fn(&[u8], usize) -> u16,
+            le32 as fn(&[u8], usize) -> u32,
+        )
+    } else if be32(s, 504) == 0xfd187e20 {
+        (be16 as _, be32 as _)
+    } else {
+        return None;
+    };
+    let kind = word(s, 508);
+    let zones = word(s, 4);
+    let first = half(s, 0) as u32;
+    if !(1..=3).contains(&kind)
+        || first < 2
+        || first >= zones
+        || half(s, 8) > 50
+        || half(s, 212) > 100
+        || word(s, 432) > zones - first
+    {
+        return None;
+    }
+    Some(zones as u64 * (512 << (kind - 1)))
+}
+
+fn os2(b: &[u8]) -> Option<(&'static str, u64)> {
+    // FAT and NTFS are tested first. A generic IBM OEM identifier also
+    // appears on DOS disks, so require HPFS evidence beyond the OEM field.
+    let sector = sector_size(le16(b, 11) as u32).ok()?;
+    if &b[3..6] == b"IBM"
+        && (&b[54..62] == b"HPFS    " || b.get(8192..8196) == Some(&0xf995e849u32.to_le_bytes()))
+    {
+        let count = match le16(b, 19) {
+            0 => le32(b, 32),
+            n => n as u32,
+        };
+        return (count >= 18).then_some(("HPFS", count as u64 * sector));
+    }
+    // TestDisk's Boot Manager length is one cylinder. No reliable
+    // physical cylinder geometry exists for a raw image.
+    (&b[54..62] == b"FAT     ").then_some(("OS/2 Boot Manager", sector))
+}
+
+fn swap_v0(b: &[u8], budget: &mut Probes) -> Option<u64> {
+    // Page zero contains the bitmap itself and must be marked unavailable.
+    // Requiring a usable page near the start also distinguishes an 8 KiB
+    // bitmap from its second half when scanned on a 4 KiB boundary.
+    if b[0] & 1 != 0 || b[0] == 0 {
+        return None;
+    }
+    for page in [4096, 8192] {
+        if b.get(page - 10..page) == Some(b"SWAP-SPACE") && budget.allow(page) {
+            let map = &b[..page - 10];
+            let last = map.iter().rposition(|&x| x != 0)?;
+            let pages = last * 8 + (8 - map[last].leading_zeros() as usize);
+            return Some(pages as u64 * page as u64);
+        }
+    }
+    None
+}
+
+// TestDisk vmfs.h places the volume and LVM headers in consecutive sectors.
+pub(super) fn vmfs(b: &[u8]) -> Option<u64> {
+    let s = b.get(..1024)?;
+    if le32(s, 0) != 0xc001d00d || !(1..=20).contains(&le32(s, 4)) {
+        return None;
+    }
+    let size = le64(s, 512);
+    (size >= VMFS_AT + 1024 && size.is_multiple_of(512)).then_some(size)
+}
+
+fn cramfs(b: &[u8]) -> Option<(usize, u64)> {
+    // A padded image includes its 512-byte boot area in both the declared
+    // size and the absolute root directory offset. Without this check an
+    // unpadded filesystem could also appear one sector early.
+    for at in [0, 512] {
+        let s = b.get(at..at + 76)?;
+        if le32(s, 0) != 0x28cd3d45 || &s[16..32] != b"Compressed ROMFS" {
+            continue;
+        }
+        let size = le32(s, 4) as usize;
+        let root = (le32(s, 72) >> 6) as usize * 4;
+        let padded = root == 512 + 76 && le32(s, 8) & 0x400 == 0;
+        if padded == (at == 512) && size >= at + 76 && root <= size {
+            return Some((at, size as u64));
+        }
+    }
+    None
+}
+
 fn extra(b: &[u8], budget: &mut Probes) -> Option<(&'static str, u64)> {
     if b.len() < 512 {
         return None;
+    }
+    if &b[1..13] == b"Nw_PaRtItIoN" {
+        // The count is the aligned int32 at byte 20 in disk_netware.
+        let count = le32(b, 20);
+        return (count != 0).then_some(("NetWare", count as u64 * budget.sector));
+    }
+    if &b[..2] == b"HM"
+        && b.len() >= 1024
+        && let Some(size) = lvm1(b, budget.sector)
+    {
+        return Some(("LVM1", size));
+    }
+    if b[510..512] == [0x55, 0xaa]
+        && let Some(value) = os2(b)
+    {
+        return Some(value);
     }
     if &b[32..36] == b"NXSB" {
         return Some(("APFS", apfs(b, budget)?));
@@ -611,8 +756,8 @@ fn extra(b: &[u8], budget: &mut Probes) -> Option<(&'static str, u64)> {
     {
         return Some(("WBFS", (be32(b, 4) as u64) << b[8]));
     }
-    if le32(b, 0) == 0x28cd3d45 && &b[16..32] == b"Compressed ROMFS" && le32(b, 4) >= 76 {
-        return Some(("cramfs", le32(b, 4) as u64));
+    if let Some((_, size)) = cramfs(b) {
+        return Some(("cramfs", size));
     }
     if &b[3..16] == b"ReFS\0\0\0\0\0\0\0\0\0"
         && &b[16..20] == b"FSRS"
@@ -626,6 +771,9 @@ fn extra(b: &[u8], budget: &mut Probes) -> Option<(&'static str, u64)> {
         ));
     }
     let s = b.get(512..1024)?;
+    if let Some(size) = sysv4(s) {
+        return Some(("SysV4", size));
+    }
     if &s[..8] == b"LABELONE" {
         return Some(("LVM2", lvm2(s)?));
     }
@@ -665,8 +813,22 @@ fn extra(b: &[u8], budget: &mut Probes) -> Option<(&'static str, u64)> {
             }
         }
     }
-    if let Some(size) = ufs(b.get(8192..8192 + 2048)?, false) {
+    if let Some(size) = swap_v0(b, budget) {
+        return Some(("Linux swap v0", size));
+    }
+    // vb_offset and vb_size describe boot data, not the full ZFS member.
+    if let Some(s) = b.get(8192..16384)
+        && le64(s, 0) == 0x2f5b007b10c
+        && le64(s, 8) == 1
+    {
+        return Some(("ZFS", 16384));
+    }
+    let s = b.get(8192..8192 + 2048)?;
+    if let Some(size) = ufs(s, false, 8192) {
         return Some(("UFS1", size));
+    }
+    if let Some(size) = ufs(s, true, 8192) {
+        return Some(("UFS2", size));
     }
     let s = b.get(32768..32768 + 2048)?;
     if &s[..7] == b"\x01CD001\x01"
@@ -680,7 +842,24 @@ fn extra(b: &[u8], budget: &mut Probes) -> Option<(&'static str, u64)> {
     if &s[..4] == b"JFS1" {
         return Some(("JFS", jfs(s)?));
     }
-    let s = b.get(65536..LOOKAHEAD)?;
+    let s = b.get(65536..65536 + 512)?;
+    if be32(s, 0) == 0x01161970
+        && be32(s, 4) == 1
+        && be32(s, 16) == 100
+        && be32(s, 28) == 1900
+        && (9..=12).contains(&be32(s, 40))
+        && be32(s, 36) == 1 << be32(s, 40)
+    {
+        return Some(("GFS2", 65536 + be32(s, 36) as u64));
+    }
+    if &s[..8] == b"ReIsEr4\0" && le16(s, 18) == 4096 {
+        let format = b.get(65536 + 4096..LOOKAHEAD)?;
+        let blocks = le64(format, 0);
+        if blocks >= 18 && le64(format, 8) <= blocks && le64(format, 16) < blocks {
+            return Some(("Reiser4", blocks.checked_mul(4096)?));
+        }
+    }
+    let s = b.get(65536..BTRFS_END)?;
     if &s[64..72] == b"_BHRfS_M" {
         return Some(("Btrfs", btrfs(s, budget)?));
     }
@@ -693,7 +872,7 @@ fn extra(b: &[u8], budget: &mut Probes) -> Option<(&'static str, u64)> {
     {
         return Some(("ReiserFS", le32(s, 0) as u64 * le16(s, 44) as u64));
     }
-    ufs(s, true).map(|size| ("UFS2", size))
+    ufs(s, true, 65536).map(|size| ("UFS2", size))
 }
 
 // One instance per scan window or table entry. Plausible but corrupt headers
@@ -701,15 +880,17 @@ fn extra(b: &[u8], budget: &mut Probes) -> Option<(&'static str, u64)> {
 // expensive probes only after geometry checks and fail explicitly on exhaustion.
 pub(super) struct Probes {
     remaining: Option<usize>,
+    sector: u64,
 }
 impl Probes {
-    pub(super) fn new(bytes: usize) -> Self {
+    pub(super) fn new(bytes: usize, sector: u64) -> Self {
         Self {
             remaining: Some(4 * bytes),
+            sector,
         }
     }
 
-    fn allow(&mut self, bytes: usize) -> bool {
+    pub(super) fn allow(&mut self, bytes: usize) -> bool {
         self.remaining = self.remaining.and_then(|n| n.checked_sub(bytes));
         self.remaining.is_some()
     }
@@ -724,13 +905,23 @@ impl Probes {
 }
 
 pub(super) fn header_only(fs: &str) -> bool {
-    matches!(fs, "LUKS1" | "LUKS2" | "FATX")
+    matches!(
+        fs,
+        "LUKS1" | "LUKS2" | "FATX" | "ZFS" | "GFS2" | "OS/2 Boot Manager"
+    )
 }
 
 // Called only after probe() on the same bytes. Do not use any volume label
 // as a path and do not replace a partition name supplied by its table.
 pub(super) fn label(fs: &str, b: &[u8]) -> String {
     let bytes = match fs {
+        "UFS1" => &b[8192 + 212..8192 + 724],
+        "UFS2" => &ufs2_header(b)[212..680],
+        "LVM1" => &b[172..300],
+        "HPFS" => &b[43..54],
+        "SysV4" => &b[950..956],
+        "GFS2" => &b[65536 + 160..65536 + 224],
+        "Reiser4" => &b[65536 + 36..65536 + 52],
         "HFS" => &b[1061..1061 + b[1060] as usize],
         "F2FS" => {
             return char::decode_utf16(
@@ -752,7 +943,12 @@ pub(super) fn label(fs: &str, b: &[u8]) -> String {
         "ISO9660" => &b[32808..32840],
         "Linux swap" => &b[1052..1068],
         "BeFS" => &b[512..544],
-        "cramfs" => &b[48..64],
+        "cramfs" => {
+            let Some((at, _)) = cramfs(b) else {
+                return String::new();
+            };
+            &b[at + 48..at + 64]
+        }
         _ => return String::new(),
     };
     text(bytes)
@@ -802,7 +998,7 @@ impl Replicas {
         let id = match fs {
             "APFS" => &b[72..88],
             "UFS1" => &b[8192 + 144..8192 + 152],
-            "UFS2" => &b[65536 + 144..65536 + 152],
+            "UFS2" => &ufs2_header(b)[144..152],
             _ => return false,
         };
         let mut key = [0; 16];

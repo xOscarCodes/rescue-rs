@@ -9,6 +9,7 @@ use std::{
 };
 
 mod legacy;
+mod md;
 
 const MAX_PARTS: usize = 4096;
 fn le16(b: &[u8], p: usize) -> u16 {
@@ -333,42 +334,67 @@ pub(crate) fn filesystem(b: &[u8]) -> Option<(&'static str, u64)> {
     }
     None
 }
-fn deep_scan(v: &View<'_>, l: &mut Layout) -> io::Result<()> {
+fn add_candidate(l: &mut Layout, offset: u64, size: u64, fs: &str, name: String) -> io::Result<()> {
+    if l.partitions.len() >= MAX_PARTS {
+        return Err(invalid("too many volume candidates"));
+    }
+    let kind = if legacy::header_only(fs) {
+        l.warnings.push(format!("{fs} at byte {offset} has no known volume length. The range covers only header metadata."));
+        "header"
+    } else {
+        "candidate"
+    };
+    l.partitions.push(Partition {
+        offset,
+        size,
+        kind: kind.into(),
+        name,
+        filesystem: Some(fs.into()),
+        source: "volume scan".into(),
+    });
+    Ok(())
+}
+
+fn deep_scan(v: &View<'_>, l: &mut Layout, table_md: &BTreeSet<u64>) -> io::Result<()> {
     let step = l.sector_size as usize;
     let window = 4 << 20;
     let mut buf = vec![0; window + legacy::LOOKAHEAD];
     let mut replicas = legacy::Replicas::default();
     let mut offset = 0;
     let mut known: BTreeSet<_> = l.partitions.iter().map(|p| p.offset).collect();
+    // A mirrored filesystem and its MD container may share a starting
+    // sector. Keep both hypotheses if there is no surviving table entry.
+    let mut members = known.clone();
     while offset < v.len() {
         let n = (v.len() - offset).min(buf.len() as u64) as usize;
         v.read_at(offset, &mut buf[..n])?;
-        let mut probes = legacy::Probes::new(n);
+        let mut probes = legacy::Probes::new(n, step as u64);
         for pos in (0..window.min(n)).step_by(step) {
             let start = offset + pos as u64;
             let b = &buf[pos..n];
+            // Recognize distant metadata where it occurs. Neither the
+            // offset nor the claimed size can cause a seek during a scan.
+            if let Some(m) = md::scan(b, &mut probes)
+                && !table_md.contains(&start)
+                && let Some(at) = start.checked_sub(m.delta)
+                && m.size <= v.len() - at
+                && members.insert(at)
+            {
+                add_candidate(l, at, m.size, m.fs, m.name)?;
+            }
+            if let Some(size) = legacy::vmfs(b)
+                && let Some(at) = start.checked_sub(legacy::VMFS_AT)
+                && size <= v.len() - at
+                && known.insert(at)
+            {
+                add_candidate(l, at, size, "VMFS", String::new())?;
+            }
             if let Some((fs, size)) = probes.probe(b)?
                 && size <= v.len() - start
                 && !replicas.duplicate(b, start, fs, size)
                 && known.insert(start)
             {
-                if l.partitions.len() >= MAX_PARTS {
-                    return Err(invalid("too many volume candidates"));
-                }
-                let kind = if legacy::header_only(fs) {
-                    l.warnings.push(format!("{fs} at byte {start} has no known volume length. The range covers only header metadata."));
-                    "header"
-                } else {
-                    "candidate"
-                };
-                l.partitions.push(Partition {
-                    offset: start,
-                    size,
-                    kind: kind.into(),
-                    name: legacy::label(fs, b),
-                    filesystem: Some(fs.into()),
-                    source: "volume scan".into(),
-                });
+                add_candidate(l, start, size, fs, legacy::label(fs, b))?;
             }
         }
         offset += window.min(n) as u64;
@@ -428,20 +454,33 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
         }
     }
     let mut buf = vec![0; legacy::LOOKAHEAD];
+    let mut table_md = BTreeSet::new();
     for p in &mut l.partitions {
         let b = &mut buf[..p.size.min(legacy::LOOKAHEAD as u64) as usize];
-        let n = b.len().min(4096);
+        // Include HPFS superblock magic just beyond the MD 1.2 block.
+        let n = b.len().min(8192 + 512);
         view.read_at(p.offset, &mut b[..n])?;
-        let mut probes = legacy::Probes::new(b.len());
-        let mut result = probes.probe(&b[..n])?;
-        if result.is_none() && n < b.len() {
-            view.read_at(p.offset + n as u64, &mut b[n..])?;
-            result = probes.probe(b)?;
-        }
-        if let Some((fs, length)) = result {
+        let mut probes = legacy::Probes::new(b.len(), ss);
+        let result = if let Some(m) = md::partition(&view, p, &b[..n], &mut probes)? {
+            table_md.insert(p.offset + m.delta);
+            Some((m.fs, m.size, m.name))
+        } else {
+            let mut result = probes.probe(&b[..n])?;
+            if result.is_none() && n < b.len() {
+                view.read_at(p.offset + n as u64, &mut b[n..])?;
+                result = probes.probe(b)?;
+            }
+            if result.is_none() && p.size >= legacy::VMFS_AT + 1024 {
+                let mut header = [0; 1024];
+                view.read_at(p.offset + legacy::VMFS_AT, &mut header)?;
+                result = legacy::vmfs(&header).map(|size| ("VMFS", size));
+            }
+            result.map(|(fs, length)| (fs, length, legacy::label(fs, b)))
+        };
+        if let Some((fs, length, name)) = result {
             p.filesystem = Some(fs.into());
             if p.name.is_empty() {
-                p.name = legacy::label(fs, b);
+                p.name = name;
             }
             if length > p.size {
                 l.warnings.push(format!("{fs} metadata at byte {} reports a volume of {length} bytes, larger than its {}-byte partition", p.offset,p.size));
@@ -451,7 +490,7 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
         }
     }
     if deep {
-        deep_scan(&view, &mut l)?
+        deep_scan(&view, &mut l, &table_md)?
     }
     snapshot.check()?;
     Ok(l)
