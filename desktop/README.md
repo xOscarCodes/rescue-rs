@@ -36,10 +36,19 @@ Choose an image containing one volume, or inspect a partitioned image and select
 - **Save as…** rechecks the file by its exact ID. Choose a fresh filename on a separate drive. The dialog suggests a neutral filename derived from the record ID. Names stored inside the image are only display labels. Existing paths cannot be overwritten.
 - Copy the displayed SHA-256 digest to keep a record of the exported bytes. Single-file exports have no scan manifest. Allocation checks cannot guarantee that deleted contents survived intact. Keep the image stable throughout browsing and extraction.
 
+## Replay a journal on a copy
+
+After an unclean shutdown, replay can make committed changes visible, including deletions. Keep the original for comparison. Replay supports internal [ext3 and ext4](../docs/extjournal.md) and [HFS+ and HFSX](../docs/hfsjournal.md) journals.
+
+1. Choose a stable raw image or the first segment of a supported EWF set. For a partitioned disk, use **Inspect partitions** and select the volume in the range menu. Leave **Whole image** selected for a standalone volume.
+2. Choose **Replay journal** and check the source and volume. Allow enough space on a separate drive for **the entire uncompressed disk**, including all other partitions. Choose **Save as…** and a new filename. The scan destination folder is independent of this operation.
+3. **Cancel replay** stops the worker before publication. On success, review the output path, transaction and block counts. An incomplete ext transaction is skipped. HFS blocks without payload checksums can contain undetected damage. Replay does not verify filesystem consistency.
+4. The original stays selected. Choose the new raw image as the source and select the same partition to browse or recover from the copy.
+
 ## Narrow a scan
 
 In **Scan settings**, choose **File types** to filter the native signature catalog by extension or description. **Clear all** clears the whole selection, then check the desired families. For example, choose ZIP for ZIP-based documents. Extended signatures are optional and may produce estimated files. See the [format inventory](../docs/formats.md) for coverage.
 
 **Scan unallocated space only** uses the selected volume’s allocation metadata. Progress includes skipped areas. Average speed counts only scanned bytes. Files cannot span separate free runs. If the metadata is damaged, turn this option off and scan the entire selected range.
 
-**Reassemble fragmented files** attempts one forward gap of up to 64 blocks for supported PNG, JPEG, gzip, ZIP and Ogg candidates. Choose a block size from 512 B to 64 KiB. This can be much slower. The status panel reports joined files, ambiguous candidates and searches that hit work limits. Hover over a reassembled entry's fragment count for its source runs. The scan manifest contains exact byte offsets. Review [fragment search limits](../docs/fragments.md) before relying on a join.
+**Reassemble fragmented files** can join multiple runs for supported PNG, JPEG, gzip, ZIP and Ogg files. After the first run, fragments can be out of order. Choose a block size from 512 B to 64 KiB. This can be much slower. The status panel reports joined files, ambiguous candidates and searches that hit work limits. Hover over a reassembled entry’s run count to see source offsets in copy order. The scan manifest contains exact byte offsets. Review [fragment search limits](../docs/fragments.md) before relying on a join.

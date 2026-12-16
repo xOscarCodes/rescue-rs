@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod browse;
+mod journal;
 
 use rescue::{Cancel, Event, Finding, Options, Stats, Verification, disk};
 use serde::{Deserialize, Serialize};
@@ -332,6 +333,7 @@ fn main() {
             inspect,
             browse::browse,
             browse::extract,
+            journal::replay_journal,
             catalog,
             recover,
             progress,

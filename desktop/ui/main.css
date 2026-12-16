@@ -37,6 +37,7 @@ aside p, .source-actions, #range { margin-top: 10px }
 .picker svg:first-child, #options svg:first-child { color: var(--teal) }
 .picker svg:last-child, #options svg:last-child { width: 17px; margin-left: auto; color: #697f82 }
 .picker span, .model span, #output span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.source-actions { flex-wrap: wrap }
 #range { width: 100%; font-size: 13px }
 .setup { border-top: 1px solid var(--line); padding-top: 22px }
 #options { width: 100%; justify-content: flex-start; color: inherit }
@@ -144,3 +145,10 @@ dialog .row h2, .row label { margin: 0 }
   .inputs { margin-bottom: 10px }
   #fileList { height: 45vh }
 }
+
+#replaySource { background: #edf7f4; border-radius: 8px; padding: 11px }
+#replayWarning { color: #855103; background: #fdf1d9; border-radius: 8px; padding: 11px }
+#replayProgress { background: linear-gradient(90deg, #dbede8, var(--teal), #dbede8) 0 0 / 200% 100%; animation: replay 1.7s linear infinite }
+#replayProgress::-webkit-progress-bar { background: transparent }
+@keyframes replay { to { background-position: -200% 0 } }
+@media (prefers-reduced-motion: reduce) { #replayProgress { animation: none } }

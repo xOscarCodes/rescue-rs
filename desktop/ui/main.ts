@@ -3,6 +3,7 @@ import "./main.css";
 import { get, text, input, button, dialog, range, partition, size, state, start, error, action, display } from "./common";
 import { loadFormats, selectedFormats, validSettings, showTypes } from "./formats";
 import "./browse";
+import "./journal";
 
 type Finding = {
   offset: number; size: number; filename: string; sha256: string;
@@ -54,7 +55,7 @@ function summary() {
     size(s.limit_mib * 1048576) + " per file",
     s.formats.length ? s.formats.length + (s.formats.length === 1 ? " file type" : " file types")
       : s.extended ? "Extended signatures" : "Standard signatures",
-    s.unallocated && "Free space only", s.fragments && "Fragments (" + size(s.fragment_block_size) + ")",
+    s.unallocated && "Free space only", s.fragments && "Multi-run search (" + size(s.fragment_block_size) + ")",
     s.partial && "Partial files", s.embedded && "Embedded files", state.model && "AI labels"
   ].filter(Boolean).join(" · "));
 }
@@ -67,7 +68,7 @@ function clearReport() {
   state.hasReport = false;
   get("#fragmentStats").hidden = true;
   results([], null);
-  get<HTMLProgressElement>("progress").value = 0;
+  get<HTMLProgressElement>(".status progress").value = 0;
   text("#percent", "0%");
   text("#files", "0");
   text("#bytes", "0 B");
@@ -162,7 +163,7 @@ function results(recent: Finding[], output: string | null) {
     name.title = "SHA-256: " + f.sha256;
     if (f.fragments?.length) {
       const runs = document.createElement("small");
-      runs.textContent = "Reassembled · " + f.fragments.length + " fragments";
+      runs.textContent = "Reassembled · " + f.fragments.length + " runs";
       runs.title = f.fragments.map(r => "Offset " + r.offset + " · " + size(r.size)).join("\n");
       name.append(runs);
     }
@@ -181,11 +182,11 @@ function results(recent: Finding[], output: string | null) {
 function render(report: Snapshot, done: boolean) {
   const s = report.stats;
   const pct = s.total ? (s.scanned / s.total) * 100 : 0;
-  get<HTMLProgressElement>("progress").value = pct;
+  get<HTMLProgressElement>(".status progress").value = pct;
   text("#percent", Math.floor(pct) + "%");
   get("#fragmentStats").hidden = !s.fragment_block_size;
   text("#fragmentStats", [
-    "Fragments · " + size(s.fragment_block_size) + " blocks", s.fragmented + " joined",
+    "Multi-run search · " + size(s.fragment_block_size) + " blocks", s.fragmented + " joined",
     s.fragment_ambiguous + " ambiguous", s.fragment_limited + " hit search limits"
   ].join(" · "));
   text("#scanned", size(s.scanned) + " of " + size(s.total) +

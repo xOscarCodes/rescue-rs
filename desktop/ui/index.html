@@ -35,6 +35,7 @@
       </button>
       <div class="row source-actions">
         <button class="link lock" id="inspect" disabled>Inspect partitions</button>
+        <button class="link lock" id="journal" disabled>Replay journal</button>
         <button class="link lock" id="browse" disabled>Browse files</button>
       </div>
       <select class="lock" id="range" aria-label="Scan range" hidden></select>
@@ -129,7 +130,7 @@
             <option value="32768">32 KiB</option><option value="65536">64 KiB</option>
           </select></label>
         </div>
-        <p>Slower. Tries one forward gap of up to 64 blocks in PNG, JPEG, GZ, ZIP and Ogg files.</p>
+        <p>Slower. Tries multiple fragments, including out-of-order blocks, in PNG, JPEG, GZ, ZIP and Ogg files.</p>
       </div>
       <div class="option-group">
         <div class="model">
@@ -204,6 +205,24 @@
   <button id="stopDeep" class="outline" hidden>Cancel search</button>
   <div class="notice" role="alert"></div>
   <button class="primary lock dismiss">Done</button>
+</dialog>
+<dialog id="replay" aria-labelledby="replay-title">
+  <h2 id="replay-title">Replay journal on a copy</h2>
+  <p id="replaySource"></p>
+  <div id="replayHelp">
+    <p>Apply committed changes from an internal ext3, ext4, HFS+ or HFSX journal. This can include deletions. The source stays unchanged.</p>
+    <strong>Allow space for a full raw disk copy.</strong>
+    <p>Choose a new filename on a separate drive. The copy includes all partitions, even if you selected only one.</p>
+  </div>
+  <progress id="replayProgress" aria-label="Journal replay" hidden></progress>
+  <p id="replayStatus" role="status"></p>
+  <p id="replayWarning" hidden></p>
+  <div class="notice" role="alert" hidden></div>
+  <div class="row footer">
+    <button class="outline lock dismiss">Close</button>
+    <button class="outline" id="stopReplay" hidden>Cancel replay</button>
+    <button class="primary lock" id="saveCopy">Save as…</button>
+  </div>
 </dialog>
 <dialog id="verification" aria-labelledby="verified-title">
   <h2 id="verified-title">Verifying files…</h2>
