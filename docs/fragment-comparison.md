@@ -20,6 +20,8 @@ and swapped-sector examples. A [separate regression](../tests/fragments.rs)
 duplicates the final JPEG sector and checks that Rescue reports ambiguity
 instead of choosing a location.
 
+[The sector permutation test](permutations.md) places the same payloads in all 24 possible orders on adjacent slots and repeats the test on widely spaced slots.
+
 ## Fixtures and controls
 
 Each 32 KiB image holds one file starting at sector 8. The [harness](../tools/compare_fragments.py)

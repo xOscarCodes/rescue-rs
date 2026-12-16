@@ -19,7 +19,7 @@ Other comparisons address different questions.
 | [Nonempty variants](variant-checks.md) | 24 targeted files with checked upstream labels and exact Rust output |
 | [Scattered files](fragment-comparison.md) | 25 fragmented layouts plus five intact and five overwritten controls |
 | [Disk interpretation](architecture.md#verification) | 16 TestDisk layouts and 30 PhotoRec selections across seven architectures |
-| [Filesystem exports](filesystem-comparison.md) | 45 original files across seven filesystems, including 14 deleted entries |
+| [Filesystem exports](filesystem-comparison.md) | 63 file cases on ten images across eight filesystems, including 20 deleted entries |
 
 ## Carved files
 
