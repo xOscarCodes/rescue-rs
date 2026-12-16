@@ -1,5 +1,18 @@
 # Recovery and verification benchmark
 
+## Rescue 0.3.0
+
+At commit `0645ba0`, all ten noise trials recovered the 32 PNGs byte for byte, with 53,372 candidates per scan. There were no findings in the sparse image. The table shows median throughput from the [20 measurements](benchmark-0.3.csv). It covers the default format catalog, output writes and verification. The images fit in memory, so these numbers describe the cached test workload. Sparse zero reads can be especially fast.
+
+| 256 MiB input | Workers | Median MiB/s | Range in MiB/s | Maximum RSS in KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Noise and PNGs | 1 | 900.63 | 860.74–955.27 | 8,964 |
+| Noise and PNGs | 4 | 1,375.52 | 900.41–1,592.24 | 15,224 |
+| Sparse zeros | 1 | 9,517.68 | 8,734.32–11,116.57 | 8,688 |
+| Sparse zeros | 4 | 10,728.47 | 9,039.20–12,442.32 | 14,968 |
+
+## Earlier scanner comparison
+
 Both Rescue 0.2.0 builds recovered all 32 PNGs byte for byte in every noise trial. Each scan considered 53,372 candidate offsets and wrote 8,408,448 bytes. Neither build reported any findings on sparse zeros.
 
 | Input | Workers | Baseline MiB/s | Optimized MiB/s | Optimized range in MiB/s | Peak RSS in KiB, baseline → optimized |

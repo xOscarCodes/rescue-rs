@@ -251,3 +251,30 @@ fn xcf_wide_offsets_edge_tile_and_dummy_level() {
         assert_eq!(parse("xcf", &bad), None);
     }
 }
+
+#[test]
+fn packed_thumbnail_and_camera_payloads() {
+    check(
+        "xv",
+        b"P7 332\n#IMGINFO: sample\n#END_OF_COMMENTS\n2 2 255\n\0\x01\x02\x03",
+    );
+    assert_eq!(parse("xv", b"P7 332\n2 2 256\n1234"), None);
+    let mut qkt = vec![0; 738 + 640 * 480 * 3 / 8];
+    put(&mut qkt, 0, b"qktk\0\0\0\x08");
+    put(&mut qkt, 544, &480u16.to_be_bytes());
+    put(&mut qkt, 546, &640u16.to_be_bytes());
+    put(&mut qkt, 552, &30u16.to_be_bytes());
+    check("qkt", &qkt);
+    qkt[546] = 0;
+    assert_eq!(parse("qkt", &qkt), None);
+
+    let mut rdc = vec![0; 512 + 120 * 90 * 2 + 1316 * 1032 / 8 * 10];
+    put(
+        &mut rdc,
+        0,
+        b"DSC-Image\r\nHDR=512\r\nX  =1316\r\nY  =1032\r\nTX =120\r\nTY =90\r\nEOHD\r\n",
+    );
+    check("rdc", &rdc);
+    rdc[15] = b'X';
+    assert_eq!(parse("rdc", &rdc), None);
+}

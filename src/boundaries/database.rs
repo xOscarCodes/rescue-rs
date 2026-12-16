@@ -12,13 +12,17 @@ fn dword(p: &[u8], at: usize) -> u32 {
 }
 
 fn checksum(p: &[u8]) -> u32 {
-    p.chunks_exact(512).enumerate().fold(0u32, |acc, (i, s)| {
-        let skip = if i == 0 { dword(s, 60) } else { 0 };
-        s.as_chunks::<4>()
-            .0
-            .iter()
-            .fold(acc.rotate_left(1) ^ skip, |a, w| a ^ u32::from_le_bytes(*w))
-    })
+    p.as_chunks::<512>()
+        .0
+        .iter()
+        .enumerate()
+        .fold(0u32, |acc, (i, s)| {
+            let skip = if i == 0 { dword(s, 60) } else { 0 };
+            s.as_chunks::<4>()
+                .0
+                .iter()
+                .fold(acc.rotate_left(1) ^ skip, |a, w| a ^ u32::from_le_bytes(*w))
+        })
 }
 
 // Old torn-page protection replaces the two low bits of the last byte

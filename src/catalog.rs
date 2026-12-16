@@ -172,9 +172,12 @@ pub(crate) fn probe(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
         return boundaries::measure(s, v, None);
     }
     let result = initial(s, v)?;
-    if result
-        .as_ref()
-        .is_some_and(|e| e.integrity == Integrity::Estimated)
+    // GP6 compressors differ in the bytes following the BCFZ header.
+    // Only accept other encodings after parsing the complete BCFS stream.
+    if (s.key == "gpx" && result.is_none())
+        || result
+            .as_ref()
+            .is_some_and(|e| e.integrity == Integrity::Estimated)
     {
         boundaries::measure(s, v, result)
     } else {

@@ -17,7 +17,7 @@ rescue scan disk.img --extended --formats txt,fasttxt
 | Scan mode | Boundary only | Mixed | Estimate only | Total keys |
 | --- | ---: | ---: | ---: | ---: |
 | Default | 178 | 0 | 0 | 178 |
-| With `--extended` | 181 | 57 | 108 | 346 |
+| With `--extended` | 181 | 66 | 99 | 346 |
 
 - **Boundary** uses format evidence such as a fixed size, length, record sequence, footer or checksum. Valid lengths can describe damaged content. A record walk can end at a valid prefix or join adjacent streams.
 - **Mixed** uses a boundary for some variants and estimates others. Built-in estimates require `--extended`. Check the `integrity` of each finding. The CLI’s `structured` flag is true for 186 keys in the extended catalog and cannot distinguish every mixed case.
@@ -45,7 +45,7 @@ Upstream enables a different set by default. Its opt-in recovery hints map to
 
 ### Upstream end checks
 
-For 102 of the 108 estimate-only keys, PhotoRec’s registered
+For 93 of the 99 estimate-only keys, PhotoRec’s registered
 headers assign neither a data check nor a final file check. Some still
 set minimum sizes. For `bfa`, `dovecot`, `fh5`, `fp7`, `snz`, `win`, PhotoRec assigns checks
 that can validate a prefix, impose bounds or stop on a heuristic.
@@ -85,7 +85,8 @@ boundaries relative to the scan range. See the [scanner](../src/engine.rs).
 The extended scanner also checks 12 additional [CPython cache signatures](bytecode.md)
 and reports them only after parsing a complete code object. An additional
 [Terraria world](save-ends.md) signature covers the newer version byte.
-See [AVCHD](disc-ends.md), [archive](archive-more.md),
+See [Linux dump](dump-ends.md), [technical formats](technical.md), [SQL Server](database-ends.md),
+[Windows resources](resource-ends.md), [AVCHD](disc-ends.md), [archive](archive-more.md),
 [image](image-ends.md), [document](document-ends.md) and [volume](volume-ends.md)
 notes for the additional structural checks on mixed families.
 
@@ -233,7 +234,7 @@ separate Rescue key without its own upstream hint.
 | `dsstore` | Extended | [Mixed](../src/boundaries.rs) | `ds_store` (1) | Apple Desktop Services Store |
 | `dst` | Default | [Boundary](translated.md) | `dst` (1) | Tajima |
 | `dta` | Extended | [Mixed](../src/boundaries.rs) | `dta` (2) | SPSS |
-| `dump` | Extended | [Estimate](technical.md) | `dump` (2), `pgdump` (1) | Unix dump and PostgreSQL binary dump |
+| `dump` | Extended | [Mixed](../src/boundaries.rs) | `dump` (2), `pgdump` (1) | Unix dump and PostgreSQL binary dump |
 | `dv` | Default | [Boundary](remain.md) | `dv` (1) | DIF Digital Video |
 | `dvi` | Extended | [Mixed](../src/boundaries.rs) | `dvi` (1) | TeX DVI |
 | `dvr` | Extended | [Estimate](technical.md) | `dvr` (1) | RT60 |
@@ -286,7 +287,7 @@ separate Rescue key without its own upstream hint.
 | `gp2` | Default | [Boundary](translated.md) | `gp2` (1) | Gobe Productive Document |
 | `gp5` | Default | [Boundary](translated.md) | `gp5` (1) | Guitar Pro 4 & 5 |
 | `gpg` | Extended | [Mixed](archive.md) | `gpg` (5) | OpenPGP/GPG (Partial support) |
-| `gpx` | Extended | [Estimate](technical.md) | `gpx` (1) | Guitar Pro 6 |
+| `gpx` | Extended | [Mixed](../src/boundaries.rs) | `gpx` (1) | Guitar Pro 6 |
 | `gsm` | Extended | [Boundary](textvol.md) | `gsm` (16) | Group Speciale Mobile GSM 06.10 |
 | `gz` | Default | [Boundary](../src/formats/mod.rs) | `gz` (1) | gzip stream |
 | `h5` | Default | [Boundary](translated.md) | `hdf5` (1) | Hierarchical Data Format 5 |
@@ -316,7 +317,7 @@ separate Rescue key without its own upstream hint.
 | `kdb` | Extended | [Estimate](../src/headers.rs) | `kdb` (1) | KeePassX |
 | `kdbx` | Extended | [Mixed](../src/boundaries.rs) | `kdbx` (1) | KeePassX |
 | `key` | Default | [Boundary](translated.md) | `key` (1) | Synology AES key |
-| `ldf` | Extended | [Estimate](technical.md) | `ldf` (1) | Microsoft SQL Server Log Data File |
+| `ldf` | Extended | [Mixed](../src/boundaries.rs) | `ldf` (1) | Microsoft SQL Server Log Data File |
 | `lit` | Extended | [Estimate](../src/headers.rs) | `lit` (1) | Microsoft ITOL/ITLS |
 | `lnk` | Default | [Boundary](translated.md) | `lnk` (1) | MS Windows Link |
 | `logic` | Extended | [Estimate](../src/headers.rs) | `logic` (1) | Apple Logic Studio |
@@ -329,12 +330,12 @@ separate Rescue key without its own upstream hint.
 | `m2ts` | Default | [Boundary](media.md) | `m2ts` (4) | Timestamped MPEG transport stream |
 | `mat` | Extended | [Mixed](../src/boundaries.rs) | `mat` (1) | Matlab |
 | `max` | Extended | [Estimate](../src/headers.rs) | `max` (1) | PaperPort |
-| `maxis` | Extended | [Estimate](technical.md) | `maxis` (1) | Maxis games (ie. The Sims) |
+| `maxis` | Extended | [Mixed](../src/boundaries.rs) | `maxis` (1) | Maxis games (ie. The Sims) |
 | `mb` | Default | [Mixed](translated.md) | `mb` (3) | Maya and Maya Personal Learning Edition |
 | `mcd` | Extended | [Estimate](technical.md) | `mcd` (1) | VectorWorks |
 | `mdat` | Extended | [Boundary](remain.md) | `mov_mdat` (1) | Standalone QuickTime media data |
 | `mdb` | Extended | [Estimate](../src/headers.rs) | `mdb` (1) | Microsoft Access database |
-| `mdf` | Extended | [Estimate](technical.md) | `mdf` (1) | Microsoft SQL Server Master Database File |
+| `mdf` | Extended | [Mixed](../src/boundaries.rs) | `mdf` (1) | Microsoft SQL Server Master Database File |
 | `mdp` | Default | [Boundary](translated.md) | `mdp` (1) | MediBang Paint Pro |
 | `mfa` | Default | [Boundary](translated.md) | `mfa` (1) | The Games Factory Multimedia Fusion Files |
 | `mfg` | Default | [Boundary](translated.md) | `mfg` (1) | Pro/ENGINEER Manufacturing |
@@ -398,7 +399,7 @@ separate Rescue key without its own upstream hint.
 | `pzh` | Extended | [Estimate](technical.md) | `pzh` (1) | Presto |
 | `qbb` | Default | [Mixed](translated.md) | `qbb` (4) | QuickBooks QBB, QBMB and QBW |
 | `qdf` | Extended | [Estimate](technical.md) | `qdf` (1) | Quicken |
-| `qkt` | Extended | [Estimate](../src/headers.rs) | `qkt` (1) | Apple QuickTake 100 |
+| `qkt` | Extended | [Mixed](../src/boundaries.rs) | `qkt` (1) | Apple QuickTake 100 |
 | `qoi` | Default | [Boundary](../src/extra.rs) | — | Quite OK Image |
 | `qxd` | Extended | [Estimate](../src/headers.rs) | `qxd` (3) | QuarkXpress Document |
 | `r3d` | Extended | [Mixed](../src/boundaries.rs) | `r3d` (2) | RED r3d camera |
@@ -406,9 +407,9 @@ separate Rescue key without its own upstream hint.
 | `raf` | Default | [Boundary](media.md) | `raf` (1) | Fujifilm raw image |
 | `rar` | Default | [Boundary](translated.md) | `rar` (2) | Rar archive |
 | `raw` | Extended | [Estimate](../src/headers.rs) | `raw` (1) | Contax picture RAW |
-| `rdc` | Extended | [Estimate](../src/headers.rs) | `rdc` (1) | Rollei picture |
+| `rdc` | Extended | [Mixed](../src/boundaries.rs) | `rdc` (1) | Rollei picture |
 | `reg` | Extended | [Mixed](../src/boundaries.rs) | `reg` (2) | Windows Registry |
-| `res` | Extended | [Estimate](../src/headers.rs) | `res` (1) | Microsoft Visual Studio Resource file |
+| `res` | Extended | [Mixed](../src/boundaries.rs) | `res` (1) | Microsoft Visual Studio Resource file |
 | `rfp` | Extended | [Estimate](../src/headers.rs) | `rfp` (1) | RoboForm |
 | `riff` | Default | [Boundary](../src/formats/mod.rs) | `riff` (2) | RIFF media and RIFX After Effects projects |
 | `rm` | Default | [Boundary](media.md) | `rm` (1) | RealMedia |
@@ -490,7 +491,7 @@ separate Rescue key without its own upstream hint.
 | `xml` | Extended | [Estimate](textvol.md) | `xml` (1) | Symantec GETRS encrypted container |
 | `xpt` | Default | [Boundary](translated.md) | `xpt` (1) | Mozilla XPCOM Type Library |
 | `xsv` | Default | [Boundary](translated.md) | `xsv` (1) | XBOX GTA San Andreas Save File |
-| `xv` | Extended | [Estimate](technical.md) | `xv` (1) | XV thumbnail image |
+| `xv` | Extended | [Mixed](../src/boundaries.rs) | `xv` (1) | XV thumbnail image |
 | `xz` | Default | [Boundary](translated.md) | `xz` (1) | xz Archive |
 | `z2d` | Extended | [Estimate](technical.md) | `z2d` (1) | ZeroCad |
 | `zcode` | Extended | [Estimate](../src/headers.rs) | `zcode` (1) | Zortrax 3D printing |

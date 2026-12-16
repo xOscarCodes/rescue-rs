@@ -65,6 +65,14 @@ with a suitable decoder before relying on it.
 Contax RAW, ARRI and Sigma X3I remain estimates. Dimensions or embedded
 pictures alone do not determine the enclosing file's length.
 
+## Packed raster layouts
+
+- `xv` checks the P7 332 header, comment lines, two positive dimensions and the 255 palette limit. It reads a single byte per pixel. The test image also opened in Pillow's XV thumbnail reader.
+- `qkt` checks QuickTake 100 geometry at byte 544 for 640 × 480 or 320 × 240 frames, including rotated frames. The two sample encodings average three bits per pixel. The supported payload starts at 736 or 738. QuickTake 150 uses a different encoding.
+- `rdc` checks the Rollei text header through `EOHD`. A two-byte-per-pixel thumbnail at the declared offset precedes a raw raster with ten bytes per eight photosites. Only sensor widths 1,316 and 2,568 are recognized.
+
+The camera checks follow the geometry and bit widths in [dcraw](https://github.com/ncruces/dcraw/blob/master/dcraw.c). QuickTake and Rollei fixtures are synthetic. Extra camera-specific data after the raster may be omitted.
+
 ## Verification
 
 Run `cargo test --locked --lib boundaries::images` for portable fixtures.

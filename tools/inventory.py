@@ -39,7 +39,7 @@ BOUNDARY_PROBES = set()
 MIXED_PROBES = set("""
     apple binvox cp it kdbx mat plist xar reg ibd myi sparseimage vmdk hds cow xfs
     3dm acb asl csh db dcm dsstore dta dvi sav tz wks xcf x3f nd2 pct orf rw2 r3d
-    pyc prc exe nds http bdm cpi mpl ess wld
+    pyc prc exe nds http bdm cpi mpl ess wld rdc qkt xv res maxis gpx mdf ldf dump
 """.split())
 STRUCTURAL = {
     "archive": "ace axx bac bz2 class jks jsonlz4 lzh lzo torrent",
@@ -382,7 +382,8 @@ boundaries relative to the scan range. See the [scanner](../src/engine.rs).
 The extended scanner also checks 12 additional [CPython cache signatures](bytecode.md)
 and reports them only after parsing a complete code object. An additional
 [Terraria world](save-ends.md) signature covers the newer version byte.
-See [AVCHD](disc-ends.md), [archive](archive-more.md),
+See [Linux dump](dump-ends.md), [technical formats](technical.md), [SQL Server](database-ends.md),
+[Windows resources](resource-ends.md), [AVCHD](disc-ends.md), [archive](archive-more.md),
 [image](image-ends.md), [document](document-ends.md) and [volume](volume-ends.md)
 notes for the additional structural checks on mixed families.
 

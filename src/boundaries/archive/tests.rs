@@ -151,6 +151,8 @@ fn xar_heap_and_invalid_toc() {
     assert_eq!(check("xar", &d), None);
     assert_eq!(check("xar", &build("18446744073709551615")), None);
     assert_eq!(check("xar", &build("unknown")), None);
+    assert_eq!(check("xar", &build("2&#48;")), None);
+    assert_eq!(check("xar", &build("2<x>0</x>")), None);
 }
 
 #[test]

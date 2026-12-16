@@ -37,11 +37,13 @@ fn le64(b: &[u8]) -> u64 {
 
 mod camera;
 mod directories;
+mod packed;
 mod pict;
 mod xcf;
 
 pub(super) fn boundary(key: &str, v: &View<'_>) -> io::Result<Option<u64>> {
     let result = match key {
+        "rdc" | "qkt" | "xv" => packed::end(key, v),
         "x3f" => directories::x3f(v),
         "nd2" => directories::nd2(v),
         "xcf" => xcf::file(v),

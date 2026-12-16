@@ -173,7 +173,7 @@ fn bcfz(v: &View<'_>) -> io::Result<Option<u64>> {
 // Check the BCFS directory's score file and its terminated sector list.
 fn score_entry(fs: &[u8]) -> bool {
     let sectors = fs.len() / 4096;
-    for (i, row) in fs.chunks_exact(4096).enumerate().skip(1) {
+    for (i, row) in fs.as_chunks::<4096>().0.iter().enumerate().skip(1) {
         if word(row, 0) != 2 || &row[4..15] != b"score.gpif\0" {
             continue;
         }

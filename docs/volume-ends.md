@@ -19,7 +19,7 @@ The checks do not establish database consistency or verify payload checksums.
 | `sparseimage` | A version 2 `encrcdsa` header with aligned data offset and payload size in whole 4 KiB encryption blocks. The recovered image remains encrypted. |
 | `xfs` | One allocation group free-space header sector. A unique matching inode header at the next sector boundary confirms the sector size, group number and group length. This recovers a metadata record only. |
 | `hds` | Legacy Parallels `WithoutFreeSpace` images with a sector-based allocation table. The referenced physical blocks must be contiguous from the data start. Open images and format extensions remain estimates. |
-| `vmdk` | A COWD next-free sector matching the highest referenced end, or an uncompressed KDMV layout with consecutive redundant directories, matching grain tables and packed physical grains. |
+| `vmdk` | A COWD next-free sector matching the highest referenced end, with non-overlapping data and table allocations within the declared geometry, or an uncompressed KDMV layout with consecutive redundant directories, matching grain tables and packed physical grains. |
 | `cow` | QCOW2 versions 2 and 3 with 4–128 KiB clusters, one refcount table cluster, one refcount block and one L1 cluster. Each physical cluster must be claimed exactly once and match a 16-bit refcount. The last cluster must hold data. |
 
 The sparse disk probes use virtual capacity to check table geometry only.

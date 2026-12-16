@@ -144,7 +144,17 @@ fn heap_size(text: &str, algorithm: u64) -> Option<u64> {
     let mut checksum = false;
     let mut end = 0;
     for _ in 0..1_000_000 {
-        match xml.read_event().ok()? {
+        let item = xml.read_event().ok()?;
+        // A number must be one plain text value. Ignoring an entity
+        // between its digits would silently shorten an extent.
+        if stack
+            .last()
+            .is_some_and(|(tag, _)| matches!(tag.as_str(), "offset" | "length" | "size"))
+            && !matches!(&item, Event::Text(_) | Event::End(_))
+        {
+            return None;
+        }
+        match item {
             Event::Start(tag) => {
                 let name = tag.name().0;
                 if stack.len() >= 128 || name.len() > 256 {

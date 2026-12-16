@@ -87,8 +87,9 @@ pub(super) fn vmware(v: &View<'_>) -> End {
         }
         let dirs = bytes(v, directory * SECTOR, entries * 4)?;
         let first = directory + (entries * 4).div_ceil(SECTOR);
-        let mut end = first;
-        for entry in dirs.as_chunks::<4>().0 {
+        let mut ranges = Vec::new();
+        let grains = capacity.div_ceil(grain);
+        for (i, entry) in dirs.as_chunks::<4>().0.iter().enumerate() {
             let table = u32::from_le_bytes(*entry) as u64;
             if table == 0 {
                 continue;
@@ -96,18 +97,26 @@ pub(super) fn vmware(v: &View<'_>) -> End {
             if table < first || table + 32 > sectors {
                 return Ok(None);
             }
-            end = end.max(table + 32);
+            ranges.push((table, table + 32));
             let data = bytes(v, table * SECTOR, 4096 * 4)?;
-            for e in data.as_chunks::<4>().0 {
+            for (j, e) in data.as_chunks::<4>().0.iter().enumerate() {
                 let pos = u32::from_le_bytes(*e) as u64;
                 if pos == 0 {
                     continue;
                 }
-                if pos < first || pos + grain > sectors {
+                if (i * 4096 + j) as u64 >= grains || pos < first || pos + grain > sectors {
                     return Ok(None);
                 }
-                end = end.max(pos + grain);
+                ranges.push((pos, pos + grain));
             }
+        }
+        ranges.sort_unstable();
+        let mut end = first;
+        for (start, next) in ranges {
+            if start < end {
+                return Ok(None);
+            }
+            end = next;
         }
         return Ok((end == sectors).then_some(sectors * SECTOR));
     }

@@ -6,9 +6,13 @@ use std::io;
 mod archive;
 mod bytecode;
 mod cache;
+mod database;
 mod disc;
 mod documents;
+mod dump;
+mod games;
 mod images;
+mod resources;
 mod saves;
 mod volumes;
 
@@ -50,6 +54,10 @@ pub(super) fn measure(
 ) -> io::Result<Option<Extent>> {
     let key = s.key.as_str();
     let result = match key {
+        "dump" => dump::boundary(key, v),
+        "mdf" | "ldf" => database::boundary(key, v),
+        "res" => resources::boundary(key, v),
+        "maxis" | "gpx" => games::boundary(key, v),
         "ess" | "wld" => saves::boundary(key, v),
         "bdm" | "cpi" | "mpl" => disc::boundary(key, v),
         "nds" => cache::nds(v),
@@ -62,7 +70,9 @@ pub(super) fn measure(
         }
         "3dm" | "acb" | "asl" | "csh" | "db" | "dcm" | "dsstore" | "dta" | "dvi" | "sav" | "tz"
         | "wks" => documents::boundary(key, v),
-        "xcf" | "x3f" | "nd2" | "pct" | "orf" | "rw2" | "r3d" => images::boundary(key, v),
+        "rdc" | "qkt" | "xv" | "xcf" | "x3f" | "nd2" | "pct" | "orf" | "rw2" | "r3d" => {
+            images::boundary(key, v)
+        }
         "pyc" | "prc" | "exe" => bytecode::boundary(key, v),
         _ => return Ok(fallback),
     };

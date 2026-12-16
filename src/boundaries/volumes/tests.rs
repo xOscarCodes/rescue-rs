@@ -228,6 +228,17 @@ fn cowd_checks_referenced_grains_fit() {
         ],
     );
     accepts("vmdk", &b, 41 * 512);
+    // The highest referenced sector is unchanged by overlapping the
+    // table, duplicating a grain, or moving the grain outside capacity.
+    for alias in [5, 37] {
+        b[5 * 512 + 4] = alias;
+        assert_eq!(check("vmdk", &b).unwrap(), None);
+    }
+    b[5 * 512 + 4] = 0;
+    b[5 * 512] = 0;
+    b[5 * 512 + 4 * 1024] = 37;
+    assert_eq!(check("vmdk", &b).unwrap(), None);
+    b[5 * 512 + 4 * 1024] = 0;
     b[5 * 512] = 38;
     assert_eq!(check("vmdk", &b).unwrap(), None);
 }

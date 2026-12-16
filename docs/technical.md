@@ -17,6 +17,17 @@ elements per range array. XM assumes a 336-byte main header, 9-byte pattern
 headers, 263-byte sampled instrument headers and 40-byte sample headers.
 Each count of patterns, instruments or samples per instrument is limited to 256.
 
+## Additional structural checks
+
+| Key | Evidence and limits |
+| --- | --- |
+| `http` | HTTP/1.1 cache entries with a single decimal Content-Length or complete chunked framing and trailers. Duplicate lengths, conflicting framing, chunk extensions and close-delimited messages retain estimates. |
+| `nds` | Nintendo DS NTR header and logo CRCs, ARM offsets and lengths, tables and icon range. The used ROM end excludes cartridge padding. DSi geometry stays estimated. |
+| `maxis` | Packed DBPF 1.0, 1.1 or 2.0 resource archives with supported index layouts. The directory, tables, resources and holes must describe disjoint, contiguous ranges. The count limit is 262,144. |
+| `gpx` | Guitar Pro 6 BCFZ with up to 8 MiB of expanded data, BCFS sector references and a score.gpif entry. Checks the stream length and padding. Of 59 MuseScore BCFZ test samples, 48 matched the exact original lengths and 11 were declined. |
+| `mdf`, `ldf` | [SQL Server page checks](database-ends.md) corroborate the declared size with the file catalog or virtual log chain. |
+| `res` | [Windows resource records](resource-ends.md) with aligned payloads and validated type and name fields. |
+
 ## Estimated lengths
 
 The following families lack exact endpoints in these probes. Their results may
