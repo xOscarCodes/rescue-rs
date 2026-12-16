@@ -43,6 +43,69 @@ fn ntfs() -> Vec<u8> {
     d
 }
 
+#[test]
+fn testdisk_boot_checks_each_copy_and_dumps_only_the_selected_regions() -> io::Result<()> {
+    use rescue::testdisk_cmd::{Event, Report, parse};
+    let d = tempfile::tempdir()?;
+    let src = d.path().join("volume");
+    let cmd = parse("partition_none,advanced,boot,dump")?;
+    assert!(!cmd.needs_output());
+    fs::write(&src, exfat(SS))?;
+    let cancel = Cancel::default();
+    let mut chunks = 0;
+    let interrupted = cmd.execute(&src, None, 0, 0, &cancel, |_| {
+        chunks += 1;
+        cancel.cancel();
+        Ok(())
+    });
+    assert!(interrupted.is_err());
+    assert_eq!(chunks, 1);
+    for (name, mut bytes, backup, span) in [
+        ("FAT32", fat32(SS, 6), 6 * SS, 3 * SS),
+        ("exFAT", exfat(SS), 12 * SS, 12 * SS),
+        ("NTFS", ntfs(), (BLOCKS - 1) * SS, SS),
+    ] {
+        for primary in [true, false] {
+            if !primary {
+                bytes[..SS].fill(0);
+            }
+            fs::write(&src, &bytes)?;
+            let mut offsets = vec![];
+            let result = cmd.execute(&src, None, 0, 0, &Cancel::default(), |event| {
+                let Event::Dump { offset, hex } = event else {
+                    panic!()
+                };
+                let at = offset as usize;
+                let expected: String = bytes[at..at + SS]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                assert_eq!(hex, expected);
+                offsets.push(at);
+                Ok(())
+            })?;
+            assert_eq!(
+                offsets,
+                (0..span)
+                    .chain(backup..backup + span)
+                    .step_by(SS)
+                    .collect::<Vec<_>>()
+            );
+            let Report::Headers(report) = result else {
+                panic!()
+            };
+            assert_eq!(report.filesystem, name);
+            assert_eq!(report.identical, Some(primary));
+            assert_eq!(report.primary.valid, primary);
+            let other = report.backup.unwrap();
+            assert!(other.valid);
+            assert_eq!(other.offset, backup as u64);
+            assert_eq!(fs::read(&src)?, bytes);
+        }
+    }
+    Ok(())
+}
+
 fn success(input: &[u8], original: &[u8], ss: usize, description: &str) {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("disk");

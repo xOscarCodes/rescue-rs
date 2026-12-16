@@ -427,7 +427,7 @@ fn luks(b: &[u8], budget: &mut Probes) -> Option<(&'static str, u64)> {
     }
 }
 
-pub(super) fn hfs(b: &[u8]) -> Option<(&'static str, u64)> {
+pub(crate) fn hfs(b: &[u8]) -> Option<(&'static str, u64)> {
     match &b[..2] {
         b"BD" => {
             let count = be16(b, 18);

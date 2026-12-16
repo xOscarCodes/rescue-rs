@@ -389,6 +389,7 @@ pub fn save_backup(
         destination,
         sector,
         super::Architecture::Auto,
+        u64::MAX,
         cancel,
     )
 }
@@ -398,6 +399,7 @@ pub(crate) fn save_backup_in(
     destination: &Path,
     sector: u32,
     arch: super::Architecture,
+    max_bytes: u64,
     cancel: &Cancel,
 ) -> io::Result<String> {
     let ss = sector_size(sector)?;
@@ -426,6 +428,9 @@ pub(crate) fn save_backup_in(
         return Err(invalid(
             "partition log exceeds TestDisk's 5120-byte input buffer",
         ));
+    }
+    if log.len() as u64 > max_bytes {
+        return Err(invalid("partition log exceeds output byte limit"));
     }
     let mut out = filesystem::stage(destination)?;
     out.write_all(&log)?;

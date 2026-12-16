@@ -614,6 +614,60 @@ impl Volume<'_> {
     }
 }
 
+pub(crate) struct BootStatus {
+    pub filesystem: &'static str,
+    pub primary_valid: bool,
+    pub backup: Option<(u64, bool)>,
+}
+
+// Inspect both sides without selecting a repair donor. Use the same
+// independent metadata checks even if just one boot copy survives.
+pub(crate) fn inspect(
+    source: &Snapshot,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<BootStatus> {
+    let volume = Volume::open(source, base, length, sector, cancel)?;
+    let copies = volume.copies()?;
+    let (record, both) = match copies.as_slice() {
+        [one] => (one, false),
+        [a, b] if a.kind == b.kind && a.at == b.other && b.at == a.other => (a, true),
+        [] => {
+            // FAT12/16 has only one boot sector and a fixed-size root.
+            let mut b = [0; 512];
+            volume.disk.read_at(0, &mut b)?;
+            if let Some((filesystem @ ("FAT12" | "FAT16"), size)) = crate::disk::filesystem(&b)
+                && size == length
+                && signed(&b)
+                && le16(&b, 11) == volume.sector
+                && le16(&b, 17) > 0
+                && le16(&b, 22) > 0
+                && volume.matches_offset(le32(&b, 28))
+            {
+                return Ok(BootStatus {
+                    filesystem,
+                    primary_valid: true,
+                    backup: None,
+                });
+            }
+            return Err(invalid(
+                "no supported boot record validates in the selected volume",
+            ));
+        }
+        _ => return Err(invalid("conflicting volume boot records")),
+    };
+    Ok(BootStatus {
+        filesystem: record.name(),
+        primary_valid: both || record.at == 0,
+        backup: Some((
+            record.at.max(record.other) * volume.sector,
+            both || record.at != 0,
+        )),
+    })
+}
+
 /// Share repair's donor checks with read-only filesystem access. Select
 /// only a unique backup. Never fall through to another filesystem probe.
 pub(crate) fn from_backup(

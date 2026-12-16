@@ -1,9 +1,15 @@
 //! Parse one TestDisk /cmd operation without accessing an image or destination.
 mod execute;
+mod headers;
+mod image;
+mod superblock;
 use crate::invalid;
 pub use execute::{Event, Report};
+pub use headers::{Header, HeaderReport};
+pub use image::ImageReport;
 use serde::Serialize;
 use std::io;
+pub use superblock::SuperblockHit;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Command {
@@ -37,6 +43,13 @@ pub enum Operation {
     },
     Undelete {
         allundelete: bool,
+    },
+    Copy,
+    Boot {
+        dump: bool,
+    },
+    Superblock {
+        dump: bool,
     },
 }
 
@@ -76,13 +89,28 @@ fn advanced(words: &[&str]) -> io::Result<Operation> {
     let mut fullpathname = false;
     let mut filecopy = false;
     let flags = match words {
+        ["copy"] => return Ok(Operation::Copy),
+        ["boot"] | ["boot", "dump"] => {
+            return Ok(Operation::Boot {
+                dump: words.len() == 2,
+            });
+        }
+        ["superblock"] | ["superblock", "dump"] => {
+            return Ok(Operation::Superblock {
+                dump: words.len() == 2,
+            });
+        }
         ["undelete"] | ["undelete", "allundelete"] => {
             return Ok(Operation::Undelete {
                 allundelete: words.len() == 2,
             });
         }
         ["list", flags @ ..] => flags,
-        _ => return Err(invalid("expected list or undelete with supported options")),
+        _ => {
+            return Err(invalid(
+                "expected boot, superblock, copy, list or undelete with supported options",
+            ));
+        }
     };
     for flag in flags {
         match *flag {
@@ -257,7 +285,13 @@ mod tests {
             "analyse,search,write",
             "delete",
             "mbr_code",
-            "advanced,1,boot",
+            "advanced,1,boot,write",
+            "advanced,1,boot,backupntfs",
+            "advanced,1,boot,dump,originalfat",
+            "advanced,1,superblock,backuphfsp",
+            "advanced,1,superblock,dump,write",
+            "advanced,1,copy,image.dd",
+            "advanced,1,copy,copy",
             "advanced,list,filecopy,/tmp/out",
             "advanced,list,recursive;id",
             "advanced,undelete,allundelete,write",

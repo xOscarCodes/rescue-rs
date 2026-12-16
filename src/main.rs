@@ -150,9 +150,9 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
-    /// Run a supported read-only TestDisk /cmd analysis, list or undelete query.
+    /// Run a TestDisk analysis, boot, superblock, list or undelete query.
     Testdisk(TestdiskArgs),
-    /// Run a TestDisk backup, filecopy or allundelete command into a fresh destination.
+    /// Export a TestDisk backup, partition image (copy), filecopy or allundelete to a fresh destination.
     TestdiskCopy {
         #[command(flatten)]
         args: TestdiskArgs,
@@ -843,7 +843,60 @@ fn run_testdisk(
     let mut written = 0u64;
     let mut count = 0u64;
     let mut last = None;
+    let bar = if !quiet && !json && matches!(parsed.operation, Operation::Copy) {
+        ProgressBar::new(0).with_style(
+            ProgressStyle::with_template("{bytes}/{total_bytes} {bytes_per_sec}").unwrap(),
+        )
+    } else {
+        ProgressBar::hidden()
+    };
     let result = parsed.execute(&args.image, dest, files, bytes, cancel, |row| match row {
+        Event::Progress { bytes, total } => {
+            bar.set_length(total);
+            bar.set_position(bytes);
+            if json
+                && !quiet
+                && (bytes == total
+                    || last.is_none_or(|t: std::time::Instant| t.elapsed().as_millis() >= 200))
+            {
+                line(
+                    out,
+                    &json!({"event":"progress","data":{"bytes":bytes,"total":total}}),
+                )?;
+                last = Some(std::time::Instant::now());
+            }
+            Ok(())
+        }
+        Event::Superblock(hit) => {
+            if json {
+                line(out, &hit)
+            } else {
+                writeln!(
+                    out,
+                    "{} superblock found at sector {} (block={}, blocksize={}), image byte {}",
+                    hit.record.filesystem,
+                    hit.sector,
+                    hit.record.block,
+                    hit.record.block_size,
+                    hit.record.offset
+                )
+            }
+        }
+        Event::Dump { offset, hex } => {
+            if json {
+                line(out, &json!({"offset":offset,"hex":hex}))
+            } else {
+                for (i, bytes) in hex.as_bytes().chunks(32).enumerate() {
+                    writeln!(
+                        out,
+                        "{:016x}  {}",
+                        offset + (16 * i) as u64,
+                        String::from_utf8_lossy(bytes)
+                    )?;
+                }
+                Ok(())
+            }
+        }
         Event::Listed(entry) => {
             if json {
                 line(out, &entry)
@@ -890,8 +943,51 @@ fn run_testdisk(
                 )
             }
         }
-    })?;
-    match result {
+    });
+    bar.finish_and_clear();
+    match result? {
+        Report::Imaged(image) => {
+            if json {
+                line(out, &json!({"event":"summary","data":image}))
+            } else {
+                writeln!(
+                    out,
+                    "Saved {} bytes from image byte {}, SHA-256 {}",
+                    image.bytes, image.offset, image.sha256
+                )
+            }
+        }
+        Report::Superblocks { found } => {
+            if json {
+                line(out, &json!({"event":"summary","data":{"found":found}}))
+            } else {
+                writeln!(out, "{found} superblocks")
+            }
+        }
+        Report::Headers(status) => {
+            if json {
+                line(out, &json!({"event":"summary","data":status}))
+            } else {
+                let state = |valid| if valid { "OK" } else { "Bad" };
+                writeln!(
+                    out,
+                    "{} primary at byte {}  {}",
+                    status.filesystem,
+                    status.primary.offset,
+                    state(status.primary.valid)
+                )?;
+                if let (Some(backup), Some(same)) = (status.backup, status.identical) {
+                    writeln!(
+                        out,
+                        "Backup at byte {}  {}",
+                        backup.offset,
+                        state(backup.valid)
+                    )?;
+                    writeln!(out, "Copies {}", if same { "match" } else { "differ" })?;
+                }
+                Ok(())
+            }
+        }
         Report::Layout {
             layout,
             backup_sha256: Some(hash),

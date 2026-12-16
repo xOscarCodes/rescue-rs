@@ -24,6 +24,7 @@ pub use architecture::{
 };
 pub(crate) use backup::save_backup_in;
 pub use backup::{BackupSummary, backup_index, load_backup, save_backup, save_headers};
+pub(crate) use legacy::hfs as hfs_header;
 
 const MAX_PARTS: usize = 4096;
 const PROTECTIVE: &str = "protective MBR";
@@ -680,6 +681,28 @@ pub(crate) fn inspect_in(
     }
     snapshot.check()?;
     Ok(l)
+}
+
+// TestDisk advanced commands select an original data slot. Leave filesystem
+// probing to the caller, after restricting the snapshot to that slot.
+pub(crate) fn advanced_layout_in(
+    snapshot: &Snapshot,
+    sector: u32,
+    architecture: Architecture,
+    cancel: &Cancel,
+) -> io::Result<Layout> {
+    let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
+    let mut layout = tables_as(
+        &view,
+        sector,
+        sector_size(sector)?,
+        architecture,
+        TableUse::Inspect,
+    )?;
+    layout.partitions.retain(|p| p.source != PROTECTIVE);
+    cancel.check()?;
+    snapshot.check()?;
+    Ok(layout)
 }
 
 // Keep the slot, active flag and extended-container records for backup

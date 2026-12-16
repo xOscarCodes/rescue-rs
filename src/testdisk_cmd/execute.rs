@@ -1,6 +1,8 @@
-use super::{Command, Operation};
+use super::{
+    Command, HeaderReport, ImageReport, Operation, SuperblockHit, headers, image, superblock,
+};
 use crate::{
-    Cancel,
+    Cancel, View,
     disk::{self, Architecture, Layout},
     filesystem::{self, CopyOptions, CopyRecord, CopySummary, Entry},
     invalid,
@@ -8,11 +10,14 @@ use crate::{
 };
 use std::{io, path::Path};
 
-/// One row of a listing or a verified copy manifest.
+/// One output record, header dump fragment or partition image progress update.
 #[derive(Debug)]
 pub enum Event {
     Listed(Entry),
     Copied(CopyRecord),
+    Progress { bytes: u64, total: u64 },
+    Superblock(SuperblockHit),
+    Dump { offset: u64, hex: String },
 }
 
 /// Completion information. The partition log digest is present only for
@@ -27,6 +32,11 @@ pub enum Report {
         entries: u64,
     },
     Copied(CopySummary),
+    Imaged(ImageReport),
+    Superblocks {
+        found: u64,
+    },
+    Headers(HeaderReport),
 }
 
 impl Command {
@@ -36,6 +46,8 @@ impl Command {
             Operation::Analyse { backup, .. } => backup,
             Operation::List { filecopy, .. } => filecopy,
             Operation::Undelete { allundelete } => allundelete,
+            Operation::Copy => true,
+            Operation::Boot { .. } | Operation::Superblock { .. } => false,
         }
     }
 
@@ -54,16 +66,28 @@ impl Command {
     ) -> io::Result<Report> {
         if self.needs_output() != destination.is_some() {
             return Err(invalid(
-                "use a new output only for backup, filecopy or allundelete",
+                "use a new output only for backup, copy, filecopy or allundelete",
             ));
+        }
+        if max_files == 0
+            && matches!(
+                self.operation,
+                Operation::Copy | Operation::Analyse { backup: true, .. }
+            )
+        {
+            return Err(invalid("file limit does not allow a new output file"));
         }
         cancel.check()?;
         let snapshot = Snapshot::open(image)?;
         let architecture = Architecture::from_name(self.scheme.as_deref())?;
         let geom = self.geometry;
         let sector = geom.sector_size.unwrap_or(512);
-        let deep = matches!(self.operation, Operation::Analyse { deep: true, .. });
-        let mut layout = disk::inspect_in(&snapshot, sector, deep, architecture, cancel)?;
+        let mut layout = match self.operation {
+            Operation::Analyse { deep, .. } => {
+                disk::inspect_in(&snapshot, sector, deep, architecture, cancel)?
+            }
+            _ => disk::advanced_layout_in(&snapshot, sector, architecture, cancel)?,
+        };
         if geom.heads.is_some() || geom.sectors.is_some() || geom.cylinders.is_some() {
             layout.set_geometry(geom.heads.unwrap_or(255), geom.sectors.unwrap_or(63))?;
             if let Some(requested) = geom.cylinders
@@ -76,7 +100,9 @@ impl Command {
         }
         if let Operation::Analyse { .. } = self.operation {
             let backup_sha256 = destination
-                .map(|path| disk::save_backup_in(&snapshot, path, sector, architecture, cancel))
+                .map(|path| {
+                    disk::save_backup_in(&snapshot, path, sector, architecture, max_bytes, cancel)
+                })
                 .transpose()?;
             return Ok(Report::Layout {
                 layout,
@@ -103,6 +129,43 @@ impl Command {
             },
         };
         let volume = snapshot.within(base, size)?;
+        let view = View::new(&volume.file, base, size, cancel)?;
+        let mut header_event = |event| {
+            cancel.check()?;
+            visit(event)
+        };
+        match self.operation {
+            Operation::Copy => {
+                let path = destination.ok_or_else(|| invalid("missing output file"))?;
+                if size > max_bytes {
+                    return Err(invalid("partition image exceeds output byte limit"));
+                }
+                return image::copy(&volume, &view, base, path, cancel, visit).map(Report::Imaged);
+            }
+            Operation::Boot { dump } => {
+                let status = crate::boot::inspect(&volume, base, size, sector, cancel)?;
+                let report = headers::boot(&view, base, sector, status, dump, header_event)?;
+                cancel.check()?;
+                volume.check()?;
+                return Ok(Report::Headers(report));
+            }
+            Operation::Superblock { dump } => {
+                let report =
+                    if let Some(report) = headers::hfs(&view, base, dump, &mut header_event)? {
+                        Report::Headers(report)
+                    } else {
+                        if dump {
+                            return Err(invalid("superblock,dump needs a recognizable HFS header"));
+                        }
+                        let found = superblock::search(&view, base, visit)?;
+                        Report::Superblocks { found }
+                    };
+                cancel.check()?;
+                volume.check()?;
+                return Ok(report);
+            }
+            _ => (),
+        }
         let reader = filesystem::detect_in(&volume, base, cancel)?;
         let undelete = matches!(self.operation, Operation::Undelete { .. });
         if let Some(path) = destination {

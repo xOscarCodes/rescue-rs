@@ -383,6 +383,10 @@ fn testdisk_script_scope_is_enforced_before_the_first_write() {
     assert_eq!(result["records"][0]["chs"]["start_lba"], 32);
     let backup = json!({"image":"master.dd","script":"partition_i386,analyse,backup"});
     ro.call("testdisk", backup.clone(), true);
+    let copy = json!({"image":"master.dd","script":"partition_i386,advanced,1,copy"});
+    ro.call("testdisk", copy.clone(), true);
+    let search = json!({"image":"master.dd","script":"partition_i386,advanced,1,superblock"});
+    assert_eq!(ro.call("testdisk", search, false)["summary"]["found"], 0);
     assert!(
         !ro.request("tools/list", json!({}))["tools"]
             .as_array()
@@ -393,6 +397,7 @@ fn testdisk_script_scope_is_enforced_before_the_first_write() {
     let mut rw = Client::start(tmp.path(), true);
     for script in [
         "partition_i386,analyse",
+        "partition_i386,advanced,1,superblock",
         "analyse,backup,write",
         "advanced,1,list,filecopy,write",
         "partition_none,delete",
@@ -404,6 +409,20 @@ fn testdisk_script_scope_is_enforced_before_the_first_write() {
         );
     }
     assert!(!tmp.path().join("out/layout.log").exists());
+    let mut copy = copy;
+    copy["output"] = "part.dd".into();
+    copy["max_output_bytes"] = 255999.into();
+    rw.call("testdisk_copy", copy.clone(), true);
+    assert!(!tmp.path().join("out/part.dd").exists());
+    copy["max_output_bytes"] = 256000.into();
+    let imaged = rw.call("testdisk_copy", copy, false);
+    assert_eq!(imaged["summary"]["bytes"], 256000);
+    assert_eq!(imaged["summary"]["offset"], 32 * 512);
+    assert_eq!(imaged["progress"]["bytes"], 256000);
+    assert_eq!(
+        fs::read(tmp.path().join("out/part.dd")).unwrap(),
+        table[32 * 512..532 * 512]
+    );
     let mut args = backup;
     args["output"] = "layout.log".into();
     let saved = rw.call("testdisk_copy", args.clone(), false);

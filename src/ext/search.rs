@@ -258,6 +258,23 @@ fn read(v: &View<'_>, at: u64) -> io::Result<Raw> {
     Ok(sb)
 }
 
+// Validate a single TestDisk candidate independently of the primary copy.
+// The on-disk group number saturates on very large volumes.
+pub(crate) fn superblock_at(v: &View<'_>, base: u64, at: u64) -> io::Result<Option<Superblock>> {
+    let sb = read(v, at)?;
+    if le16(&sb, 58) & !3 != 0 {
+        return Ok(None);
+    }
+    Ok(Geometry::parse(&sb, at, v.len()).map(|layout| {
+        let group = if at == PRIMARY {
+            0
+        } else {
+            (at / layout.bs - layout.first) / layout.bpg
+        };
+        layout.describe(&sb, base, at, group)
+    }))
+}
+
 // A missing primary gives us no block size, group size or sparse layout.
 // Probe common first and later sparse copies before resorting to a linear
 // search for custom group sizes and nonstandard sparse_super2 locations.
