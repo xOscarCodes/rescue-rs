@@ -238,3 +238,54 @@ fn cancelled_training_and_verification_do_not_publish() {
         .unwrap();
     assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
 }
+
+#[test]
+fn mbr_and_partition_log_operations_remain_scoped_to_copies() -> std::io::Result<()> {
+    let temp = dirs();
+    let root = temp.path();
+    let mut image = vec![0; 1024 * 1024];
+    image[446] = 0x80;
+    image[450] = 0x83;
+    image[454..458].copy_from_slice(&16u32.to_le_bytes());
+    image[458..462].copy_from_slice(&1000u32.to_le_bytes());
+    image[510..512].copy_from_slice(&[0x55, 0xaa]);
+    fs::write(root.join("src/disk.dd"), &image)?;
+    let mut c = Client::start(root, true);
+    for (op, output) in [
+        ("save_backup", "backup.log"),
+        ("save_headers", "header.log"),
+        ("clear_mbr", "empty.dd"),
+        ("restore_mbr_code", "boot.dd"),
+    ] {
+        let r = c.call(op, json!({"image":"disk.dd","output":output}), false);
+        if op.starts_with("save_") {
+            use sha2::{Digest, Sha256};
+            let expected = Sha256::digest(fs::read(root.join("out").join(output))?);
+            assert_eq!(r["records"][0]["sha256"], format!("{expected:x}"));
+        } else {
+            assert!(
+                r["records"][0]["action"]
+                    .as_str()
+                    .unwrap()
+                    .contains("new image copy")
+            );
+        }
+        assert!(root.join("out").join(output).is_file());
+    }
+    let records = c.call(
+        "backup_index",
+        json!({"backup":"@output/backup.log"}),
+        false,
+    );
+    assert_eq!(records["records"][0]["partitions"], 1);
+    let ret = c.call(
+        "load_backup",
+        json!({"image":"@output/empty.dd","backup":"@output/backup.log","entry":1}),
+        false,
+    );
+    assert_eq!(ret["records"][0]["offset"], 8192);
+    assert_eq!(fs::read(root.join("out/empty.dd"))?[446..510], [0; 64]);
+    assert_eq!(fs::read(root.join("out/boot.dd"))?[440..], image[440..]);
+    assert_eq!(fs::read(root.join("src/disk.dd"))?, image);
+    Ok(())
+}

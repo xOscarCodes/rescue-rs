@@ -159,6 +159,10 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
+    /// Clear only the partition slots of a legacy MBR in a new raw copy.
+    ClearMbr(SaveDisk),
+    /// Restore the TestDisk BIOS bootstrap in a new raw copy of a legacy MBR image.
+    RestoreMbrCode(SaveDisk),
     /// Save the current partition table to a new TestDisk backup.log.
     SaveBackup(SaveDisk),
     /// Save TestDisk header.log records, including 128 KiB of each volume.
@@ -884,6 +888,16 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
         } => {
             show_layout(out, json, disk::inspect(&image, sector_size, deep, cancel)?)?;
         }
+        ClearMbr(d) => action(
+            out,
+            json,
+            disk::clear_mbr(&d.image, &d.dst.output, d.sector_size, cancel)?,
+        )?,
+        RestoreMbrCode(d) => action(
+            out,
+            json,
+            disk::restore_mbr_code(&d.image, &d.dst.output, d.sector_size, cancel)?,
+        )?,
         SaveBackup(d) => digest(
             out,
             json,
@@ -1118,11 +1132,15 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             volume: v,
             length,
             sector_size,
-        }) => action(
-            out,
-            json,
-            rescue::boot::compare_fat(&v.image, v.offset, length, sector_size, cancel)?,
-        )?,
+        }) => {
+            let (message, can_repair) =
+                rescue::boot::compare_fat_report(&v.image, v.offset, length, sector_size, cancel)?;
+            if json {
+                line(out, &json!({"action":message,"can_repair":can_repair}))?
+            } else {
+                writeln!(out, "{message}")?
+            }
+        }
         RepairFat(CopyVolume {
             bounds:
                 Bounds {

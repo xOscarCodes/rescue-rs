@@ -114,7 +114,7 @@ pub(super) fn build(writes: bool) -> Tools {
                 Kind::Number => num(),
                 Kind::Numbers => json!({"type":"array","items":num(),"minItems":1,"maxItems":515}),
                 Kind::Names => {
-                    json!({"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":512})
+                    json!({"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":515})
                 }
                 Kind::Scheme => json!({"type":"string","enum":["mbr","gpt"]}),
                 Kind::Map => {
@@ -264,7 +264,7 @@ impl Tool {
                     .join(",")
                     .into(),
                 Kind::Names => {
-                    let names = array(v, 512)?
+                    let names = array(v, 515)?
                         .iter()
                         .map(text)
                         .collect::<Result<Vec<_>, _>>()?;

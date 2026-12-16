@@ -279,8 +279,12 @@ pub fn compare_fat_report(
     }
     Ok((
         format!(
-            "FAT{} table 1 at byte {a} {}, table 2 at byte {b} {}, {} differing sectors, {advice}",
-            c.fat.bits, status[0], status[1], c.differences
+            "FAT{} table 1 at byte {a} {}, table 2 at byte {b} {}, {} differing sector{}, {advice}",
+            c.fat.bits,
+            status[0],
+            status[1],
+            c.differences,
+            if c.differences == 1 { "" } else { "s" }
         ),
         donor.is_some(),
     ))
@@ -308,12 +312,13 @@ pub fn repair_fat(
         verify(staged, c.fat, good)
     })?;
     Ok(format!(
-        "Restored FAT{} table {} at byte {} from table {} ({} differing sectors)",
+        "Restored FAT{} table {} at byte {} from table {} ({} differing sector{})",
         c.fat.bits,
         2 - donor,
         base + offset,
         donor + 1,
-        c.differences
+        c.differences,
+        if c.differences == 1 { "" } else { "s" }
     ))
 }
 
