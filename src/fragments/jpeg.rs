@@ -412,6 +412,12 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             }
         }
     }
+    // A fragmented coding table may fail before the first checkpoint.
+    // Retain the ordinary contiguous fallback for headers this decoder
+    // cannot handle, but still allow a fully validated multi-run repair.
+    if s.found.is_none() && s.max > 2 * s.block {
+        chain::search(s)?;
+    }
     Ok(())
 }
 

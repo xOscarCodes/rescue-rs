@@ -199,13 +199,13 @@ pub(crate) fn search(
             return Ok(());
         }
         match key {
-            "jpg" => jpeg::search(&mut s),
+            "jpg" => return jpeg::search(&mut s),
             "png" | "ogg" => pages::search(&mut s),
             "gz" => archives::gzip(&mut s),
             "zip" => archives::zip(&mut s),
             _ => Ok(()),
         }?;
-        if s.found.is_none() && s.max > 2 * block && (key != "jpg" || !s.keep_original) {
+        if s.found.is_none() && s.max > 2 * block {
             chain::search(&mut s)?;
         }
         Ok(())
