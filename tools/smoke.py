@@ -79,3 +79,20 @@ with tempfile.TemporaryDirectory() as directory:
         hit = run("scan", "cache.dd", "--extended", "--formats", "pyc")[0]["data"]
         assert (hit["offset"], hit["size"], hit["integrity"]) == (6, len(code), "structural")
         print("CPython cache boundary passed.")
+
+    source_sample = Path(__file__).resolve().parents[1] / "examples" / "sample"
+    truth = json.loads((source_sample / "expected.json").read_bytes())
+    packed = gzip.decompress((source_sample / "image.dd.gz").read_bytes())
+    (root / "demo.dd").write_bytes(packed)
+    recovered = run("recover", "demo.dd", "-o", "demo-files", "--threads", "4")
+    hits = [item["data"] for item in recovered if item["event"] == "found"]
+    assert len(hits) == len(truth) == 13
+    for hit, (offset, ext, size, digest) in zip(hits, truth):
+        if ext == "tar":
+            # The final 7680 optional padding bytes are outside the carve.
+            size = 2560
+            digest = "ba36d9747e93d9be6b16fbe82bb2951a30d26b3dd48a361a0bea3ad17e28d975"
+        assert (hit["offset"], hit["size"], hit["sha256"]) == (offset, size, digest)
+        assert (root / "demo-files" / hit["filename"]).read_bytes() == packed[offset:offset + size]
+    assert run("verify", "demo-files")[0]["completed"]
+    print("All 13 release sample files recovered and verified.")

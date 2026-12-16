@@ -47,7 +47,7 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 | Reconstruct a partition table | `repair-gpt` from the surviving valid GPT or `rebuild` from selected volume starts | Both write a full image copy. Review the new table before relying on it. |
 | Restore a [volume boot record](docs/boot.md) | `repair-boot` for FAT32, exFAT or NTFS | One intact record and the exact volume bounds are required. |
 
-Run `rescue formats` for 178 default keys and `rescue formats --extended` for all 346. Extended search includes 57 keys with mixed coverage and 108 that rely on estimated endings. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
+Run `rescue formats` for 178 default keys and `rescue formats --extended` for all 346. Extended search includes 66 keys with mixed coverage and 99 that rely on estimated endings. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
 
 ## Optional desktop
 

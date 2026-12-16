@@ -57,11 +57,13 @@ jobs:
       - run: cargo build --locked --release
       - name: Build webview assets
         working-directory: desktop
+        shell: bash
         run: |
           npm ci
           npm run build
       - name: Desktop backend tests
         working-directory: desktop
+        shell: bash
         run: |
           cargo fmt --all --check
           cargo clippy --locked --all-targets -- -D warnings

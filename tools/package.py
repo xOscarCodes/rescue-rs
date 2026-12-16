@@ -59,7 +59,10 @@ def extras(kit, arches, start):
     dest = kit / "Sample"
     dest.mkdir()
     data = gzip.decompress((sample / "image.dd.gz").read_bytes())
-    for offset, ext, size, digest in json.loads((sample / "expected.json").read_bytes()):
+    records = json.loads((sample / "expected.json").read_bytes())
+    if len(data) != 16 << 20 or len(records) != 13:
+        raise ValueError("unexpected sample image or index")
+    for offset, ext, size, digest in records:
         if hashlib.sha256(data[offset:offset + size]).hexdigest() != digest:
             raise ValueError(f"sample mismatch for {ext}")
     (dest / "image.dd").write_bytes(data)

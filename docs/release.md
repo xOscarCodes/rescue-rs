@@ -14,7 +14,7 @@ Each archive includes the desktop app, CLI, sample, guide, dependency notices an
 
 - Search across gaps and reordered runs in supported PNG, Ogg, JPEG, gzip and ZIP files. Use the CLI’s `assemble` command for a known range map or for testing permutations of up to eight pieces.
 - Replay supported internal ext3/ext4 and HFS+/HFSX journals into a **new raw image**. The original stays read-only.
-- Recover ZIP64, streamed Matroska and WebM, free-format MP3 and NES 2.0 variants. Additional structural readers measure selected archives, databases, camera images, virtual disks, documents, game saves and Python bytecode.
+- Recover ZIP64, streamed Matroska and WebM, free-format MP3 and NES 2.0 variants. Additional structural readers measure selected archives, databases, camera images, virtual disks, documents, game saves and Python bytecode. Of 346 selectable keys, 181 use only boundary checks, 66 combine boundary checks and estimates, and 99 still rely on estimates.
 - Native builds exercise the Rust suites, recovery and verification, then launch the Tauri app and query both format catalogs on all four hosts.
 
 ### Limits

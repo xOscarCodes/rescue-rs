@@ -30,16 +30,20 @@ python3 tools/smoke.py
 (cd desktop && npm ci && npm run build)
 cargo test --locked --manifest-path desktop/Cargo.toml
 cargo build --locked --release --manifest-path desktop/Cargo.toml
+python3 tools/check_ui.py
 ```
 
-On Linux, install `mkfs.fat`, `mkfs.exfat` with sector-size support, `mkntfs` `ntfscp`, e2fsprogs and CPython 3.12 on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. The `--no-default-features` configuration exercises the library separately. These test sets overlap.
+On Linux, install `mkfs.fat`, `mkfs.exfat` with sector-size support, `mkntfs`, `ntfscp`, e2fsprogs and CPython 3.12 on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. The `--no-default-features` configuration exercises the library separately. These test sets overlap.
+
+In the 0.3.0 Linux run, 352 tests passed with the optional fixtures enabled. The library-only configuration passed 338 tests with five optional tests skipped. Seven desktop backend tests passed. The packaged CLI test checks all 13 sample outputs, including the shorter TAR without optional padding, and verifies the manifest.
 
 ## What the tests exercise
 
 - Image acquisition with simulated short reads, media errors, sector substitution, cancellation and interrupted-copy checks. Compressed E01, Ex01 and S01 inputs include a split E01 set, exact decoded bytes and a missing-segment failure.
 - Byte-exact recovery across chunks with one or multiple workers, a sparse range crossing 4 GiB, embedded files, corrupt checksums, false positives, output limits, cancellation, path collisions and changed source metadata.
 - An automatically recovered PNG split across 128 runs, reordered pieces, ambiguous mappings, free-space scans and verification of saved ranges. Explicit maps cover non-aligned fragments and digest-guided permutations. The release smoke test reconstructs a split gzip payload, changes a saved file and checks that verification fails.
-- Journal replay on new images, including committed and incomplete transactions, revoked blocks, circular logs, checksums and source preservation. Linux comparisons use `e2fsck -E journal_only` on six ext configurations. A [desktop ext4 test](journal.png) produced the same bytes as the CLI and passed `e2fsck -fn`.\n- GPT checksums, MBR and GPT reconstruction, boot records, legacy labels, named and deleted records, compressed and sparse data, file forks and allocation chains. A separate HFS+ image generated with xorriso yielded 201 byte-identical regular files. The symbolic link was skipped.
+- Journal replay on new images, including committed and incomplete transactions, revoked blocks, circular logs, checksums and source preservation. Linux comparisons use `e2fsck -E journal_only` on six ext configurations. A [desktop ext4 test](journal.png) produced the same bytes as the CLI and passed `e2fsck -fn`.
+- GPT checksums, MBR and GPT reconstruction, boot records, legacy labels, named and deleted records, compressed and sparse data, file forks and allocation chains. A separate HFS+ image generated with xorriso yielded 201 byte-identical regular files. The symbolic link was skipped.
 - A Linux AddressSanitizer [libFuzzer smoke run](../fuzz/README.md) completed 12,000 executions with 4 KiB maximum input size, seed 326493 and the included signature dictionary. No crash, timeout or invariant failure occurred. This run cannot establish exhaustive safety.
 
 The desktop ran on a virtual Linux display at [1100 × 760](desktop.png) and [800 × 600](desktop-small.png). Automated interaction selected an image and a destination, started recovery, verified all 13 saved files and opened a [FAT directory with live and deleted entries](browser.png). Tests used an isolated GTK/WebKit installation with a relocated helper path. GTK logged widget event warnings during scripted picker interactions. All selections and verification completed.
