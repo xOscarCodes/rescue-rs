@@ -214,3 +214,30 @@ fn listing(prefix: &[OsString], tail: &[OsString]) -> Parsed {
     ]);
     Ok((Cli::parse_from(argv), save))
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn listing_and_backup_preserve_non_utf8_operands() {
+    use super::Command;
+    use std::os::unix::ffi::OsStringExt;
+    let image = OsString::from_vec(b"disk-\xff".to_vec());
+    let table = OsString::from_vec(b"table-\xfe".to_vec());
+    let (list, save) = command_line(vec![
+        "rescue".into(),
+        "-l".into(),
+        "/backup".into(),
+        "-o".into(),
+        table.clone(),
+        image.clone(),
+    ])
+    .unwrap();
+    let Command::Inspect { image: listed, .. } = list.command else {
+        panic!("expected inspect")
+    };
+    let Command::SaveBackup(plan) = save.unwrap().command else {
+        panic!("expected save-backup")
+    };
+    assert_eq!(listed, image);
+    assert_eq!(plan.image, image);
+    assert_eq!(plan.dst.output, table);
+}

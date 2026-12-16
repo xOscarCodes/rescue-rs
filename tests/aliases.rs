@@ -201,15 +201,32 @@ fn compare_native_aliases() {
     assert_eq!(fs::read_dir(dir).unwrap().count(), 5);
 }
 
-#[cfg(unix)]
+#[test]
+fn unicode_image_and_export_paths() {
+    export_paths(
+        Path::new("données 検査.img"),
+        Path::new("résultat 試験.log"),
+    );
+}
+
+// APFS rejects invalid UTF-8 at rename. The Unix parser test exercises
+// the raw bytes on Apple systems without requiring disk support.
+#[cfg(all(unix, not(target_vendor = "apple")))]
 #[test]
 fn non_utf8_image_and_export_paths() {
-    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    export_paths(
+        Path::new(OsStr::from_bytes(b"disk-\xff")),
+        Path::new(OsStr::from_bytes(b"table-\xfe")),
+    );
+}
+
+fn export_paths(image_name: &Path, table_name: &Path) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    fixture(dir);
-    let image = dir.join(OsString::from_vec(b"disk-\xff".to_vec()));
-    let table = dir.join(OsString::from_vec(b"table-\xfe".to_vec()));
+    let original = fixture(dir);
+    let image = dir.join(image_name);
+    let table = dir.join(table_name);
     fs::rename(dir.join("disk.img"), &image).unwrap();
     let out = Command::new(RESCUE)
         .current_dir(dir)
@@ -220,6 +237,7 @@ fn non_utf8_image_and_export_paths() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     assert!(fs::read_to_string(table).unwrap().contains("Id=83, P"));
+    assert!(fs::read(image).unwrap() == original);
 }
 
 #[test]
