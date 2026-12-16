@@ -211,3 +211,10 @@ dialog .row h2, .row label { margin: 0 }
 #tree .notice { white-space: pre-line }
 #treeStatus { font-variant-numeric: tabular-nums }
 #treeStatus:empty { display: none }
+
+#partialFile { width: min(490px, 95vw) }
+#partialPath { color: #172e33; font-weight: 600; white-space: pre-wrap; unicode-bidi: plaintext }
+#partialInfo { font-variant-numeric: tabular-nums }
+#savePartial { width: auto }
+.loss { background: #fdf1d9; color: #785018; padding: 11px 13px; border-radius: 8px }
+.partialLink { color: #935500 }

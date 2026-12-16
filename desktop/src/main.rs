@@ -3,6 +3,9 @@
 
 mod browse;
 mod journal;
+#[cfg(test)]
+#[path = "../../tests/common/ntfs.rs"]
+mod ntfs_image;
 mod volume;
 
 use rescue::{Cancel, Event, Finding, Options, Stats, Verification, disk};

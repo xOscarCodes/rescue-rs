@@ -254,8 +254,7 @@ fn unsupported_metadata_does_not_create_a_copy() {
     }
 }
 
-#[path = "../../../tests/common/ntfs.rs"]
-mod ntfs_image;
+use crate::ntfs_image;
 
 #[test]
 fn ntfs_workflows_recheck_bounds_and_restore_damaged_metadata() {

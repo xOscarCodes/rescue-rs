@@ -5,12 +5,18 @@ import { copyFiles } from "./tree";
 type Boot = { offset: string; length: string; sector: number };
 let backup: Boot | null = null;
 
+type Estimate = { percent: number; lost_bytes: string };
 type Entry = {
   id: string; path: string; size: string;
-  directory: boolean; deleted: boolean; recoverable: boolean;
+  directory: boolean; deleted: boolean;
+  mode: "strict" | "partial_ntfs" | null;
+  estimate: Estimate | null;
 };
 type Page = { filesystem: string | null; base: string; rows: Entry[]; total: number; has_more: boolean };
-type Saved = { destination: string; sha256: string };
+type Saved = {
+  destination: string; sha256: string;
+  partial: (Estimate & { id: string; size: string }) | null;
+};
 
 const entries = get<HTMLTableSectionElement>("#entries");
 const search = input("search");
@@ -43,14 +49,36 @@ function work(message: string, operation: () => Promise<void>) {
   });
 }
 
-function extract(id: string) {
+function extract(id: string, mode: "strict" | "partial_ntfs") {
   return work("Saving file…", async () => {
-    const saved = await invoke<Saved | null>("extract", { id });
+    const saved = await invoke<Saved | null>("extract", { id, mode });
     if (!saved) return;
-    text("#savedPath", saved.destination);
+    const p = saved.partial;
+    text("#saved-title", p ? "Partial file saved" : "File saved");
+    text("#savedPath", display(saved.destination));
+    get("#savedLoss").hidden = !p;
+    if (p) text("#savedLoss", [
+      "NTFS stream " + p.id + " · " + p.percent + "% estimated cluster availability",
+      p.lost_bytes + " of " + p.size + " bytes replaced with zeros."
+    ].join("\n"));
     text("#digest", saved.sha256);
     dialog("saved").showModal();
   });
+}
+
+function reviewPartial(entry: Entry) {
+  const estimate = entry.estimate;
+  if (!estimate || entry.mode !== "partial_ntfs") return;
+  const modal = dialog("partialFile");
+  text("#partialPath", display(entry.path));
+  text("#partialInfo", "NTFS stream " + entry.id + " · " + estimate.percent + "% estimated cluster availability");
+  text("#partialLoss", "Rescue will replace " + estimate.lost_bytes + " of " + entry.size +
+    " bytes with zeros. The saved file will keep its original size and may be unusable.");
+  button("savePartial").onclick = () => {
+    modal.close();
+    void extract(entry.id, "partial_ntfs");
+  };
+  modal.showModal();
 }
 
 function add(entry: Entry, index: number) {
@@ -67,19 +95,37 @@ function add(entry: Entry, index: number) {
   const badge = document.createElement("span");
   badge.textContent = entry.deleted ? "Deleted" : "Live";
   if (entry.deleted) badge.className = "estimated";
-  row.insertCell().append(badge);
+  const status = row.insertCell();
+  status.append(badge);
+  if (entry.estimate) {
+    const estimate = document.createElement("small");
+    estimate.textContent = entry.estimate.percent + "% available";
+    estimate.title = "Estimated share of mapped clusters including sparse holes. " +
+      entry.estimate.lost_bytes + " bytes in reused clusters.";
+    status.append(estimate);
+  }
   const save = row.insertCell();
-  if (entry.recoverable || entry.directory) {
+  if (entry.mode || entry.directory) {
     const link = document.createElement("button");
     link.className = "link lock";
-    link.textContent = entry.directory ? "Copy folder…" : "Save as…";
-    link.setAttribute("aria-label", (entry.directory ? "Copy folder ID " : "Save file ID ") + entry.id);
-    link.onclick = () => entry.directory ? copyFiles({ row: index, id: entry.id, path: entry.path }) : extract(entry.id);
+    if (entry.directory) {
+      link.textContent = "Copy folder…";
+      link.onclick = () => copyFiles({ row: index, id: entry.id, path: entry.path });
+    } else if (entry.mode === "partial_ntfs") {
+      link.textContent = "Save partial…";
+      link.classList.add("partialLink");
+      link.setAttribute("aria-haspopup", "dialog");
+      link.onclick = () => reviewPartial(entry);
+    } else {
+      link.textContent = "Save as…";
+      link.onclick = () => extract(entry.id, "strict");
+    }
+    link.setAttribute("aria-label", link.textContent + " ID " + entry.id);
     save.append(link);
   } else {
-    const status = document.createElement("small");
-    status.textContent = "Unavailable";
-    save.append(status);
+    const unavailable = document.createElement("small");
+    unavailable.textContent = "Unavailable";
+    save.append(unavailable);
   }
 }
 

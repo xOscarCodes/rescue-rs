@@ -36,6 +36,14 @@ Choose an image containing one volume, or inspect a partitioned image and select
 - **Save as…** rechecks the file by its exact ID. Choose a fresh filename on a separate drive. The dialog suggests a neutral filename derived from the record ID. The picker never uses an image label as a suggested filename. Existing paths cannot be overwritten.
 - Copy the displayed SHA-256 digest to keep a record of the exported bytes. Single-file exports have no scan manifest. Allocation checks cannot guarantee that deleted contents survived intact. Keep the image stable throughout browsing and extraction.
 
+### Save a partial deleted NTFS file
+
+1. Choose **Deleted only** and clear **Recoverable only**. For assessed NTFS streams, the percentage estimates how many mapped clusters may survive, including sparse holes. It is rounded down. Hover over the percentage to see the byte count affected by reuse. Even 100% cannot guarantee intact content.
+2. Use **Save partial…** for a stream with 1–99% estimated availability. Review the exact number of bytes that will be lost. Choose **Save with zeros…** only if you accept an incomplete file. The exporter skips reused clusters and substitutes zeros, preserving the original length. Choose a new filename on separate storage.
+3. Record the stream ID, loss count and SHA-256 shown after saving. The hash covers the saved file including replacement zeros. A stream with zero or unknown availability cannot be partially exported. See [NTFS recovery](../docs/ntfs.md) for details.
+
+Partial recovery also works with a validated NTFS boot backup. It applies to one stream at a time. **Save as…**, **Recoverable only** and recursive copies still require the usual allocation checks.
+
 ### Copy a folder or volume
 
 1. Choose **Copy folder…** on a directory row, or **Copy volume files…** for the entire filesystem. Clear **Recoverable only** to see directories. The folder includes all matching descendants of that exact, case-sensitive path. Records sharing the same display path are grouped together.

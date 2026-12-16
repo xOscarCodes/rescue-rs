@@ -171,7 +171,7 @@
   <form class="row filter" id="searchForm">
     <input class="lock" type="search" id="search" maxlength="512" aria-label="Search paths" placeholder="Search paths">
     <label><input type="checkbox" id="deleted" class="lock">Deleted only</label>
-    <label><input type="checkbox" id="recoverable" class="lock">Recoverable only</label>
+    <label title="Only files that pass strict checks. Clear to see partial NTFS streams."><input type="checkbox" id="recoverable" class="lock">Recoverable only</label>
     <button class="outline lock">Search</button>
   </form>
   <div class="notice" role="alert"></div>
@@ -234,9 +234,21 @@
     <button class="primary lock" id="verifyCopy" hidden>Verify copy</button>
   </div>
 </dialog>
+<dialog id="partialFile" aria-labelledby="partial-title" aria-describedby="partialLoss">
+  <h2 id="partial-title">Save a partial file?</h2>
+  <p id="partialPath"></p>
+  <p id="partialInfo"></p>
+  <p id="partialLoss" class="loss"></p>
+  <p>NTFS marks some clusters as reused. Rescue skips their contents. Even free clusters may have been overwritten. Save to a separate drive.</p>
+  <div class="row footer">
+    <button class="outline dismiss" autofocus>Cancel</button>
+    <button class="primary" id="savePartial">Save with zeros…</button>
+  </div>
+</dialog>
 <dialog id="saved" aria-labelledby="saved-title">
   <h2 id="saved-title">File saved</h2>
   <p id="savedPath"></p>
+  <p id="savedLoss" class="loss" hidden></p>
   <strong>SHA-256</strong>
   <p id="digest"></p>
   <button class="primary dismiss">Close</button>

@@ -2,6 +2,8 @@
 use super::{Reply, Workspace};
 
 pub(super) mod copy;
+#[cfg(test)]
+mod partial_tests;
 use rescue::{
     Cancel,
     filesystem::{self, Entry, Filesystem},
@@ -48,7 +50,7 @@ pub(super) struct Browser {
     filesystem: Option<Filesystem>,
     cache: Option<Vec<Entry>>,
     // Only offer IDs from the last successful page of this volume.
-    available: Vec<u64>,
+    available: Vec<(String, SaveMode)>,
     directories: Vec<(usize, String, String)>,
 }
 
@@ -95,6 +97,32 @@ pub(super) struct Page {
     has_more: bool,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SaveMode {
+    #[default]
+    Strict,
+    PartialNtfs,
+}
+
+#[derive(Serialize)]
+struct Estimate {
+    percent: u8,
+    lost_bytes: String,
+}
+
+impl Estimate {
+    fn from_entry(e: &Entry) -> Option<Self> {
+        if e.filesystem != Filesystem::Ntfs || !e.deleted || e.directory {
+            return None;
+        }
+        Some(Self {
+            percent: e.recoverable_percent?,
+            lost_bytes: e.lost_bytes?.to_string(),
+        })
+    }
+}
+
 #[derive(Serialize)]
 struct Row {
     // JavaScript numbers cannot represent all filesystem record IDs.
@@ -103,7 +131,8 @@ struct Row {
     size: String,
     directory: bool,
     deleted: bool,
-    recoverable: bool,
+    mode: Option<SaveMode>,
+    estimate: Option<Estimate>,
 }
 
 impl Page {
@@ -122,13 +151,25 @@ impl Page {
             self.has_more = true;
             return;
         }
+        let estimate = Estimate::from_entry(e);
+        let mode = if e.recoverable && !e.directory {
+            Some(SaveMode::Strict)
+        } else if estimate
+            .as_ref()
+            .is_some_and(|p| (1..=99).contains(&p.percent))
+        {
+            Some(SaveMode::PartialNtfs)
+        } else {
+            None
+        };
         self.rows.push(Row {
             id: e.id.to_string(),
             path: e.path.clone(),
             size: e.size.to_string(),
             directory: e.directory,
             deleted: e.deleted,
-            recoverable: e.recoverable && !e.directory,
+            mode,
+            estimate,
         });
     }
 }
@@ -220,8 +261,7 @@ impl Workspace {
         browser.available = page
             .rows
             .iter()
-            .filter(|r| r.recoverable)
-            .filter_map(|r| r.id.parse().ok())
+            .filter_map(|r| r.mode.map(|mode| (r.id.clone(), mode)))
             .collect();
         browser.directories = page
             .rows
@@ -237,16 +277,20 @@ impl Workspace {
     fn export(
         &self,
         id: &str,
+        mode: SaveMode,
         pick: impl FnOnce(u64) -> Reply<Option<PathBuf>>,
         cancel: Cancel,
     ) -> Reply<Option<Saved>> {
-        let id: u64 = id.parse().map_err(|_| "Invalid file ID.")?;
         let (image, base, backup) = {
             let s = self.lock();
             let b = s
                 .browser
                 .as_ref()
-                .filter(|b| b.available.contains(&id))
+                .filter(|b| {
+                    b.available
+                        .iter()
+                        .any(|(key, allowed)| key == id && *allowed == mode)
+                })
                 .ok_or("Select a recoverable file from the current list.")?;
             (
                 s.image.clone().ok_or("Choose an image first.")?,
@@ -254,6 +298,7 @@ impl Workspace {
                 b.backup,
             )
         };
+        let id: u64 = id.parse().map_err(|_| "Invalid file ID.")?;
         let Some(destination) = pick(id)? else {
             return Ok(None);
         };
@@ -272,6 +317,30 @@ impl Workspace {
         {
             return Err(CHANGED.into());
         }
+        if mode == SaveMode::PartialNtfs {
+            let report = match backup {
+                Some(b) => filesystem::recover_partial_with_backup(
+                    &image,
+                    base,
+                    b.into(),
+                    id,
+                    &destination,
+                    &cancel,
+                ),
+                None => rescue::ntfs::recover_partial(&image, base, id, &destination, &cancel),
+            }
+            .map_err(|e| e.to_string())?;
+            return Ok(Some(Saved {
+                destination,
+                sha256: report.sha256,
+                partial: Some(Partial {
+                    id: report.id.to_string(),
+                    size: report.size.to_string(),
+                    percent: report.recoverable_percent,
+                    lost_bytes: report.lost_bytes.to_string(),
+                }),
+            }));
+        }
         let sha256 = match backup {
             Some(b) => {
                 filesystem::recover_with_backup(&image, base, b.into(), id, &destination, &cancel)
@@ -282,6 +351,7 @@ impl Workspace {
         Ok(Some(Saved {
             destination,
             sha256,
+            partial: None,
         }))
     }
 }
@@ -290,6 +360,15 @@ impl Workspace {
 pub(super) struct Saved {
     destination: PathBuf,
     sha256: String,
+    partial: Option<Partial>,
+}
+
+#[derive(Serialize)]
+struct Partial {
+    id: String,
+    size: String,
+    percent: u8,
+    lost_bytes: String,
 }
 
 #[tauri::command]
@@ -304,17 +383,27 @@ pub(super) async fn extract(
     app: AppHandle,
     state: State<'_, Workspace>,
     id: String,
+    mode: Option<SaveMode>,
 ) -> Reply<Option<Saved>> {
+    let mode = mode.unwrap_or_default();
     state
         .worker(move |ws, cancel| {
             ws.export(
                 &id,
+                mode,
                 |number| {
                     // No part of an untrusted image path enters the native picker.
+                    let (title, suffix) = match mode {
+                        SaveMode::Strict => ("Save recovered file under a new name", ""),
+                        SaveMode::PartialNtfs => (
+                            "Save partial NTFS file with missing bytes filled with zeros",
+                            "-partial",
+                        ),
+                    };
                     app.dialog()
                         .file()
-                        .set_title("Save recovered file under a new name")
-                        .set_file_name(format!("Rescue-{number}.bin"))
+                        .set_title(title)
+                        .set_file_name(format!("Rescue-{number}{suffix}.bin"))
                         .blocking_save_file()
                         .map(|path| path.into_path().map_err(|e| e.to_string()))
                         .transpose()
@@ -379,16 +468,26 @@ mod tests {
         let page = ws.list_page(deleted(), cancel.clone()).unwrap();
         assert_eq!(page.total, 1);
         let entry = &page.rows[0];
-        assert!(entry.deleted && entry.recoverable);
+        assert!(entry.deleted && entry.mode == Some(SaveMode::Strict));
         assert_eq!(entry.id, "1056");
-        assert!(ws.export("1024", |_| panic!(), cancel.clone()).is_err());
         assert!(
-            ws.export(&entry.id, |_| Ok(None), cancel.clone())
+            ws.export("1024", SaveMode::Strict, |_| panic!(), cancel.clone())
+                .is_err()
+        );
+        assert!(
+            ws.export(&entry.id, SaveMode::Strict, |_| Ok(None), cancel.clone())
                 .unwrap()
                 .is_none()
         );
         let destination = tmp.path().join("my-file.bin");
-        let save = || ws.export(&entry.id, |_| Ok(Some(destination.clone())), cancel.clone());
+        let save = || {
+            ws.export(
+                &entry.id,
+                SaveMode::Strict,
+                |_| Ok(Some(destination.clone())),
+                cancel.clone(),
+            )
+        };
         let saved = save().unwrap().unwrap();
         assert_eq!(
             saved.sha256,
@@ -400,12 +499,16 @@ mod tests {
         fs::write(&image, [0; 512]).unwrap();
         let changed = ws.export(
             &entry.id,
+            SaveMode::Strict,
             |_| Ok(Some(tmp.path().join("new"))),
             cancel.clone(),
         );
         assert!(matches!(changed, Err(msg) if msg == CHANGED));
         ws.lock().select_image(image);
-        assert!(ws.export(&entry.id, |_| panic!(), cancel).is_err());
+        assert!(
+            ws.export(&entry.id, SaveMode::Strict, |_| panic!(), cancel)
+                .is_err()
+        );
     }
 
     #[test]

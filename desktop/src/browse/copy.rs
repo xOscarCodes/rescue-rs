@@ -172,7 +172,7 @@ mod fixture;
 
 #[cfg(test)]
 mod tests {
-    use super::super::{BackupRequest, Query};
+    use super::super::{BackupRequest, Query, SaveMode};
     use super::{fixture::*, *};
     use std::fs;
 
@@ -327,6 +327,26 @@ mod tests {
     }
 
     #[test]
+    fn batch_copy_skips_partial_ntfs_streams() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("ntfs.img");
+        fs::write(&src, super::super::partial_tests::image()).unwrap();
+        let ws = Workspace::default();
+        ws.lock().select_image(src);
+        let cancel = Cancel::default();
+        ws.list_page(query(), cancel.clone()).unwrap();
+        let result = ws
+            .copy_tree(request(), || Ok(Some(tmp.path().into())), cancel, |_| {})
+            .unwrap()
+            .unwrap();
+        assert_eq!((result.summary.files, result.summary.skipped), (1, 2));
+        assert_eq!(
+            fs::read(result.destination.join("files/readme.txt")).unwrap(),
+            b"complete"
+        );
+    }
+
+    #[test]
     fn backup_geometry_scopes_cache_recovery_and_limited_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("fat.img");
@@ -351,9 +371,14 @@ mod tests {
             .find(|r| r.path == "/DOCS/LIVE.TXT")
             .unwrap();
         let dest = tmp.path().join("single");
-        ws.export(&file.id, |_| Ok(Some(dest.clone())), cancel.clone())
-            .unwrap()
-            .unwrap();
+        ws.export(
+            &file.id,
+            SaveMode::Strict,
+            |_| Ok(Some(dest.clone())),
+            cancel.clone(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(fs::read(dest).unwrap(), [5]);
         let req = CopyRequest {
             max_files: 1,
@@ -372,7 +397,10 @@ mod tests {
         );
         assert_eq!(fs::read(src).unwrap(), d);
         assert!(ws.list_page(backup(d.len() - SS), cancel.clone()).is_err());
-        assert!(ws.export(&file.id, |_| panic!(), cancel.clone()).is_err());
+        assert!(
+            ws.export(&file.id, SaveMode::Strict, |_| panic!(), cancel.clone())
+                .is_err()
+        );
         assert!(ws.list_page(backup(d.len() + SS), cancel.clone()).is_err());
         ws.list_page(backup(d.len()), cancel.clone()).unwrap();
         assert!(ws.list_page(query(), cancel).is_err());
