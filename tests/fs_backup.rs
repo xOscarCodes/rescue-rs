@@ -340,3 +340,44 @@ fn a_corrupt_ntfs_run_cannot_export_the_virtual_boot_record() -> io::Result<()> 
     assert_eq!(fs::read(dst)?, &disk[..SECTOR]);
     Ok(())
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn cli_backup_options_apply_to_listing_individual_files_and_verified_trees() -> io::Result<()> {
+    use std::process::Command;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut volume = fat_file(SS);
+    volume[..SS].fill(0);
+    let length = volume.len().to_string();
+    let mut image = vec![0x33; 2 * SS];
+    image.extend(volume);
+    fs::write(root.join("case"), &image)?;
+    let run = |op: &str, extra: &[&str]| {
+        let r = Command::new(env!("CARGO_BIN_EXE_rescue"))
+            .current_dir(root)
+            .args([
+                "--json",
+                op,
+                "case",
+                "--offset",
+                &(2 * SS).to_string(),
+                "--use-backup",
+                "--length",
+                &length,
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8(r.stdout).unwrap()
+    };
+    let record: serde_json::Value = serde_json::from_str(&run("fs-list", &[]))?;
+    let id = record["id"].as_u64().unwrap().to_string();
+    run("fs-recover", &["--id", &id, "-o", "saved"]);
+    assert_eq!(fs::read(root.join("saved"))?, PAYLOAD);
+    run("fs-copy", &["-o", "tree"]);
+    assert!(rescue::verify(&root.join("tree"))?.ok());
+    assert_eq!(fs::read(root.join("case"))?, image);
+    Ok(())
+}

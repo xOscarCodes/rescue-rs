@@ -307,6 +307,8 @@ enum Command {
     FsList {
         #[command(flatten)]
         volume: Volume,
+        #[command(flatten)]
+        fallback: BackupOptions,
         /// Show only deleted entries.
         #[arg(long)]
         deleted: bool,
@@ -318,6 +320,8 @@ enum Command {
     FsCopy {
         #[command(flatten)]
         volume: Volume,
+        #[command(flatten)]
+        fallback: BackupOptions,
         /// Case-sensitive path inside the volume. Defaults to all named files.
         #[arg(long, default_value = "/")]
         path: String,
@@ -339,6 +343,8 @@ enum Command {
     FsRecover {
         #[command(flatten)]
         volume: Volume,
+        #[command(flatten)]
+        fallback: BackupOptions,
         /// Record ID from fs-list for the same image and volume offset.
         #[arg(long)]
         id: u64,
@@ -413,6 +419,27 @@ struct SaveDisk {
     sector_size: u32,
     #[command(flatten)]
     dst: Destination,
+}
+
+#[derive(Args)]
+struct BackupOptions {
+    /// Use a validated FAT32, exFAT or NTFS backup when the primary is unusable.
+    #[arg(long, requires = "length")]
+    use_backup: bool,
+    /// Exact volume length in bytes, including the final backup sector.
+    #[arg(long, requires = "use_backup")]
+    length: Option<u64>,
+    /// Logical sector size for the backup boot region. Defaults to 512.
+    #[arg(long, requires = "use_backup")]
+    sector_size: Option<u32>,
+}
+impl BackupOptions {
+    fn selected(&self) -> Option<filesystem::Backup> {
+        self.length.map(|length| filesystem::Backup {
+            length,
+            sector: self.sector_size.unwrap_or(512),
+        })
+    }
 }
 
 #[derive(Args)]
@@ -1286,6 +1313,7 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             }
         }
         FsList {
+            fallback,
             volume: v,
             deleted,
             recoverable,
@@ -1297,7 +1325,7 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 )?;
             }
             let mut written = Ok(());
-            let result = filesystem::list(&v.image, v.offset, cancel, |e| {
+            let visit = |e: filesystem::Entry| {
                 if written.is_err() || (deleted && !e.deleted) || (recoverable && !e.recoverable) {
                     return;
                 }
@@ -1313,7 +1341,13 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 if written.is_err() {
                     cancel.cancel();
                 }
-            });
+            };
+            let result = match fallback.selected() {
+                Some(backup) => {
+                    filesystem::list_with_backup(&v.image, v.offset, backup, cancel, visit)
+                }
+                None => filesystem::list(&v.image, v.offset, cancel, visit),
+            };
             written?;
             result?;
         }
@@ -1363,6 +1397,7 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             }
         }
         FsCopy {
+            fallback,
             volume: v,
             path,
             deleted,
@@ -1377,29 +1412,34 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 max_bytes: max_output_bytes,
             };
             let mut written = Ok(());
-            let result = filesystem::copy(
-                &v.image,
-                v.offset,
-                &dst.output,
-                &options,
-                cancel,
-                |record| {
-                    if written.is_ok() {
-                        written = if json {
-                            line(out, &json!({"event":"found","data":record}))
-                        } else {
-                            writeln!(
-                                out,
-                                "{}\t{}\t{}",
-                                record.entry.size, record.sha256, record.output
-                            )
-                        };
-                        if written.is_err() {
-                            cancel.cancel()
-                        }
+            let visit = |record: filesystem::CopyRecord| {
+                if written.is_ok() {
+                    written = if json {
+                        line(out, &json!({"event":"found","data":record}))
+                    } else {
+                        writeln!(
+                            out,
+                            "{}\t{}\t{}",
+                            record.entry.size, record.sha256, record.output
+                        )
+                    };
+                    if written.is_err() {
+                        cancel.cancel()
                     }
-                },
-            );
+                }
+            };
+            let result = match fallback.selected() {
+                Some(backup) => filesystem::copy_with_backup(
+                    &v.image,
+                    v.offset,
+                    backup,
+                    &dst.output,
+                    &options,
+                    cancel,
+                    visit,
+                ),
+                None => filesystem::copy(&v.image, v.offset, &dst.output, &options, cancel, visit),
+            };
             written?;
             let s = result?;
             if json {
@@ -1415,10 +1455,25 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 )?;
             }
         }
-        FsRecover { volume: v, id, dst } => digest(
+        FsRecover {
+            volume: v,
+            id,
+            dst,
+            fallback,
+        } => digest(
             out,
             json,
-            filesystem::recover(&v.image, v.offset, id, &dst.output, cancel)?,
+            match fallback.selected() {
+                Some(backup) => filesystem::recover_with_backup(
+                    &v.image,
+                    v.offset,
+                    backup,
+                    id,
+                    &dst.output,
+                    cancel,
+                ),
+                None => filesystem::recover(&v.image, v.offset, id, &dst.output, cancel),
+            }?,
         )?,
         Deleted(v) => {
             if !json {

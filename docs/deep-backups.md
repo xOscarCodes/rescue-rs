@@ -18,7 +18,7 @@ The scan checks ext records in its existing window. For boot records, independen
 
 The HFS probe checks 512-byte header positions even on larger sectors. It requires a blank or compatible damaged primary and rejects a header that independently fits both a forward and a backward range. A matching primary and alternate give a single result. The HFS probe allows 128 placement checks per window and 128 KiB of reads per check. It skips unconfirmed positions when fragmented metadata needs more reads. Classic wrappers and extra padding before an alternate can prevent discovery.
 
-A backup can survive reformatting. A result cannot establish which historical layout was current. The checks can miss a volume when its FAT or either MFT copy is damaged. A missing primary can also prevent a file listing. See [boot record repair](boot.md), [HFS header repair](hfs-repair.md) and [ext superblock search](ext-search.md) for follow-up operations.
+A backup can survive reformatting. A result cannot establish which historical layout was current. The checks can miss a volume when its FAT or either MFT copy is damaged. When only the primary boot record is lost, try [browsing from a validated backup](fs-backup.md). See [boot record repair](boot.md), [HFS header repair](hfs-repair.md) and [ext superblock search](ext-search.md) for follow-up operations.
 
 ## Verification
 
