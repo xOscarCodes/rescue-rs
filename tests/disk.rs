@@ -169,3 +169,77 @@ fn warn_about_volume_larger_than_partition() -> io::Result<()> {
     assert!(layout.warnings.iter().any(|s| s.contains("larger than")));
     Ok(())
 }
+
+#[test]
+fn rebuild_selected_volumes_and_restore_missing_backup() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let cancel = Cancel::default();
+    for ss in [512usize, 4096] {
+        let mut bytes = vec![0; ss * 256];
+        bytes[..446].fill(0x23);
+        for lba in [40, 56, 96, 232] {
+            let b = &mut bytes[lba * ss..];
+            b[3..11].copy_from_slice(b"NTFS    ");
+            b[11..13].copy_from_slice(&(ss as u16).to_le_bytes());
+            b[13] = 1;
+            put64(b, 40, 31);
+            put64(b, 48, 7);
+            b[510..512].copy_from_slice(&[85, 170]);
+        }
+        let input = d.path().join(format!("disk-{ss}"));
+        fs::write(&input, &bytes)?;
+        let stride = ss as u64;
+        let order = [96 * stride, 40 * stride];
+        for kind in [Table::Gpt, Table::Mbr] {
+            let dst = input.with_extension(format!("{kind:?}"));
+            for bad in [
+                vec![],
+                vec![1],
+                vec![0],
+                vec![40 * stride, 56 * stride],
+                vec![40 * stride, 40 * stride],
+                vec![232 * stride],
+                vec![u64::MAX],
+            ] {
+                assert!(rebuild(&input, &dst, ss as u32, kind, &bad, &cancel).is_err());
+                assert!(!dst.exists());
+            }
+            rebuild(&input, &dst, ss as u32, kind, &order, &cancel)?;
+            assert!(rebuild(&input, &dst, ss as u32, kind, &order, &cancel).is_err());
+            let layout = inspect(&dst, ss as u32, false, &cancel)?;
+            assert_eq!(
+                layout
+                    .partitions
+                    .iter()
+                    .map(|p| p.offset)
+                    .collect::<Vec<_>>(),
+                [40 * stride, 96 * stride]
+            );
+            let mut result = fs::read(&dst)?;
+            assert_eq!(result[..446], bytes[..446]);
+            assert_eq!(result[40 * ss..128 * ss], bytes[40 * ss..128 * ss]);
+            assert!(layout.warnings.is_empty());
+            if kind == Table::Gpt {
+                let backup = dst.with_extension("backup");
+                let recovered = dst.with_extension("recovered");
+                result[255 * ss - 16384..].fill(0);
+                fs::write(&backup, result)?;
+                repair_gpt(&backup, &recovered, ss as u32, &cancel)?;
+                assert_eq!(fs::read(&recovered)?, fs::read(&dst)?);
+                assert!(
+                    rebuild(
+                        &backup,
+                        &input.with_extension("wrong"),
+                        ss as u32,
+                        Table::Mbr,
+                        &order,
+                        &cancel
+                    )
+                    .is_err()
+                );
+            }
+        }
+        assert_eq!(fs::read(&input)?, bytes);
+    }
+    Ok(())
+}

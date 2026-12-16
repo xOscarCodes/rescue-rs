@@ -237,7 +237,7 @@ fn mbr(v: &View<'_>, ss: u64, l: &mut Layout) -> io::Result<bool> {
 }
 
 // A boot sector is evidence of a possible lost volume, not proof of a current one.
-fn filesystem(b: &[u8]) -> Option<(&'static str, u64)> {
+pub(crate) fn filesystem(b: &[u8]) -> Option<(&'static str, u64)> {
     if b.len() < 512 {
         return None;
     }
@@ -473,7 +473,7 @@ pub(crate) fn export_snapshot(
     commit(out, destination, cancel)?;
     Ok(digest)
 }
-/// Rebuild a missing primary GPT on a fresh image using the verified backup.
+/// Rebuild either missing GPT on a fresh image using its verified counterpart.
 /// Does not repair a protective MBR, filesystem data or divergent valid GPTs.
 pub fn repair_gpt(
     image: &Path,
@@ -489,28 +489,41 @@ pub fn repair_gpt(
         return Err(invalid("image has a partial final sector"));
     }
     let mut view = View::new(file, 0, size, cancel)?;
-    if gpt(&view, ss, true)?.is_some() {
-        return Err(invalid("primary GPT already validates"));
-    }
-    let backup = gpt(&view, ss, false)?.ok_or_else(|| invalid("no valid backup GPT"))?;
-    let mut header = backup.header;
-    header[24..32].copy_from_slice(&1u64.to_le_bytes());
-    header[32..40].copy_from_slice(&(size / ss - 1).to_le_bytes());
-    header[72..80].copy_from_slice(&2u64.to_le_bytes());
+    let (source, primary) = match (gpt(&view, ss, true)?, gpt(&view, ss, false)?) {
+        (Some(g), None) => (g, false),
+        (None, Some(g)) => (g, true),
+        (Some(_), Some(_)) => return Err(invalid("both GPT copies validate")),
+        _ => return Err(invalid("neither GPT copy validates")),
+    };
+    let last = size / ss - 1;
+    let span = (source.entries.len() as u64).div_ceil(ss);
+    let (at, other, table) = if primary {
+        (1, last, 2)
+    } else {
+        (last, 1, last - span)
+    };
+    let mut header = source.header;
+    header[24..32].copy_from_slice(&at.to_le_bytes());
+    header[32..40].copy_from_slice(&other.to_le_bytes());
+    header[72..80].copy_from_slice(&table.to_le_bytes());
     let crc = crc32fast::hash(&header[..le32(&header, 12) as usize]);
     header[16..20].copy_from_slice(&crc.to_le_bytes());
     let mut out = stage(destination)?;
     if io::copy(&mut view, &mut out)? != size {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    out.seek(SeekFrom::Start(ss))?;
+    out.seek(SeekFrom::Start(ss * at))?;
     out.write_all(&header)?;
-    out.write_all(&backup.entries)?;
+    out.seek(SeekFrom::Start(ss * table))?;
+    out.write_all(&source.entries)?;
     out.flush()?;
     let check = View::new(out.as_file(), 0, size, cancel)?;
-    if gpt(&check, ss, true)?.is_none() {
-        return Err(io::Error::other("rebuilt primary GPT failed validation"));
+    if gpt(&check, ss, primary)?.is_none() {
+        return Err(io::Error::other("rebuilt GPT failed validation"));
     }
     snapshot.check()?;
     commit(out, destination, cancel)
 }
+
+mod rebuild;
+pub use rebuild::{Table, rebuild};
