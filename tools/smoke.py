@@ -11,6 +11,8 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
+from compare_fragments import check_mapping, fixture, originals
+
 binary = (Path(sys.argv[1]) if len(sys.argv) > 1 else
           Path("target/release/rescue" + (".exe" if sys.platform == "win32" else ""))).resolve()
 
@@ -162,3 +164,20 @@ with tempfile.TemporaryDirectory() as directory:
         assert (root / case / hit["filename"]).read_bytes() == png
         assert run("verify", case)[0]["completed"]
     print("Three-run PNG recovery passed in both physical orders.")
+
+    # Check byte content and physical runs in the packaged executable on every host.
+    sectors = (49, 15, 23, 8)
+    for family, data in originals().items():
+        src = root / f"scattered-{family}.dd"
+        source = fixture("scattered", data, sectors)
+        src.write_bytes(source)
+        dest = "pieces-" + family
+        events = run("recover", src.name, "--alignment", "512", "--fragments",
+                     "--formats", family, "-o", dest)
+        assert events[-1]["data"]["files"] == 1, (family, events[-1])
+        hit = events[0]["data"]
+        check_mapping(hit, sectors, len(data))
+        assert (root / dest / hit["filename"]).read_bytes() == data
+        assert src.read_bytes() == source
+        assert run("verify", dest)[0]["completed"]
+    print("Four scattered sectors recovered exactly in JPEG, PNG, Ogg, gzip and ZIP.")
