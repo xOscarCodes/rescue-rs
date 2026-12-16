@@ -598,4 +598,4 @@ pub fn repair_gpt(
 }
 
 mod rebuild;
-pub use rebuild::{Table, rebuild};
+pub use rebuild::{MbrPartition, Table, rebuild, rebuild_mbr};

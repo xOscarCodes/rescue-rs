@@ -10,20 +10,40 @@ pub enum Table {
     Gpt,
 }
 
+/// A volume selected for DOS partition table reconstruction. Offsets are
+/// absolute bytes, independent of the order of the input selections.
+#[derive(Debug, Default, Clone, Copy, Serialize)]
+pub struct MbrPartition {
+    pub offset: u64,
+    /// Place this volume inside the extended container.
+    pub logical: bool,
+    /// Override the filesystem's default one-byte type.
+    pub kind: Option<u8>,
+    /// Mark a primary partition as the active boot target.
+    pub active: bool,
+}
+
 struct Volume {
+    logical: bool,
+    active: bool,
     start: u64,
     count: u64,
     kind: u8,
     label: &'static str,
 }
-fn volumes(view: &View<'_>, offsets: &[u64], ss: u64, table: Table) -> io::Result<Vec<Volume>> {
+fn volumes(
+    view: &View<'_>,
+    selections: &[MbrPartition],
+    ss: u64,
+    table: Table,
+) -> io::Result<Vec<Volume>> {
     let count = view.len() / ss;
     let span = 16384 / ss;
     let (first, end, limit) = match table {
-        Table::Mbr => (1, count, 4),
+        Table::Mbr => (1, count, 515),
         Table::Gpt => (2 + span, count.saturating_sub(span + 1), 128),
     };
-    if !view.len().is_multiple_of(ss) || offsets.is_empty() || offsets.len() > limit {
+    if !view.len().is_multiple_of(ss) || selections.is_empty() || selections.len() > limit {
         return Err(invalid(format!(
             "select 1..={limit} volumes in a sector-aligned image"
         )));
@@ -33,11 +53,20 @@ fn volumes(view: &View<'_>, offsets: &[u64], ss: u64, table: Table) -> io::Resul
     if table == Table::Mbr && (gpt(view, ss, true)?.is_some() || gpt(view, ss, false)?.is_some()) {
         return Err(invalid("a GPT is still present, cannot rebuild as MBR"));
     }
-    let mut starts = offsets.to_vec();
-    starts.sort_unstable();
+    let mut starts = selections.to_vec();
+    starts.sort_unstable_by_key(|v| v.offset);
     let mut next = first;
     let mut list = Vec::new();
-    for start in starts {
+    for selection in starts {
+        let start = selection.offset;
+        if selection
+            .kind
+            .is_some_and(|ty| matches!(ty, 0 | 0xee) || extended(ty))
+        {
+            return Err(invalid(
+                "empty, extended and protective MBR types are reserved",
+            ));
+        }
         if !start.is_multiple_of(ss) || start / ss < next || start / ss >= end {
             return Err(invalid("unaligned, overlapping or reserved volume start"));
         }
@@ -66,24 +95,14 @@ fn volumes(view: &View<'_>, offsets: &[u64], ss: u64, table: Table) -> io::Resul
         list.push(Volume {
             start,
             count: length,
-            kind,
+            kind: selection.kind.unwrap_or(kind),
             label,
+            logical: selection.logical,
+            active: selection.active,
         });
         next = start + length;
     }
     Ok(list)
-}
-
-fn legacy_entry(e: &mut [u8], kind: u8, start: u64, count: u64) {
-    e[1..4].copy_from_slice(if kind == 0xee {
-        &[0, 2, 0]
-    } else {
-        &[0xfe, 0xff, 0xff]
-    });
-    e[4] = kind;
-    e[5..8].fill(0xff);
-    e[8..12].copy_from_slice(&(start as u32).to_le_bytes());
-    e[12..16].copy_from_slice(&(count as u32).to_le_bytes());
 }
 
 // Generate stable, distinct identifiers for the reconstructed image. The GUID
@@ -162,9 +181,167 @@ fn write_gpt(
     Ok(())
 }
 
+// The 32-bit LBAs are authoritative. Populate the legacy CHS fields using
+// conventional translated geometry, saturating for unrepresentable LBAs.
+fn chs(at: u64) -> [u8; 3] {
+    let cyl = at / (255 * 63);
+    if cyl > 1023 {
+        return [254, 255, 255];
+    }
+    [
+        (at / 63 % 255) as u8,
+        (at % 63 + 1) as u8 | ((cyl >> 2) as u8 & 0xc0),
+        cyl as u8,
+    ]
+}
+
+fn dos_entry(e: &mut [u8], kind: u8, start: u64, count: u64, relative_to: u64, active: bool) {
+    e[0] = if active { 128 } else { 0 };
+    e[1..4].copy_from_slice(&chs(start));
+    e[4] = kind;
+    e[5..8].copy_from_slice(&chs(start + count - 1));
+    e[8..12].copy_from_slice(&((start - relative_to) as u32).to_le_bytes());
+    e[12..16].copy_from_slice(&(count as u32).to_le_bytes());
+}
+
+struct Patch {
+    // Only partition entries and the 55 aa signature. Preserve boot code,
+    // disk IDs and all bytes past 512 on larger logical sectors.
+    offset: u64,
+    bytes: [u8; 66],
+}
+
+impl Patch {
+    fn new(offset: u64) -> Self {
+        let mut bytes = [0; 66];
+        bytes[64..].copy_from_slice(&[0x55, 0xaa]);
+        Self {
+            offset: offset + 446,
+            bytes,
+        }
+    }
+}
+
+// Never search arbitrary gaps for somewhere to write. The sector immediately
+// before the selected volume must be blank or an EBR for that same range.
+fn ebr_available(view: &View<'_>, ss: u64, v: &Volume, old: &[Partition]) -> io::Result<bool> {
+    let at = (v.start - 1) * ss;
+    if old.iter().any(|p| p.offset <= at && at - p.offset < p.size) {
+        return Ok(false);
+    }
+    let mut sector = vec![0; ss as usize];
+    view.read_at(at, &mut sector)?;
+    if sector.iter().all(|&b| b == 0) || sector.iter().all(|&b| b == 255) {
+        return Ok(true);
+    }
+    let (ty, start, count) = mbr_entry(&sector[446..462]);
+    let (link, next, len) = mbr_entry(&sector[462..478]);
+    Ok(sector[510..512] == [0x55, 0xaa]
+        && matches!(sector[446], 0 | 0x80)
+        && !matches!(ty, 0 | 0xee)
+        && !extended(ty)
+        && start == 1
+        && count == v.count
+        && (sector[462..478] == [0; 16]
+            || (sector[462] == 0 && extended(link) && next != 0 && len != 0))
+        && sector[478..510] == [0; 32])
+}
+
+fn mbr_patches(view: &View<'_>, ss: u64, list: &[Volume]) -> io::Result<Vec<Patch>> {
+    let mut result = vec![Patch::new(0)];
+    let primary = list.iter().filter(|v| !v.logical).count();
+    let logical = list.len() - primary;
+    // Keep the chain length within the disk reader's traversal bound.
+    if primary + usize::from(logical != 0) > 4 || logical > 512 {
+        return Err(invalid(
+            "MBR allows four primary slots including any extended container, and up to 512 logical volumes",
+        ));
+    }
+    if list.iter().filter(|v| v.active).count() > 1 || list.iter().any(|v| v.active && v.logical) {
+        return Err(invalid("only one primary partition may be active"));
+    }
+    let mut old = Layout {
+        scheme: String::new(),
+        sector_size: ss as u32,
+        size: view.len(),
+        partitions: Vec::new(),
+        warnings: Vec::new(),
+    };
+    if logical != 0 {
+        mbr(view, ss, &mut old)?;
+    }
+    let mut group = None;
+    let mut slot = 0;
+    for (i, v) in list.iter().enumerate() {
+        if !v.logical {
+            dos_entry(
+                &mut result[0].bytes[slot..slot + 16],
+                v.kind,
+                v.start,
+                v.count,
+                0,
+                v.active,
+            );
+            slot += 16;
+            continue;
+        }
+        let at = v.start - 1;
+        if at == 0
+            || (i > 0 && at < list[i - 1].start + list[i - 1].count)
+            || !ebr_available(view, ss, v, &old.partitions)?
+        {
+            return Err(invalid(format!(
+                "no safe EBR sector before logical volume at byte {}",
+                v.start * ss
+            )));
+        }
+        let base = if let Some(base) = group {
+            base
+        } else {
+            let members = &list[i..i + logical];
+            if members.iter().any(|v| !v.logical) {
+                return Err(invalid(
+                    "a primary partition cannot divide the logical partition chain",
+                ));
+            }
+            let last = &members[logical - 1];
+            let count = last.start + last.count - at;
+            dos_entry(
+                &mut result[0].bytes[slot..slot + 16],
+                0x0f,
+                at,
+                count,
+                0,
+                false,
+            );
+            slot += 16;
+            group = Some(at);
+            at
+        };
+        let mut patch = Patch::new(at * ss);
+        // As in TestDisk's write_all_log_i386, data entries are relative
+        // to their own EBR. Type 05 links are relative to the extended base
+        // and span the next EBR plus its logical volume.
+        dos_entry(&mut patch.bytes[..16], v.kind, v.start, v.count, at, false);
+        if let Some(next) = list.get(i + 1).filter(|p| p.logical) {
+            dos_entry(
+                &mut patch.bytes[16..32],
+                5,
+                next.start - 1,
+                next.count + 1,
+                base,
+                false,
+            );
+        }
+        result.push(patch);
+    }
+    Ok(result)
+}
+
 /// Create a new disk image with a replacement partition table. Select absolute
 /// byte offsets after reviewing a deep scan. This replaces all partition records
 /// in the copy, including unselected entries. MBR supports four primaries.
+/// See [rebuild_mbr] to explicitly select logical partitions or override types.
 /// The source file and existing destinations are never modified.
 pub fn rebuild(
     image: &Path,
@@ -174,38 +351,101 @@ pub fn rebuild(
     offsets: &[u64],
     cancel: &Cancel,
 ) -> io::Result<()> {
+    if offsets.len() > 128 || (table == Table::Mbr && offsets.len() > 4) {
+        return Err(invalid(
+            "select up to four MBR primaries or 128 GPT partitions",
+        ));
+    }
+    let selections = offsets
+        .iter()
+        .map(|&offset| MbrPartition {
+            offset,
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    rebuild_selected(image, destination, sector, table, &selections, cancel)
+}
+
+/// Reconstruct a DOS table on a fresh whole-image copy. Logical volumes
+/// must form a consecutive group in disk order, each with a free preceding
+/// sector. At most one primary may be active. See docs/mbr.md.
+pub fn rebuild_mbr(
+    image: &Path,
+    destination: &Path,
+    sector: u32,
+    volumes: &[MbrPartition],
+    cancel: &Cancel,
+) -> io::Result<()> {
+    rebuild_selected(image, destination, sector, Table::Mbr, volumes, cancel)
+}
+
+fn rebuild_selected(
+    image: &Path,
+    destination: &Path,
+    sector: u32,
+    table: Table,
+    selections: &[MbrPartition],
+    cancel: &Cancel,
+) -> io::Result<()> {
     let ss = sector_size(sector)?;
     let snapshot = crate::source::Snapshot::open(image)?;
     let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
-    let list = volumes(&view, offsets, ss, table)?;
-    let mut out = stage(destination)?;
+    let list = volumes(&view, selections, ss, table)?;
     let blocks = snapshot.size / ss;
+    let patches = match table {
+        Table::Mbr => mbr_patches(&view, ss, &list)?,
+        Table::Gpt => {
+            let mut mbr = Patch::new(0);
+            dos_entry(
+                &mut mbr.bytes,
+                0xee,
+                1,
+                (blocks - 1).min(u32::MAX as u64),
+                0,
+                false,
+            );
+            // Preserve the existing protective MBR's FF FF FF final CHS.
+            mbr.bytes[5..8].fill(0xff);
+            vec![mbr]
+        }
+    };
+    snapshot.check()?;
+    let mut out = stage(destination)?;
     let (digest, copied) = crate::output::copy_hash(view, &mut out)?;
     if copied != snapshot.size {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    let mut mbr = [0; 66];
-    mbr[64..].copy_from_slice(&[0x55, 0xaa]);
     if table == Table::Gpt {
-        legacy_entry(&mut mbr, 0xee, 1, (blocks - 1).min(u32::MAX as u64));
         write_gpt(&mut out, &list, ss, blocks, digest.as_bytes())?;
-    } else {
-        for (slot, v) in mbr.as_chunks_mut::<16>().0.iter_mut().zip(&list) {
-            legacy_entry(slot, v.kind, v.start, v.count);
+    }
+    for patch in &patches {
+        if cancel.cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
+        out.seek(SeekFrom::Start(patch.offset))?;
+        out.write_all(&patch.bytes)?;
+    }
+    out.flush()?;
+    let staged = View::new(out.as_file(), 0, snapshot.size, cancel)?;
+    for patch in &patches {
+        let mut record = [0; 66];
+        staged.read_at(patch.offset, &mut record)?;
+        if record != patch.bytes {
+            return Err(invalid("partition entries failed read-back validation"));
         }
     }
-    out.seek(SeekFrom::Start(446))?;
-    out.write_all(&mbr)?;
-    out.flush()?;
     let check = inspect(out.path(), sector, false, cancel)?;
     let expected = if table == Table::Gpt { "GPT" } else { "MBR" };
     if check.scheme != expected
+        || check.size != snapshot.size
         || !check.warnings.is_empty()
         || check.partitions.len() != list.len()
         || check.partitions.iter().zip(list).any(|(p, v)| {
             p.offset != v.start * ss
                 || p.size != v.count * ss
                 || p.filesystem.as_deref() != Some(v.label)
+                || (table == Table::Mbr
+                    && (p.kind != format!("0x{:02x}", v.kind) || (p.source == "EBR") != v.logical))
         })
     {
         return Err(invalid("rebuilt table failed read-back validation"));
