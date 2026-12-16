@@ -1,9 +1,5 @@
-// Standalone detector. TGA has no reliable leading magic for the scan catalogue.
-use rescue::{Cancel, View};
+use crate::{Cancel, View};
 use std::io::{self, Write};
-
-#[path = "../src/tga.rs"]
-mod tga;
 
 fn sample(kind: u8, width: u16, height: u16, depth: u8, descriptor: u8, image: &[u8]) -> Vec<u8> {
     let mut b = vec![0; 12];
@@ -21,7 +17,7 @@ fn detect(bytes: &[u8]) -> io::Result<Option<u64>> {
     let mut file = tempfile::tempfile()?;
     file.write_all(b"prefix")?;
     file.write_all(bytes)?;
-    tga::size(&View::new(
+    super::size(&View::new(
         &file,
         6,
         bytes.len() as u64,

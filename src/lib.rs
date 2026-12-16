@@ -30,6 +30,7 @@ mod formats;
 mod fragments;
 mod headers;
 pub mod hfs;
+mod identify;
 mod media;
 pub mod ntfs;
 mod output;
@@ -37,9 +38,11 @@ pub mod reiser;
 mod remain;
 mod technical;
 mod textvol;
+mod tga;
 mod translated;
 mod variants;
 pub use engine::run;
+pub use identify::{Identification, identify};
 pub use output::{Verification, verify, verify_with_cancel};
 
 #[derive(Debug, Clone)]

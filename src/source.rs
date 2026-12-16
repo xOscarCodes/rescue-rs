@@ -272,15 +272,22 @@ pub(crate) struct Snapshot {
     parts: Vec<Segment>,
 }
 impl Snapshot {
+    /// Inspect a file itself without interpreting its suffix as an image container.
+    pub(crate) fn raw(path: &std::path::Path) -> io::Result<Self> {
+        Self::single(Segment::open(path)?)
+    }
+    fn single(first: Segment) -> io::Result<Self> {
+        Ok(Self {
+            size: first.size,
+            file: Storage::Raw(first.file.try_clone()?),
+            parts: vec![first],
+        })
+    }
     pub fn open(path: &std::path::Path) -> io::Result<Self> {
         let first = Segment::open(path)?;
         let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
         if !matches!(ext.to_ascii_lowercase().as_str(), "e01" | "s01" | "ex01") {
-            return Ok(Self {
-                size: first.size,
-                file: Storage::Raw(first.file.try_clone()?),
-                parts: vec![first],
-            });
+            return Self::single(first);
         }
         let prefix = &ext[..ext.len() - 2];
         let mut parts = vec![first];

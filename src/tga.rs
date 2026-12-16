@@ -11,7 +11,7 @@ const MAX_PACKETS: u64 = 1_000_000;
 /// Return the exact byte length for an unpaletted 8-bit grayscale or 24/32-bit
 /// true-color TGA. The view may also contain unrelated bytes after the image.
 /// Reject truncation rather than accepting a partial file on such a weak header.
-pub fn size(v: &View<'_>) -> io::Result<Option<u64>> {
+pub(crate) fn size(v: &View<'_>) -> io::Result<Option<u64>> {
     let mut h = [0; 18];
     if v.len() < (h.len() + FOOTER.len()) as u64 {
         return Ok(None);
@@ -77,3 +77,6 @@ pub fn size(v: &View<'_>) -> io::Result<Option<u64>> {
     v.read_at(end, &mut footer)?;
     Ok((&footer == FOOTER).then_some(end + FOOTER.len() as u64))
 }
+
+#[cfg(test)]
+mod tests;
