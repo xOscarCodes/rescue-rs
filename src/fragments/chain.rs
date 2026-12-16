@@ -2,6 +2,7 @@
 //! number of jumps needed to repair each record. Only a validated record
 //! can advance the search to the next record. Never fill missing bytes.
 use super::*;
+use std::collections::VecDeque;
 
 mod dense;
 
@@ -337,6 +338,7 @@ struct Stage {
     last: u64,
     width: i64,
     advanced: bool,
+    jpeg_overflow: bool,
 }
 
 impl Stage {
@@ -346,7 +348,7 @@ impl Stage {
         path: &mut Path,
         next: u64,
         depth: u64,
-        pending: &mut Vec<(Path, Window)>,
+        pending: &mut VecDeque<(Path, Window)>,
     ) -> io::Result<()> {
         let last = (self.last + 1 - depth).min(path.len() / s.block);
         for i in next..=last {
@@ -377,7 +379,7 @@ impl Stage {
         &mut self,
         s: &mut Search<'_>,
         path: &Path,
-        pending: &mut Vec<(Path, Window)>,
+        pending: &mut VecDeque<(Path, Window)>,
     ) -> io::Result<()> {
         s.spend(64 * (path.runs.len() - self.root) as u64)?;
         if let Some(table) = &self.table
@@ -399,7 +401,7 @@ impl Stage {
                     if pending.len() >= MAX_PENDING {
                         return limited();
                     }
-                    pending.push((path.clone(), bad));
+                    pending.push_back((path.clone(), bad));
                     self.advanced = true;
                 }
             }
@@ -407,10 +409,14 @@ impl Stage {
                 if let Some(bad) = jpeg::advance(s, &v, Some(path.runs[0].size))?
                     && bad.hi > path.split + s.block
                 {
+                    // This is a candidate for one *more* jump. A full
+                    // queue must not truncate the current depth or conceal
+                    // another complete mapping at that same depth.
                     if pending.len() >= MAX_PENDING {
-                        return limited();
+                        self.jpeg_overflow = true;
+                    } else {
+                        pending.push_back((path.clone(), bad));
                     }
-                    pending.push((path.clone(), bad));
                 }
             }
             "gz" | "zip" => {
@@ -435,8 +441,39 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
     let Some(window) = window else { return Ok(()) };
     let b = s.block;
     let blocks = (s.source.len() - s.header % b).div_ceil(b);
-    let mut pending = vec![(Path::root(s), window)];
-    while let Some((mut path, window)) = pending.pop() {
+    let mut pending = VecDeque::from([(Path::root(s), window)]);
+    let jpeg = s.key == "jpg";
+    let mut incomplete = None;
+    let mut jpeg_depth = 0;
+    let mut frontier_size = 1;
+    loop {
+        // A JPEG decoder may consume many unrelated sectors before it
+        // reports an error. Finish all paths with the fewest jumps first.
+        // PNG and Ogg advance by validated records and keep depth-first order.
+        let entry = if jpeg {
+            pending.pop_front()
+        } else {
+            pending.pop_back()
+        };
+        let Some((mut path, window)) = entry else {
+            break;
+        };
+        if jpeg {
+            let depth = path.runs.len();
+            if jpeg_depth != depth {
+                jpeg_depth = depth;
+                frontier_size = pending.len() as u64 + 1;
+            }
+            if s.found
+                .as_ref()
+                .is_some_and(|(_, runs)| runs.len() <= depth)
+            {
+                return Ok(());
+            }
+            if incomplete.is_some_and(|n| depth >= n) {
+                return limited();
+            }
+        }
         let first = window.lo.div_ceil(b).max(path.split / b + 1);
         let last = (window.hi.min(s.max) - 1) / b;
         if first > last || first * b > path.len() {
@@ -459,7 +496,9 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
         let attempts = if table.is_some() {
             65_536
         } else {
-            (24 << 20) / (window.hi + 2048)
+            // Share the per-stage effort across all viable JPEG prefixes.
+            // A single surviving prefix retains the original work allowance.
+            (24 << 20) / (window.hi + 2048) / frontier_size
         };
         let splits = last - first + 1;
         let mut stage = Stage {
@@ -469,6 +508,7 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             last,
             width: 0,
             advanced: false,
+            jpeg_overflow: false,
         };
         // Archives already tested one jump. Pages must test one again:
         // a repaired page may be followed by another damaged page.
@@ -476,6 +516,9 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
         let depth_limit = if s.key == "jpg" { 1 } else { MAX_DEPTH };
         for depth in start..=depth_limit.min(splits).min((MAX_RUNS - root) as u64) {
             stage.width = radius(splits, blocks, depth, attempts) as i64;
+            if jpeg && stage.width == 0 {
+                return limited();
+            }
             if stage.width > 0 {
                 stage.explore(s, &mut path, first, depth, &mut pending)?;
             }
@@ -495,6 +538,9 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             if stage.advanced {
                 break;
             }
+        }
+        if stage.jpeg_overflow {
+            incomplete.get_or_insert(root + 1);
         }
         if !stage.advanced && stage.table.is_some() {
             dense::search(s, &mut stage, &path, &mut pending)?;

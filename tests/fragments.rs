@@ -264,6 +264,48 @@ fn recover_two_runs_with_exact_logical_limit_and_real_checksums() -> io::Result<
 }
 
 #[test]
+fn jpeg_resolves_nearby_gaps_before_searching_longer_chains() -> io::Result<()> {
+    use std::io::Read;
+    let mut demo = Vec::new();
+    flate2::read::GzDecoder::new(&include_bytes!("../examples/sample/image.dd.gz")[..])
+        .read_to_end(&mut demo)?;
+    let original = &demo[4 << 20..(4 << 20) + 1911];
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("disk.dd");
+    for (i, last) in [13usize, 10, 13].into_iter().enumerate() {
+        let mut image = vec![0; 64 * 512];
+        image[10 * 512..11 * 512].fill(0xa5);
+        if last == 13 {
+            image[12 * 512..13 * 512].fill(0xa5);
+        }
+        for (block, data) in [8, 9, 11, last].into_iter().zip(original.chunks(512)) {
+            image[block * 512..block * 512 + data.len()].copy_from_slice(data);
+        }
+        if i == 2 {
+            // Two equally short solutions. An exhaustive check at the
+            // winning depth must decline both, regardless of visit order.
+            image.copy_within(13 * 512..14 * 512, 15 * 512);
+        }
+        fs::write(&path, &image)?;
+        let out = tmp.path().join(i.to_string());
+        let (stats, hits) = scan(&path, Some(&out), &options("jpg"))?;
+        assert_eq!(stats.fragment_limited, 0, "case {i} {stats:?}");
+        if i == 2 {
+            assert_eq!(stats.fragment_ambiguous, 1);
+            assert!(hits.is_empty());
+        } else {
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].fragments.len(), 3);
+            assert_eq!(
+                fs::read(out.join(hits[0].filename.as_ref().unwrap()))?,
+                original
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn jpeg_marker_walk_can_absorb_foreign_sectors_but_entropy_cannot() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("image");

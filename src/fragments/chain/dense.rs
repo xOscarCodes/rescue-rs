@@ -106,7 +106,7 @@ pub(super) fn search(
     s: &mut Search<'_>,
     stage: &mut Stage,
     path: &Path,
-    pending: &mut Vec<(Path, Window)>,
+    pending: &mut VecDeque<(Path, Window)>,
 ) -> io::Result<()> {
     let Some(table) = &stage.table else {
         return Ok(());
