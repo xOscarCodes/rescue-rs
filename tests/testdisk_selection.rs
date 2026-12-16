@@ -608,3 +608,33 @@ fn native_list_uses_the_temporary_fat_type_on_a_mislabeled_slot() -> io::Result<
     assert_eq!(fs::read(src)?, raw);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires REFERENCE_BIN with non-interactive TestDisk"]
+fn native_mac_type_does_not_set_the_fat32_root_directory_flag() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("disk");
+    let raw = volume_image();
+    fs::write(&src, &raw)?;
+    let script = "partition_mac,advanced,addpart,s,64,S,191,T,0d,255,list,fullpathname";
+    let (log, output) = native(&src, script)?;
+    assert!(output.is_none());
+    // partmac.c sets part_type_mac only. fat_dir.c:386 checks upart_type
+    // and falls back to the zero-length FAT12/16 fixed root.
+    assert!(
+        log.contains("DOS_FAT_32") && log.contains("Directory /"),
+        "{log}"
+    );
+    assert!(!log.contains("NOTE.TXT"), "{log}");
+    let mut entries = vec![];
+    parse(script)?.execute(&src, None, 0, 0, &Cancel::default(), |event| {
+        let Event::Listed(entry) = event else {
+            panic!()
+        };
+        entries.push(entry.path);
+        Ok(())
+    })?;
+    assert_eq!(entries, ["/NOTE.TXT", "/_LD.TXT"]);
+    assert_eq!(fs::read(src)?, raw);
+    Ok(())
+}

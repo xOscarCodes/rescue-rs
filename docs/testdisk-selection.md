@@ -51,6 +51,8 @@ The [script dispatcher](https://github.com/cgsecurity/testdisk/blob/1656893508ab
 - [GPT](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/partgpt.c#L404) logs the filesystem hint but leaves the GUID unused, so no slot is inserted. Rescue exposes only the requested extent and hint.
 - [Sun](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/partsun.c#L293) creates a zero-byte image in the test. Rescue measures the specified cylinders.
 
+File listings can also differ. On the Mac FAT32 test volume, `T,0d` sets the [Mac partition type](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/partmac.c#L361). The [C directory reader](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/fat_dir.c#L386) checks a separate filesystem field, takes the FAT12/16 path and reports an empty root. Rescue reads the FAT32 root cluster from the volume metadata and lists both the live and deleted file on that fixture.
+
 ## Use and verify the selection
 
 Append one read-only Advanced action or export, including `copy`, `list`, `list,filecopy`, `undelete,allundelete`, `boot`, `boot,list` or `superblock`. Raw copies use exactly the selected range. Filesystem actions require a compatible reader and independently validated metadata. Backup-based listing still requires the correct boot type, volume geometry and a unique usable backup. Temporary selections cannot drive repairs, backup logs or partition table writes.
