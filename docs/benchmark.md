@@ -1,5 +1,18 @@
 # Recovery and verification benchmark
 
+## Rescue 0.6.0
+
+The [80 measurements](benchmark-0.6.csv) compare the Rust scanner from [`5069bee`](https://github.com/xOscarCodes/rescue-rs/commit/5069bee60873735d08ea5b880dfd55d365980a86) with the 0.4.0 baseline. The shared Linux VM was also compiling other targets. The four-worker median on noise was 1.72 times the single-worker median. Every noisy trial recovered and verified the 32 known PNGs from 53,372 candidate starts. Every sparse trial reported zero candidates. Workers ran in alternating order, with ten timed runs per configuration and version.
+
+| 256 MiB input | Workers | 0.4.0 median MiB/s | 0.6.0 median MiB/s | 0.6.0 range in MiB/s | 0.6.0 peak RSS in KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Noise and PNGs | 1 | 892.95 | 939.33 | 686.50–1,105.41 | 9,380 |
+| Noise and PNGs | 4 | 1,567.27 | 1,613.22 | 1,321.73–2,000.87 | 15,556 |
+| Sparse zeros | 1 | 10,160.31 | 9,148.47 | 5,238.43–10,823.61 | 9,116 |
+| Sparse zeros | 4 | 11,680.66 | 11,753.13 | 1,572.75–12,819.15 | 15,228 |
+
+These are cached, synthetic workloads for default scanning plus manifest verification. They do not estimate physical device throughput, multi-fragment search cost or I/O retries.
+
 ## Rescue 0.5.0
 
 The final comparison at `39c63e6` covered [80 trials](benchmark-0.5.csv) with the same paired order, dataset and worker counts as the earlier comparison below. All noisy inputs yielded 32 byte-exact PNGs from 53,372 candidates. The sparse runs had no candidates or files. Recovery and verification together reached a median of 1,769.12 MiB/s on noise with four workers, 1.70 times the single-worker result. The sparse four-worker median was 10.3% lower than the paired 0.4.0 result. Results varied across repeated trials on the shared Linux VM.
