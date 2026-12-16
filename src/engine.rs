@@ -1,6 +1,6 @@
 //! Parallel header discovery, followed by ordered validation and publication.
 use crate::{output::Output, *};
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use rayon::prelude::*;
 use std::{
     cmp::Reverse,
@@ -14,10 +14,11 @@ const MAX_SCAN_MEMORY: usize = 256 << 20;
 const MAX_HITS: usize = 65_536;
 const ESTIMATE_LIMIT: u64 = 16 << 20;
 
-#[derive(Clone)]
 struct Scanner {
     signatures: Vec<Signature>,
     matcher: AhoCorasick,
+    prefixes: Option<Prefixes>,
+    skip_zeros: bool,
     overlap: usize,
     aligned: Vec<Vec<usize>>,
 }
@@ -26,12 +27,60 @@ struct Scanner {
 // identifiers are u32, so a full hit list requires only 512 KiB per worker.
 type Hit = (u32, u32);
 
+// For large catalogues most byte pairs cannot start any pattern. A
+// 128 KiB table lets us check adjacent pairs independently, without a
+// state transition per byte. Chain patterns sharing the same prefix.
+struct Prefixes {
+    first: Vec<u16>,
+    next: Vec<u16>,
+}
+
+impl Prefixes {
+    fn new(rules: &[Signature]) -> Option<Self> {
+        if !(100..u16::MAX as usize).contains(&rules.len())
+            || rules.iter().any(|s| s.magic.len() < 2)
+        {
+            return None;
+        }
+        let mut first = vec![u16::MAX; 65536];
+        let mut next = Vec::with_capacity(rules.len());
+        for (i, s) in rules.iter().enumerate() {
+            let key = u16::from_le_bytes([s.magic[0], s.magic[1]]) as usize;
+            next.push(first[key]);
+            first[key] = i as u16;
+        }
+        Some(Self { first, next })
+    }
+}
+
 #[derive(Default)]
 struct Chunk {
     data: Vec<u8>,
     // (file start relative to this chunk, signature priority)
     hits: Vec<Hit>,
     error: Option<io::Error>,
+}
+
+// Reuse the bytes we already read to locate each hit. Keep this layer
+// below View so even cached reads obey the probe budget and cancellation.
+struct ChunkSource<'a> {
+    image: &'a dyn ImageSource,
+    start: u64,
+    data: &'a [u8],
+}
+
+impl ImageSource for ChunkSource<'_> {
+    fn read_chunk(&self, offset: u64, dest: &mut [u8]) -> io::Result<usize> {
+        if let Some(pos) = offset.checked_sub(self.start)
+            && pos < self.data.len() as u64
+        {
+            let bytes = &self.data[pos as usize..];
+            let n = dest.len().min(bytes.len());
+            dest[..n].copy_from_slice(&bytes[..n]);
+            return Ok(n);
+        }
+        self.image.read_chunk(offset, dest)
+    }
 }
 
 // Common single-byte patterns, blank sectors and weak filesystem signatures
@@ -48,17 +97,17 @@ fn block_only(s: &Signature) -> bool {
 }
 
 impl Scanner {
-    fn configured(opts: &Options) -> io::Result<Self> {
+    fn configured(opts: &Options) -> io::Result<Arc<Self>> {
         use std::sync::OnceLock;
         // Reuse the automaton across disk images in long-running library and GUI sessions.
-        static SCANNERS: [OnceLock<Scanner>; 2] = [OnceLock::new(), OnceLock::new()];
+        static SCANNERS: [OnceLock<Arc<Scanner>>; 2] = [OnceLock::new(), OnceLock::new()];
         let cache = &SCANNERS[opts.extended as usize];
         let standard = opts.formats.is_empty() && opts.signature_file.is_none();
         if standard && let Some(scanner) = cache.get() {
             Self::validate_options(opts, scanner.overlap)?;
             return Ok(scanner.clone());
         }
-        let scanner = Self::new(catalog::signatures(opts)?, opts)?;
+        let scanner = Arc::new(Self::new(catalog::signatures(opts)?, opts)?);
         if standard {
             let _ = cache.set(scanner.clone());
         }
@@ -111,37 +160,97 @@ impl Scanner {
                 .push(i);
             }
         }
-        let matcher = AhoCorasick::new(signatures[..split].iter().map(|s| &s.magic))
+        // The default builder chooses an NFA for over 100 patterns. Use
+        // a DFA when even one 256-entry u32 row per pattern byte fits
+        // in 8 MiB. Long custom rules can otherwise inflate this to 64 MiB.
+        let rules = &signatures[..split];
+        let bytes = rules.iter().map(|s| s.magic.len()).sum::<usize>();
+        let kind = if bytes <= 8192 {
+            AhoCorasickKind::DFA
+        } else {
+            AhoCorasickKind::ContiguousNFA
+        };
+        let matcher = AhoCorasick::builder()
+            .kind(Some(kind))
+            .build(rules.iter().map(|s| &s.magic))
             .map_err(io::Error::other)?;
+        let skip_zeros = rules.iter().all(|s| s.magic.iter().any(|&b| b != 0));
         Ok(Self {
+            prefixes: Prefixes::new(rules),
             signatures,
             matcher,
+            skip_zeros,
             aligned,
             overlap,
         })
     }
 
-    fn search(&self, chunk: &mut Chunk, core: usize, base: u64, cancel: &Cancel) -> io::Result<()> {
-        chunk.hits.clear();
+    fn record(&self, hits: &mut Vec<Hit>, core: usize, start: usize, id: usize) -> io::Result<()> {
+        // Ownership depends on the inferred file start, even if the
+        // matching bytes lie entirely in the next worker's range.
+        if let Some(pos) = start.checked_sub(self.signatures[id].offset)
+            && pos < core
+        {
+            if hits.len() == MAX_HITS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "too many signatures in one chunk, reduce chunk size or filter formats",
+                ));
+            }
+            hits.push((pos as u32, id as u32));
+        }
+        Ok(())
+    }
+
+    fn search_bytes(&self, chunk: &mut Chunk, core: usize, cancel: &Cancel) -> io::Result<()> {
+        let data = &chunk.data;
+        // Include lookahead when checking whether a zero run is safe to skip.
+        let (blocks, tail) = data.as_chunks::<64>();
+        if self.skip_zeros && blocks.iter().all(|b| *b == [0; 64]) && tail.iter().all(|&b| b == 0) {
+            return Ok(());
+        }
+        if let Some(table) = &self.prefixes {
+            // Repetitive data can trigger a long chain at every byte.
+            // Bound prefix checks by bytes compared and restart with
+            // Aho-Corasick on those chunks, keeping search linear.
+            let mut remaining = data.len() / 2;
+            for (start, &pair) in data.array_windows::<2>().enumerate() {
+                let mut id = table.first[u16::from_le_bytes(pair) as usize];
+                while id != u16::MAX {
+                    if cancel.cancelled() {
+                        return Ok(());
+                    }
+                    let magic = &self.signatures[id as usize].magic;
+                    let Some(left) = remaining.checked_sub(magic.len()) else {
+                        chunk.hits.clear();
+                        return self.search_automaton(chunk, core, cancel);
+                    };
+                    remaining = left;
+                    if data[start..].starts_with(magic) {
+                        self.record(&mut chunk.hits, core, start, id as usize)?;
+                    }
+                    id = table.next[id as usize];
+                }
+            }
+            Ok(())
+        } else {
+            self.search_automaton(chunk, core, cancel)
+        }
+    }
+
+    fn search_automaton(&self, chunk: &mut Chunk, core: usize, cancel: &Cancel) -> io::Result<()> {
         for m in self.matcher.find_overlapping_iter(&chunk.data) {
             if cancel.cancelled() {
                 return Ok(());
             }
-            let id = m.pattern().as_usize();
-            // Ownership depends on the inferred file start, even if the
-            // matching bytes lie entirely in the next worker's range.
-            if let Some(pos) = m.start().checked_sub(self.signatures[id].offset)
-                && pos < core
-            {
-                if chunk.hits.len() == MAX_HITS {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "too many signatures in one chunk, reduce chunk size or filter formats",
-                    ));
-                }
-                chunk.hits.push((pos as u32, m.pattern().as_u32()));
-            }
+            self.record(&mut chunk.hits, core, m.start(), m.pattern().as_usize())?;
         }
+        Ok(())
+    }
+
+    fn search(&self, chunk: &mut Chunk, core: usize, base: u64, cancel: &Cancel) -> io::Result<()> {
+        chunk.hits.clear();
+        self.search_bytes(chunk, core, cancel)?;
         if !self.aligned.is_empty() {
             let first = ((512 - base % 512) % 512) as usize;
             for pos in (first..core).step_by(512) {
@@ -182,7 +291,7 @@ impl Scanner {
         image: &View<'_>,
         opts: &Options,
         cancel: &Cancel,
-        mut consume: impl FnMut(u64, usize, &[Hit]) -> io::Result<()>,
+        mut consume: impl FnMut(u64, usize, &Chunk) -> io::Result<()>,
     ) -> io::Result<()> {
         let stride = opts.chunk_size as u64;
         let workers = image.len().div_ceil(stride).min(opts.threads as u64) as usize;
@@ -221,7 +330,7 @@ impl Scanner {
                     return Err(error);
                 }
                 let core = chunk.data.len().min(opts.chunk_size);
-                consume(opts.offset + base, core, &chunk.hits)?;
+                consume(opts.offset + base, core, chunk)?;
                 base += core as u64;
             }
         }
@@ -366,6 +475,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         offset: u64,
         hits: &[Hit],
         scanner: &Scanner,
+        source: &ChunkSource<'_>,
     ) -> io::Result<Option<Candidate>> {
         self.covered.advance(offset);
         if offset < self.covered.until {
@@ -373,7 +483,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         }
         let mut fallback = None;
         let limit = (self.end - offset).min(self.opts.max_file_size);
-        let view = View::new(self.image, offset, limit, self.cancel)?
+        let view = View::new(source, offset, limit, self.cancel)?
             .with_probe_budget(&self.probe_bytes_left);
         for (index, &(_, id)) in hits.iter().enumerate() {
             let sig = &scanner.signatures[id as usize];
@@ -400,7 +510,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 };
                 let mut gap = None;
                 if self.opts.fragments && fragments::eligible(&sig.key, extent.is_some()) {
-                    let physical = View::new(self.image, offset, self.end - offset, self.cancel)?;
+                    let physical = View::new(source, offset, self.end - offset, self.cancel)?;
                     match fragments::search(
                         &sig.key,
                         &physical,
@@ -490,11 +600,16 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         &mut self,
         start: u64,
         core: usize,
-        hits: &[Hit],
+        chunk: &Chunk,
         scanner: &Scanner,
     ) -> io::Result<()> {
         self.stats.scanned += core as u64;
-        for group in hits.chunk_by(|a, b| a.0 == b.0) {
+        let source = ChunkSource {
+            image: self.image,
+            start,
+            data: &chunk.data,
+        };
+        for group in chunk.hits.chunk_by(|a, b| a.0 == b.0) {
             if self.cancel.cancelled() {
                 return Ok(());
             }
@@ -503,7 +618,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             if self.cancel.cancelled() {
                 return Ok(());
             }
-            let candidate = self.probe(offset, group, scanner)?;
+            let candidate = self.probe(offset, group, scanner, &source)?;
             if candidate.is_some() {
                 self.flush_pending(offset)?;
                 if self.cancel.cancelled() {
@@ -600,8 +715,8 @@ pub fn run(
             sub.offset = at;
             recovery.end = at + len;
             let run = View::new(file, at, len, cancel)?;
-            scanner.scan(&run, &sub, cancel, |start, core, hits| {
-                recovery.consume(start, core, hits, &scanner)
+            scanner.scan(&run, &sub, cancel, |start, core, chunk| {
+                recovery.consume(start, core, chunk, &scanner)
             })?;
             if cancel.cancelled() {
                 return Err(io::Error::other("cancelled"));
@@ -616,8 +731,8 @@ pub fn run(
         }
         result
     } else {
-        scanner.scan(&selected, opts, cancel, |start, core, hits| {
-            recovery.consume(start, core, hits, &scanner)
+        scanner.scan(&selected, opts, cancel, |start, core, chunk| {
+            recovery.consume(start, core, chunk, &scanner)
         })
     };
     if let Err(error) = result
@@ -649,6 +764,113 @@ mod tests {
     }
 
     #[test]
+    fn cached_probes_charge_for_reads_and_continue_past_lookahead() -> io::Result<()> {
+        struct Suffix;
+        impl ImageSource for Suffix {
+            fn read_chunk(&self, offset: u64, dest: &mut [u8]) -> io::Result<usize> {
+                assert_eq!((offset, dest.len()), (104, 2));
+                dest.copy_from_slice(b"EF");
+                Ok(2)
+            }
+        }
+        let source = ChunkSource {
+            image: &Suffix,
+            start: 100,
+            data: b"ABCD",
+        };
+        let cancel = Cancel::default();
+        let budget = AtomicU64::new(7);
+        let view = View::new(&source, 101, 5, &cancel)?.with_probe_budget(&budget);
+        let mut buf = [0; 5];
+        view.read_at(0, &mut buf[..2])?;
+        assert_eq!(&buf[..2], b"BC");
+        view.read_at(0, &mut buf)?;
+        assert_eq!(&buf, b"BCDEF");
+        assert!(view.read_at(0, &mut buf[..1]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn zero_windows_preserve_aligned_rules_custom_zeros_and_lookahead() -> io::Result<()> {
+        let opts = Options::default();
+        let cancel = Cancel::default();
+        let aligned = Signature {
+            structured: true,
+            ..signature(0, &[0])
+        };
+        let scanner = Scanner::new(vec![aligned, signature(0, b"\0x")], &opts)?;
+        let mut chunk = Chunk {
+            data: vec![0; 65],
+            ..Chunk::default()
+        };
+        scanner.search(&mut chunk, 64, 0, &cancel)?;
+        assert_eq!(chunk.hits, [(0, 1)]);
+        chunk.data[64] = b'x';
+        scanner.search(&mut chunk, 64, 0, &cancel)?;
+        assert_eq!(chunk.hits, [(0, 1), (63, 0)]);
+        let scanner = Scanner::new(vec![signature(0, b"\0\0")], &opts)?;
+        chunk.data.truncate(3);
+        scanner.search(&mut chunk, 3, 0, &cancel)?;
+        assert_eq!(chunk.hits, [(0, 0), (1, 0)]);
+        Ok(())
+    }
+
+    #[test]
+    fn large_rule_sets_use_compact_tables() -> io::Result<()> {
+        let opts = Options::default();
+        let default = Scanner::configured(&opts)?;
+        assert_eq!(default.matcher.kind(), AhoCorasickKind::DFA);
+        let rules = (1..=3).map(|b| signature(0, &[b; 4095])).collect();
+        let scanner = Scanner::new(rules, &opts)?;
+        assert_eq!(scanner.matcher.kind(), AhoCorasickKind::ContiguousNFA);
+        let mut chunk = Chunk {
+            data: vec![2; 4096],
+            ..Chunk::default()
+        };
+        scanner.search(&mut chunk, 4096, 0, &Cancel::default())?;
+        assert_eq!(chunk.hits, [(0, 1), (1, 1)]);
+        Ok(())
+    }
+
+    #[test]
+    fn prefix_search_and_dense_fallback_match_the_automaton() -> io::Result<()> {
+        let opts = Options::default();
+        let cancel = Cancel::default();
+        let mut rules = vec![
+            signature(0, b"AB"),
+            signature(2, b"AB"),
+            signature(0, b"ABA"),
+        ];
+        rules.extend((0..100).map(|b| signature(0, &[b'A', b'B', b])));
+        let mut scanner = Scanner::new(rules.clone(), &opts)?;
+        let mut reference = Scanner::new(rules.clone(), &opts)?;
+        reference.prefixes = None;
+        assert!(scanner.prefixes.is_some());
+
+        // The sparse input fits the prefix budget, with signatures
+        // overlapping and starting beyond the end of the core. The dense
+        // input forces a restart after matches have already been recorded.
+        let mut sparse = vec![b'X'; 8192];
+        sparse[..5].copy_from_slice(b"ABABA");
+        sparse[8190..].copy_from_slice(b"AB");
+        for data in [sparse, b"AB".repeat(4096)] {
+            let mut chunk = Chunk {
+                data,
+                ..Chunk::default()
+            };
+            scanner.search(&mut chunk, 8190, 0, &cancel)?;
+            let hits = std::mem::take(&mut chunk.hits);
+            reference.search(&mut chunk, 8190, 0, &cancel)?;
+            assert!(!hits.is_empty());
+            assert_eq!(hits, chunk.hits);
+        }
+        rules.push(signature(0, b"A"));
+        scanner = Scanner::new(rules, &opts)?;
+        assert!(scanner.prefixes.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn every_chunk_split_has_one_owner() -> io::Result<()> {
         let mut image = tempfile::tempfile()?;
         image.write_all(b"xx..ABC..ABC..ABC")?;
@@ -664,8 +886,8 @@ mod tests {
                 };
                 let scanner = Scanner::new(vec![signature(2, b"ABC")], &opts)?;
                 let mut starts = vec![];
-                scanner.scan(&view, &opts, &cancel, |base, _, hits| {
-                    starts.extend(hits.iter().map(|(pos, _)| base + *pos as u64));
+                scanner.scan(&view, &opts, &cancel, |base, _, chunk| {
+                    starts.extend(chunk.hits.iter().map(|(pos, _)| base + *pos as u64));
                     Ok(())
                 })?;
                 assert_eq!(starts, [2, 7]);
