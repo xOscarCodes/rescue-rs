@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod cli_aliases;
 mod mcp;
 use clap::{Args, Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
@@ -13,7 +14,14 @@ use std::{
 
 /// Analyze raw, E01, Ex01 or S01 disk images read-only. Always choose new destinations on separate storage.
 #[derive(Parser)]
-#[command(version)]
+#[command(
+    version,
+    after_help = "Classic syntax (one image per invocation):
+  rescue -l|-lu|/list IMAGE
+  rescue -lu /backup IMAGE -o NEW_FILE
+  rescue -lu /saveheader IMAGE -o NEW_FILE
+  rescue [/d NEW_DESTINATION] /cmd IMAGE SCRIPT"
+)]
 struct Cli {
     /// Emit JSON (JSON Lines for acquire, scan, recover, deleted and fs-list).
     #[arg(long, global = true)]
@@ -2199,102 +2207,14 @@ fn main() -> ExitCode {
     }
 }
 
-// Preserve PhotoRec's positional /d and /cmd form without ever feeding
-// filesystem arguments back into the option parser as flags.
-fn command_line(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
-    let first = 1 + argv
-        .iter()
-        .skip(1)
-        .take_while(|s| *s == "--quiet" || *s == "--json")
-        .count();
-    let Some(tail) = argv.get(first..) else {
-        return argv;
-    };
-    if let [single] = tail {
-        if matches!(single.to_str(), Some("/v" | "/version" | "-version")) {
-            argv[first] = "--version".into();
-            return argv;
-        }
-        if matches!(single.to_str(), Some("/h" | "/help" | "/?" | "-help")) {
-            argv[first] = "--help".into();
-            return argv;
-        }
-    }
-    if let [list, image] = tail
-        && matches!(list.to_str(), Some("-l" | "-lu" | "/list" | "-list"))
-    {
-        let sectors = list == "-lu";
-        let image = image.clone();
-        argv.truncate(first);
-        argv.push("inspect".into());
-        argv.push(if sectors {
-            "--lba".into()
-        } else {
-            "--heads=255".into()
-        });
-        argv.push("--".into());
-        argv.push(image);
-        return argv;
-    }
-    if tail.first().is_some_and(|t| t == "fidentify") {
-        for arg in argv.iter_mut().skip(first + 1) {
-            match arg.to_str() {
-                Some("--") => break,
-                Some("/check" | "-check") => *arg = "--check".into(),
-                Some("/time" | "-time") => *arg = "--time".into(),
-                Some(s) if s.starts_with('+') => *arg = format!("--hints={}", &s[1..]).into(),
-                _ => (),
-            }
-        }
-        return argv;
-    }
-    if let [cmd, image, script] = tail
-        && cmd == "/cmd"
-    {
-        let args = [
-            "testdisk".into(),
-            "--".into(),
-            image.clone(),
-            script.clone(),
-        ];
-        argv.truncate(first);
-        argv.extend(args);
-    } else if let [d, dest, cmd, image, script] = tail
-        && (d == "/d" || d == "-d")
-        && cmd == "/cmd"
-    {
-        let mut output = std::ffi::OsString::from("--output=");
-        output.push(dest);
-        if script.to_str().is_some_and(|s| {
-            s.split(',').any(|token| {
-                matches!(
-                    token,
-                    "advanced" | "analyse" | "analyze" | "delete" | "mbr_code"
-                )
-            })
-        }) {
-            let args = [
-                "testdisk-copy".into(),
-                output,
-                "--".into(),
-                image.clone(),
-                script.clone(),
-            ];
-            argv.truncate(first);
-            argv.extend(args);
-            return argv;
-        }
-        let mut option = std::ffi::OsString::from("--photorec-cmd=");
-        option.push(script);
-        let args = ["recover".into(), output, option, "--".into(), image.clone()];
-        argv.truncate(first);
-        argv.extend(args);
-    }
-    argv
-}
-
 fn cli_main() -> ExitCode {
-    let cli = Cli::parse_from(command_line(std::env::args_os().collect()));
+    let (cli, export) = match cli_aliases::command_line(std::env::args_os().collect()) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("rescue: {message}");
+            return ExitCode::from(2);
+        }
+    };
     if let Command::Mcp(config) = cli.command {
         return match mcp::serve(config) {
             Ok(()) => ExitCode::SUCCESS,
@@ -2319,7 +2239,14 @@ fn cli_main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let mut out = io::stdout().lock();
-    match execute(cli, &cancel, &mut out).and_then(|_| out.flush()) {
+    let result = execute(cli, &cancel, &mut out).and_then(|()| {
+        if let Some(save) = export {
+            out.flush()?;
+            execute(save, &cancel, &mut out)?;
+        }
+        out.flush()
+    });
+    match result {
         Err(e) if !interrupted.cancelled() => {
             eprintln!("rescue: {e}");
             ExitCode::FAILURE
