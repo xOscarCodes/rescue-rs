@@ -34,6 +34,7 @@ Keep the same volume offset for both commands. Copy the absolute `entry` value f
 | Option | Default and effect |
 | --- | --- |
 | `--formats` | All enabled families. Use comma-separated keys from `rescue formats`. For example, `riff` includes WAV, AVI and WebP, and `zip` includes ZIP-based documents. |
+| `--signature-file` | Optional local PhotoRec-style rules. Custom matches use estimated boundaries. |
 | `--extended` | Off. Adds signature-only families. In `rescue --json formats --extended`, look for `structured: false`. |
 | `--embedded` | Off. Enables hits inside accepted files. Expect duplicates and higher output volume. |
 | `--partial` | Off. Retains some candidates where a parser ran out of available bytes. |
@@ -43,6 +44,16 @@ Keep the same volume offset for both commands. Copy the absolute `entry` value f
 | `--max-files`, `--max-output-bytes` | 100000 files and the maximum unsigned 64-bit byte count. Exceeding either stops the run with an error, including during dry scans. Leave room for metadata and filesystem overhead. |
 
 Workers search overlapping chunks in parallel. The library validates candidates and writes files in source order. Scan buffers including overlap are capped at 256 MiB combined. Hit lists, parsers and other allocations use additional memory. If a chunk exceeds 65,536 signature hits, reduce `--chunk-size` or narrow `--formats`. Repeated parser reads have a shared budget of 16 times the selected length plus 64 MiB. A budget error means the scan is incomplete.
+
+### Use a custom signature
+
+A UTF-8 text file can contain lines with an extension, a byte offset in the candidate and an exact byte pattern. Offsets may be decimal or hexadecimal. Join quoted strings, single quoted bytes and hexadecimal byte pairs with commas or whitespace. Lines starting with a hash are comments. For example, save this as `custom.sig` to match the ASCII text `DATAREC` and two following bytes at offset 4.
+
+```text
+datrec 4 "DATAREC",0x0102
+```
+
+Run `rescue scan disk.img --signature-file custom.sig --formats datrec`. This accepts a subset of the PhotoRec syntax. Use 1–16 ASCII letters or digits for a distinct extension. Structured family names are reserved. Each pattern is limited to 4,095 bytes and must end within the first 65,535 bytes. The file may contain 256 rules and 64 KiB of pattern bytes in at most 512 KiB of text. Short patterns can quickly exceed the hit or output limits.
 
 ## Interpret and verify results
 
@@ -65,7 +76,7 @@ Run `rescue --json verify /mnt/recovery/photos`. Look for `completed: true` and 
 rescue --json recover disk.img --threads 4 --max-output-bytes 8589934592 -o /mnt/recovery/run2
 ```
 
-Interactive progress goes to stderr in human mode. In JSON mode, scan and recovery emit one object per line on stdout. Each has an `event` and `data`. A `found` event contains a finding, with null filename and hash during dry scans. A `progress` event or final `summary` contains counters including `scanned`, `total`, `files`, `bytes`, `elapsed_ms` and `cancelled`. Long validations and copies can delay progress. Use `--quiet` to suppress progress.
+Interactive progress goes to stderr in human mode. In JSON mode, scan and recovery emit one object per line on stdout. Each has an `event` and `data`. A `found` event contains a finding, with null filename and hash during dry scans. A `progress` event or final `summary` contains counters including `scanned`, `total`, `files`, `bytes`, `elapsed_ms` and `cancelled`. The range starts at `range_offset`. During copies, `in_flight_bytes` tracks the temporary file separately from committed bytes. A long format check can delay an update. Use `--quiet` to suppress progress.
 
 `deleted` emits one JSON object per entry and can produce no lines. Other JSON commands emit a single value. Check exit status even if stdout contains results. Success returns 0, runtime or verification failure 1, argument parsing failure 2 and cooperative cancellation 130. Use Ctrl-C to request cancellation of a scan or recovery.
 
@@ -78,7 +89,7 @@ rescue train samples -o /mnt/recovery/model.json
 rescue scan disk.img --ai-model /mnt/recovery/model.json
 ```
 
-Training averages normalized byte histograms from the first 64 KiB of each sample. Prediction reports the closest class by cosine similarity. The score measures resemblance rather than probability. Even unrelated data gets a nearest label, and compressed formats can look alike. Predictions only annotate findings. They never change file selection, boundaries or integrity. The local model contains labels and class vectors.
+Training averages normalized byte histograms from the first 64 KiB of each sample. Prediction reports the closest class by cosine similarity. The score measures resemblance. It is uncalibrated. Even unrelated data gets a nearest label, and compressed formats can look alike. Predictions only annotate findings. They never change file selection, boundaries or integrity. The local model contains labels and class vectors.
 
 ## Embed the library
 

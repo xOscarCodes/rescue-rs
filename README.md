@@ -32,7 +32,7 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 | TestDisk undelete | FAT12/16/32 deleted short entries in the root directory | Assumes contiguous free clusters. No general filesystem browser or directory tree restoration. |
 | PhotoRec carving | Parallel signature search, ordered format checks and streaming output | Assumes contiguous bytes. Original filenames and paths are generally unavailable. Extended signatures give estimated boundaries. |
 
-Run `rescue formats` for structured families and `rescue formats --extended` for the larger catalog. Signature coverage differs from upstream parser coverage. This port does not invoke the C programs.
+Run `rescue formats` for the 21 structured families and `rescue formats --extended` for 197 additional families with estimated boundaries. Signature coverage differs from upstream parser coverage. This port does not invoke the C programs.
 
 ## Optional desktop
 

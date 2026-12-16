@@ -410,7 +410,12 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
         let mut b = [0; 2048];
         let n = p.size.min(2048) as usize;
         view.read_at(p.offset, &mut b[..n])?;
-        p.filesystem = filesystem(&b[..n]).map(|(fs, _)| fs.into());
+        if let Some((fs, length)) = filesystem(&b[..n]) {
+            p.filesystem = Some(fs.into());
+            if length > p.size {
+                l.warnings.push(format!("{fs} metadata at byte {} reports a volume of {length} bytes, larger than its {}-byte partition", p.offset,p.size));
+            }
+        }
     }
     if deep {
         deep_scan(&view, &mut l)?

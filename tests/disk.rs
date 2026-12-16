@@ -149,3 +149,23 @@ fn fat12_only_restores_free_clusters() -> io::Result<()> {
     assert!(!other.exists());
     Ok(())
 }
+
+#[test]
+fn warn_about_volume_larger_than_partition() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let image = d.path().join("mbr.img");
+    let mut b = vec![0; 512 * 64];
+    b[510..512].copy_from_slice(&[85, 170]);
+    mbr_entry(&mut b, 446, 7, 1, 4);
+    b[1022..1024].copy_from_slice(&[85, 170]);
+    b[515..523].copy_from_slice(b"NTFS    ");
+    b[524] = 2;
+    b[525] = 1;
+    put64(&mut b, 512 + 40, 30);
+    put64(&mut b, 512 + 48, 3);
+    fs::write(&image, b)?;
+    let layout = inspect(&image, 512, false, &Cancel::default())?;
+    assert_eq!(layout.partitions[0].size, 2048);
+    assert!(layout.warnings.iter().any(|s| s.contains("larger than")));
+    Ok(())
+}
