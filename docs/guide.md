@@ -143,7 +143,7 @@ rescue verify /mnt/recovery/free-photos
 
 `--unallocated` reads allocation metadata from the volume starting at `--offset` on the filesystems above. Use the volume length to bound the search. Each free run is scanned separately. Allocated cluster slack and files spanning separate runs are excluded. Progress includes skipped regions. Subtract `skipped_allocated` from `scanned` to count bytes searched. If the map is unreadable or suspect, repeat without this option.
 
-`--fragments` also works without `--unallocated`. For selected JPEG, PNG, gzip, ZIP and Ogg variants, Rescue can join up to 128 runs, including later pieces that appear out of order. The signature must be in the earliest run on disk. Choose the allocation unit if known, a power of two from 512 (default) through 65,536 bytes. Each jump spans at most 64 units. The search narrows for complex layouts and can miss valid joins.
+`--fragments` also works without `--unallocated`. For selected JPEG, PNG, gzip, ZIP and Ogg variants, Rescue can join up to 128 runs, including later pieces that appear out of order. Later pieces can also precede the header physically. Keep all likely pieces inside the selected range. Choose the allocation unit if known, a power of two from 512 (default) through 65,536 bytes. Each jump spans at most 64 units. The search narrows for complex layouts and can miss valid joins.
 
 Try a dry scan with the intended options because decoder checks can be expensive. Review `fragment_ambiguous` for multiple passing layouts and `fragment_limited` for exhausted work budgets. Joined files include `.fragmented` and the manifest records all absolute ranges in copy order. See [fragment search](fragments.md) for format-specific limits.
 

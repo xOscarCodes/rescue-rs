@@ -432,6 +432,8 @@ mod tests {
                     filesystem: Filesystem::Ntfs,
                     deleted: true,
                     recoverable: true,
+                    recoverable_percent: Some(100),
+                    lost_bytes: Some(0),
                     directory: false,
                 },
             );

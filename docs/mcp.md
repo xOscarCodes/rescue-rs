@@ -69,6 +69,8 @@ Run `tools/list` in the client to discover available operations and their schema
 - Each request is limited to 1 MiB. For large assembly maps, supply a relative JSON filename. Maps with over 256 runs return separate paged records and a summary with `fragment_count`. Inspection previews up to 16 warnings. Check `warnings_truncated` and `warning_count`.
 - Pages default to 64 records and allow up to 256, subject to a 32 KiB serialized-record budget. Retention is limited to 32 MiB per job. Check `truncated`, `retained` and `total_records`. Oversize summaries and records can be replaced with a truncation marker. Use the CLI or the saved manifest for a full record. Protocol errors and tool execution errors are distinct. Check `isError` as well as job status.
 
+For deleted NTFS records, `rescue_fs_list` can include `recoverable_percent` and `lost_bytes`. Strict `rescue_fs_recover` rejects reused clusters. To explicitly export the surviving parts, pass `partial_ntfs: true` together with the record ID and a new output path. The [partial recovery report](ntfs.md) includes the number of bytes replaced by zeros.
+
 ## Optional whole-disk acquisition
 
 Ordinary sessions can only access image files. Even `--allow-writes` alone grants no physical disk access. If the operator needs a physical copy, first run `rescue devices` outside the client. Grant a specific offline disk by appending `--allow-device` followed by its exact reported path to the launch arguments. Repeat for each disk. This exposes `rescue_devices` with only the selected records. Restart after a device change. The grant is sensitive. Keep media attached and the source offline and write-protected.

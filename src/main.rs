@@ -389,6 +389,9 @@ enum Command {
         /// Record ID from fs-list for the same image and volume offset.
         #[arg(long)]
         id: u64,
+        /// Recover an assessed deleted NTFS stream, zeroing bytes in reused clusters.
+        #[arg(long)]
+        partial_ntfs: bool,
         #[command(flatten)]
         dst: Destination,
     },
@@ -1421,7 +1424,7 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             if !json {
                 writeln!(
                     out,
-                    "ID\tFilesystem\tBytes\tDirectory\tDeleted\tRecoverable (advisory)\tPath"
+                    "ID\tFilesystem\tBytes\tDirectory\tDeleted\tRecoverable (advisory)\tNTFS available %\tLost bytes\tPath"
                 )?;
             }
             let mut written = Ok(());
@@ -1434,8 +1437,17 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 } else {
                     writeln!(
                         out,
-                        "{}\t{:?}\t{}\t{}\t{}\t{}\t{:?}",
-                        e.id, e.filesystem, e.size, e.directory, e.deleted, e.recoverable, e.path
+                        "{}\t{:?}\t{}\t{}\t{}\t{}\t{}\t{}\t{:?}",
+                        e.id,
+                        e.filesystem,
+                        e.size,
+                        e.directory,
+                        e.deleted,
+                        e.recoverable,
+                        e.recoverable_percent
+                            .map_or_else(|| "-".into(), |v| v.to_string()),
+                        e.lost_bytes.map_or_else(|| "-".into(), |v| v.to_string()),
+                        e.path
                     )
                 };
                 if written.is_err() {
@@ -1565,6 +1577,35 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             id,
             dst,
             fallback,
+            partial_ntfs: true,
+        } => {
+            let r = match fallback.selected() {
+                Some(backup) => filesystem::recover_partial_with_backup(
+                    &v.image,
+                    v.offset,
+                    backup,
+                    id,
+                    &dst.output,
+                    cancel,
+                )?,
+                None => rescue::ntfs::recover_partial(&v.image, v.offset, id, &dst.output, cancel)?,
+            };
+            if json {
+                line(out, &r)?;
+            } else {
+                writeln!(
+                    out,
+                    "Deleted NTFS stream, {}% available by allocation, {} of {} bytes replaced with zeros. SHA-256 {}",
+                    r.recoverable_percent, r.lost_bytes, r.size, r.sha256
+                )?;
+            }
+        }
+        FsRecover {
+            volume: v,
+            id,
+            dst,
+            fallback,
+            partial_ntfs: false,
         } => digest(
             out,
             json,

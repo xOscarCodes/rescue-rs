@@ -55,6 +55,12 @@ pub struct Entry {
     pub directory: bool,
     pub deleted: bool,
     pub recoverable: bool,
+    /// Estimated recoverable clusters (%) for assessed deleted NTFS streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recoverable_percent: Option<u8>,
+    /// Logical bytes that partial recovery would replace with zeros.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_bytes: Option<u64>,
 }
 
 /// Identify a supported filesystem at an absolute byte offset.
@@ -152,6 +158,8 @@ fn list_in(
                     directory: e.directory,
                     deleted: e.deleted,
                     recoverable: e.recoverable,
+                    recoverable_percent: None,
+                    lost_bytes: None,
                 })
             })
         };
@@ -160,7 +168,19 @@ fn list_in(
         Filesystem::Ext => read!(ext),
         Filesystem::Hfs => read!(hfs),
         Filesystem::Reiserfs => read!(reiser),
-        Filesystem::Ntfs => read!(ntfs),
+        Filesystem::Ntfs => ntfs::list_in(snapshot, base, cancel, |e| {
+            visit(Entry {
+                filesystem,
+                id: e.id,
+                path: e.path,
+                size: e.size,
+                directory: e.directory,
+                deleted: e.deleted,
+                recoverable: e.recoverable,
+                recoverable_percent: e.recoverable_percent,
+                lost_bytes: e.lost_bytes,
+            })
+        }),
         Filesystem::Fat | Filesystem::Exfat => read!(fatvol),
     }
 }
@@ -191,6 +211,23 @@ pub fn recover_with_backup(
 ) -> io::Result<String> {
     let (snapshot, reader) = backup.open(image, base, cancel)?;
     recover_in(&snapshot, reader, base, id, destination, cancel)
+}
+
+/// Recover the surviving bytes of a deleted NTFS stream while reading
+/// through a validated backup boot record. No other filesystem is accepted.
+pub fn recover_partial_with_backup(
+    image: &Path,
+    base: u64,
+    backup: Backup,
+    id: u64,
+    destination: &Path,
+    cancel: &Cancel,
+) -> io::Result<ntfs::PartialReport> {
+    let (snapshot, reader) = backup.open(image, base, cancel)?;
+    if reader != Filesystem::Ntfs {
+        return Err(invalid("partial undelete requires an NTFS volume"));
+    }
+    ntfs::recover_partial_in(&snapshot, base, id, destination, cancel)
 }
 
 fn recover_in(
