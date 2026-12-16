@@ -1,0 +1,21 @@
+{
+  "productName": "Rescue",
+  "version": "0.1.0",
+  "identifier": "org.rescue-rs.desktop",
+  "build": {
+    "frontendDist": "dist",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      { "title": "Rescue", "width": 1100, "height": 760, "minWidth": 800, "minHeight": 600 }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; base-uri 'none'",
+      "capabilities": [
+        { "identifier": "local", "windows": ["main"], "permissions": [] }
+      ]
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png","icons/icon.ico"] }
+}

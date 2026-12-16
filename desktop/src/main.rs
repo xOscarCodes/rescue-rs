@@ -1,0 +1,395 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
+
+use rescue::{Cancel, Event, Finding, Options, Stats, Verification, disk};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+const RECENT: usize = 100;
+type Reply<T> = Result<T, String>;
+
+#[derive(Default, Clone, Serialize)]
+struct Report {
+    stats: Stats,
+    recent: VecDeque<Finding>,
+    output: Option<PathBuf>,
+    error: Option<String>,
+}
+
+impl Report {
+    fn record(&mut self, event: Event) {
+        match event {
+            Event::Progress(s) => self.stats = s,
+            Event::Found(f) => {
+                // A later I/O failure may prevent a final progress event.
+                self.stats.files += 1;
+                self.stats.bytes += f.size;
+                self.stats.in_flight_bytes = 0;
+                if self.recent.len() == RECENT {
+                    self.recent.pop_back();
+                }
+                self.recent.push_front(f);
+            }
+        }
+    }
+}
+
+// The webview only chooses *which dialog* to show. Paths and exact u64
+// partition ranges stay under native control throughout a run.
+#[derive(Default)]
+struct Session {
+    image: Option<PathBuf>,
+    parent: Option<PathBuf>,
+    model: Option<PathBuf>,
+    layout: Option<disk::Layout>,
+    running: Option<Cancel>,
+    report: Report,
+}
+
+#[derive(Default, Clone)]
+struct Workspace(Arc<Mutex<Session>>);
+
+struct Task(Workspace);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.lock().running = None;
+    }
+}
+
+impl Workspace {
+    fn lock(&self) -> MutexGuard<'_, Session> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn enter(&self) -> Reply<(Task, Cancel)> {
+        let mut s = self.lock();
+        if s.running.is_some() {
+            return Err("Another operation is in progress.".into());
+        }
+        let cancel = Cancel::default();
+        s.running = Some(cancel.clone());
+        Ok((Task(self.clone()), cancel))
+    }
+
+    async fn worker<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Workspace, Cancel) -> Reply<T> + Send + 'static,
+    ) -> Reply<T> {
+        let (guard, cancel) = self.enter()?;
+        tauri::async_runtime::spawn_blocking(move || work(&guard.0, cancel))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    fn recover(&self, config: Settings, cancel: Cancel) -> Reply<Report> {
+        let (image, destination, opts) = {
+            let mut s = self.lock();
+            let image = s.image.clone().ok_or("Choose a source image.")?;
+            let parent = s.parent.as_ref().ok_or("Choose a destination.")?;
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_millis();
+            let dst = parent.join(format!("Rescue-{stamp}"));
+            let opts = config.options(&s)?;
+            s.report = Report::default();
+            (image, dst, opts)
+        };
+        let result = rescue::run(&image, Some(&destination), &opts, &cancel, |event| {
+            let mut s = self.lock();
+            // The first event follows successful creation of a fresh folder.
+            s.report.output.get_or_insert_with(|| destination.clone());
+            s.report.record(event);
+        });
+        let mut s = self.lock();
+        match result {
+            Ok(stats) => s.report.stats = stats,
+            Err(error) => s.report.error = Some(error.to_string()),
+        }
+        Ok(s.report.clone())
+    }
+}
+
+#[derive(Deserialize)]
+struct Settings {
+    threads: usize,
+    limit_mib: u32,
+    partial: bool,
+    embedded: bool,
+    extended: bool,
+    partition: Option<usize>,
+}
+
+impl Settings {
+    fn options(&self, s: &Session) -> Reply<Options> {
+        if !(1..=32).contains(&self.threads) || self.limit_mib == 0 {
+            return Err("Use 1–32 threads and a positive file size limit.".into());
+        }
+        let mut opts = Options {
+            threads: self.threads,
+            max_file_size: u64::from(self.limit_mib) << 20,
+            partial: self.partial,
+            embedded: self.embedded,
+            extended: self.extended,
+            ai_model: s.model.clone(),
+            ..Options::default()
+        };
+        if let Some(i) = self.partition {
+            let p = s
+                .layout
+                .as_ref()
+                .and_then(|l| l.partitions.get(i))
+                .ok_or("Inspect the source and select a partition again.")?;
+            opts.offset = p.offset;
+            opts.length = Some(p.size);
+        }
+        Ok(opts)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Target {
+    Image,
+    Destination,
+    Model,
+}
+
+#[tauri::command]
+async fn choose(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    target: Target,
+) -> Reply<Option<String>> {
+    state
+        .worker(move |ws, _| {
+            let dialog = app.dialog().file();
+            let selected = match target {
+                Target::Image => dialog
+                    .set_title("Select a raw disk image")
+                    .blocking_pick_file(),
+                Target::Destination => dialog
+                    .set_title("Select a parent folder for the recovered files")
+                    .blocking_pick_folder(),
+                Target::Model => dialog
+                    .set_title("Select a local Rescue model")
+                    .blocking_pick_file(),
+            };
+            let Some(file) = selected else {
+                return Ok(None);
+            };
+            let path = file.into_path().map_err(|e| e.to_string())?;
+            let display = path
+                .to_str()
+                .ok_or("Select a path with a valid Unicode name.")?
+                .to_owned();
+            let mut s = ws.lock();
+            match target {
+                Target::Image => {
+                    s.image = Some(path);
+                    s.layout = None;
+                }
+                Target::Destination => s.parent = Some(path),
+                Target::Model => s.model = Some(path),
+            }
+            Ok(Some(display))
+        })
+        .await
+}
+
+#[tauri::command]
+fn clear_model(state: State<'_, Workspace>) -> Reply<()> {
+    let (_task, _) = state.enter()?;
+    state.lock().model = None;
+    Ok(())
+}
+
+#[tauri::command]
+async fn inspect(state: State<'_, Workspace>, sector: u32) -> Reply<disk::Layout> {
+    state
+        .worker(move |ws, cancel| {
+            let image = ws.lock().image.clone().ok_or("Choose an image first.")?;
+            let layout =
+                disk::inspect(&image, sector, false, &cancel).map_err(|e| e.to_string())?;
+            ws.lock().layout = Some(layout.clone());
+            Ok(layout)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn recover(state: State<'_, Workspace>, settings: Settings) -> Reply<Report> {
+    state
+        .worker(move |ws, cancel| ws.recover(settings, cancel))
+        .await
+}
+
+#[tauri::command]
+fn progress(state: State<'_, Workspace>) -> Report {
+    state.lock().report.clone()
+}
+
+#[tauri::command]
+fn cancel(state: State<'_, Workspace>) {
+    if let Some(flag) = &state.lock().running {
+        flag.cancel();
+    }
+}
+
+#[tauri::command]
+fn default_threads() -> usize {
+    Options::default().threads
+}
+
+#[tauri::command]
+async fn verify(
+    app: AppHandle,
+    state: State<'_, Workspace>,
+    last: bool,
+) -> Reply<Option<(PathBuf, Verification)>> {
+    state
+        .worker(move |ws, _| {
+            let path = if last {
+                ws.lock()
+                    .report
+                    .output
+                    .clone()
+                    .ok_or("No recovery folder yet.")?
+            } else {
+                let Some(p) = app
+                    .dialog()
+                    .file()
+                    .set_title("Choose a recovery folder with manifest.jsonl")
+                    .blocking_pick_folder()
+                else {
+                    return Ok(None);
+                };
+                p.into_path().map_err(|e| e.to_string())?
+            };
+            let result = rescue::verify(&path).map_err(|e| e.to_string())?;
+            Ok(Some((path, result)))
+        })
+        .await
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Workspace::default())
+        .invoke_handler(tauri::generate_handler![
+            choose,
+            clear_model,
+            inspect,
+            recover,
+            progress,
+            cancel,
+            default_threads,
+            verify
+        ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Let the worker finish publishing committed results.
+                if let Some(flag) = &window.state::<Workspace>().lock().running {
+                    flag.cancel();
+                    api.prevent_close();
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("failed to start Rescue");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Settings {
+        Settings {
+            threads: 2,
+            limit_mib: 1,
+            partial: false,
+            embedded: false,
+            extended: true,
+            partition: None,
+        }
+    }
+
+    #[test]
+    fn single_worker_cancel_and_history_bound() {
+        let ws = Workspace::default();
+        let (task, flag) = ws.enter().unwrap();
+        assert!(ws.enter().is_err());
+        ws.lock().running.as_ref().unwrap().cancel();
+        assert!(flag.cancelled());
+        drop(task);
+        assert!(!ws.enter().unwrap().1.cancelled());
+        let mut report = Report::default();
+        for offset in 0..115 {
+            report.record(Event::Found(Finding {
+                offset,
+                size: 1,
+                extension: "txt".into(),
+                integrity: rescue::Integrity::Estimated,
+                filename: None,
+                sha256: None,
+                prediction: None,
+            }));
+        }
+        assert_eq!(report.recent.len(), RECENT);
+        assert_eq!(report.recent[0].offset, 114);
+        assert_eq!(report.recent[99].offset, 15);
+    }
+
+    #[test]
+    fn recover_and_verify_a_partition_without_touching_input() {
+        let root = tempfile::tempdir().unwrap();
+        let image = root.path().join("fixture.img");
+        let data = b"BLENDER123BLENDER4567";
+        std::fs::write(&image, data).unwrap();
+        let ws = Workspace::default();
+        {
+            let mut s = ws.lock();
+            s.image = Some(image.clone());
+            s.parent = Some(root.path().into());
+            s.layout = Some(disk::Layout {
+                scheme: "test".into(),
+                size: data.len() as u64,
+                sector_size: 512,
+                warnings: vec![],
+                partitions: vec![disk::Partition {
+                    offset: 10,
+                    size: 11,
+                    filesystem: None,
+                    name: String::new(),
+                    kind: String::new(),
+                    source: String::new(),
+                }],
+            });
+        }
+        let mut config = settings();
+        config.partition = Some(1);
+        assert!(config.options(&ws.lock()).is_err());
+        config.partition = Some(0);
+        let result = ws.recover(config, Cancel::default()).unwrap();
+        assert_eq!(result.error, None);
+        assert_eq!(result.stats.files, 1);
+        assert_eq!(result.recent[0].offset, 10);
+        let output = result.output.unwrap();
+        assert!(rescue::verify(&output).unwrap().ok());
+        std::fs::write(
+            output.join(result.recent[0].filename.as_ref().unwrap()),
+            b"bad",
+        )
+        .unwrap();
+        assert!(!rescue::verify(&output).unwrap().ok());
+        assert_eq!(std::fs::read(image).unwrap(), data);
+    }
+}

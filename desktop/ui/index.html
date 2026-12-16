@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rescue</title>
+  <link rel="stylesheet" href="main.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 5-3 9-8 11-5-2-8-6-8-11V5Z"/><path d="m8.5 11 2.5 2.5 4.5-5"/></symbol>
+  <symbol id="disk" viewBox="0 0 24 24"><path d="m2 14 3-9h14l3 9v5H2Z M2 14h20M6 16.5h.5M10 16.5h.5"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M2 19V5h7l2 3h11v11Z"/></symbol>
+  <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="scan" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4M2 12h20"/></symbol>
+  <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</svg>
+<header>
+  <img src="mark.svg" alt="" width="36" height="36">
+  <strong>Rescue</strong>
+  <span class="protection"><svg><use href="#shield"/></svg>Read-only source</span>
+  <button id="verify" class="outline lock"><svg><use href="#check"/></svg><span>Verify folder…</span></button>
+</header>
+<main>
+  <aside>
+    <h1>New recovery</h1>
+    <section>
+      <h2>Source image</h2>
+      <button class="picker lock" id="image">
+        <svg><use href="#disk"/></svg><span>Choose disk image…</span><svg><use href="#next"/></svg>
+      </button>
+      <button class="link lock" id="inspect" disabled>Inspect partitions</button>
+      <select class="lock" id="range" aria-label="Scan range" hidden></select>
+    </section>
+    <section>
+      <h2>Destination</h2>
+      <button class="picker lock" id="destination">
+        <svg><use href="#folder"/></svg><span>Choose folder…</span><svg><use href="#next"/></svg>
+      </button>
+      <p>Use a separate drive. Rescue creates a new folder for each run.</p>
+    </section>
+    <section class="setup">
+      <button class="lock" id="options"><svg><use href="#sliders"/></svg>Scan settings<svg><use href="#next"/></svg></button>
+      <p id="summary"></p>
+    </section>
+    <button class="primary" id="start" disabled><svg><use href="#scan"/></svg><span>Start recovery</span></button>
+  </aside>
+  <article>
+    <section class="status">
+      <div class="row">
+        <h2><i></i><span id="state" role="status">Waiting for source</span></h2>
+        <strong id="percent">0%</strong>
+      </div>
+      <progress max="100" value="0" aria-label="Bytes scanned"></progress>
+      <div id="scanned">No image selected</div>
+      <dl>
+        <div><dt>Files saved</dt><dd id="files">0</dd></div>
+        <div><dt>Recovered</dt><dd id="bytes">0 B</dd></div>
+        <div><dt>Avg. speed</dt><dd id="speed">—</dd></div>
+        <div><dt>Elapsed</dt><dd id="elapsed">00:00</dd></div>
+      </dl>
+    </section>
+    <div id="error" role="alert" hidden></div>
+    <section class="results">
+      <div class="row"><h2>Recovered files</h2><small id="count"></small></div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>File name</th><th>Size</th><th>Integrity</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="empty">
+          <svg viewBox="0 0 176 114" aria-hidden="true" class="illustration">
+            <g stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
+              <ellipse cx="87" cy="94" rx="63" ry="9" fill="#e5efed" stroke="none"/>
+              <g stroke="#bfd5d0" fill="none"><path d="M11 48h16m-8-8v16m113-39h10m-5-5v10m13 48h14m-7-7v14"/></g>
+              <g stroke="#46726d">
+                <path d="M31 76v-9l19-35q2-4 8-4h60q6 0 8 4l19 35v9q0 10-10 10H41q-10 0-10-10Z" fill="#b5d8ce"/>
+                <path d="M32 65l18-38q2-4 8-4h60q6 0 8 4l18 38q3 10-9 10H41q-12 0-9-10Z" fill="#e2f4ef"/>
+                <ellipse cx="88" cy="46" rx="34" ry="18" fill="white"/>
+                <ellipse cx="88" cy="46" rx="9" ry="5" fill="#b5d8ce"/>
+                <path d="M63 46q1-10 23-13m10 21 25-6-12 17-7 2-4-3 7-8Z" fill="#70c2a9"/>
+                <path d="M43 80h15m66 0h8" stroke-width="3"/>
+              </g>
+            </g>
+          </svg>
+          <strong id="emptyTitle">No files yet</strong>
+          <p id="emptyText">Choose a disk image and a destination to begin.</p>
+        </div>
+      </div>
+      <div id="output" hidden><span></span><button class="link lock" id="verifyLast">Verify files</button></div>
+    </section>
+  </article>
+</main>
+<dialog id="settings" aria-labelledby="settings-title">
+  <h2 id="settings-title">Scan settings</h2>
+  <form id="settingsForm">
+    <div class="inputs">
+      <label>Worker threads<input id="threads" type="number" min="1" max="32" required></label>
+      <label>Max file size (MiB)<input id="limit" type="number" min="1" max="4294967295" value="1024" required></label>
+    </div>
+    <label><input type="checkbox" id="partial">Keep partial files</label>
+    <label><input type="checkbox" id="embedded">Look for embedded files</label>
+    <label><input type="checkbox" id="extended">Include extended signatures</label>
+    <p>Extended matches have estimated boundaries and may include unrelated data.</p>
+    <div class="model">
+      <button type="button" id="model" class="outline lock"><span>Choose local AI model…</span></button>
+      <button type="button" id="clearModel" class="link lock" hidden>Remove</button>
+    </div>
+    <p>Optional. Adds predicted labels to the saved file list.</p>
+    <div class="notice" role="alert"></div>
+    <button type="submit" class="primary lock">Done</button>
+  </form>
+</dialog>
+<dialog id="partitions" aria-labelledby="parts-title">
+  <h2 id="parts-title">Inspect partitions</h2>
+  <label>Sector size
+    <select id="sector" class="lock"><option>512</option><option>1024</option><option>2048</option><option>4096</option></select>
+    bytes
+  </label>
+  <p id="layout"></p>
+  <div class="notice" role="alert"></div>
+  <button class="primary lock dismiss">Done</button>
+</dialog>
+<dialog id="verification" aria-labelledby="verified-title">
+  <h2 id="verified-title">Verifying files…</h2>
+  <p id="verified"></p>
+  <button class="primary dismiss">Close</button>
+</dialog>
+</body>
+</html>

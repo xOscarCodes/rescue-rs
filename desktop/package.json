@@ -1,0 +1,15 @@
+{
+  "name": "rescue-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && esbuild ui/main.ts --bundle --format=esm --target=es2020 --outdir=dist && node -e \"require('node:fs').copyFileSync('ui/index.html', 'dist/index.html'); require('node:fs').copyFileSync('icons/mark.svg', 'dist/mark.svg')\""
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "esbuild": "^0.25.0"
+  }
+}
