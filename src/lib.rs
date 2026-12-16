@@ -11,6 +11,7 @@ use std::{
 };
 mod source;
 pub use source::{ImageSource, View};
+pub mod acquire;
 pub mod ai;
 mod archive;
 pub mod boot;
@@ -34,6 +35,7 @@ mod remain;
 mod technical;
 mod textvol;
 mod translated;
+mod variants;
 pub use engine::run;
 pub use output::{Verification, verify};
 

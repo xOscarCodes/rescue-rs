@@ -14,7 +14,7 @@ use std::{
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Emit JSON (JSON Lines for scan, recover, deleted and fs-list).
+    /// Emit JSON (JSON Lines for acquire, scan, recover, deleted and fs-list).
     #[arg(long, global = true)]
     json: bool,
     /// Suppress progress, including JSON progress events.
@@ -33,6 +33,22 @@ struct Destination {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Copy a regular file or readable Unix block device to a raw image directory.
+    Acquire {
+        source: PathBuf,
+        /// New directory on separate storage, or the interrupted job with --resume.
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Validate a partial acquisition and continue appending to it.
+        #[arg(long)]
+        resume: bool,
+        /// Retry media errors and record unreadable sectors as zeroes with a damage map.
+        #[arg(long)]
+        salvage: bool,
+        /// Isolation unit for unreadable sectors (512 through 65536, power of two).
+        #[arg(long, default_value_t = 512)]
+        sector_size: u32,
+    },
     /// Find files without writing them.
     Scan(Search),
     /// Save files and their manifest to a new directory.
@@ -347,6 +363,67 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
         quiet,
     } = cli;
     match command {
+        Acquire {
+            source,
+            output,
+            resume,
+            salvage,
+            sector_size,
+        } => {
+            let options = rescue::acquire::Options {
+                resume,
+                salvage,
+                sector_size,
+            };
+            let bar = if quiet || json {
+                ProgressBar::hidden()
+            } else {
+                ProgressBar::new(0).with_style(
+                    ProgressStyle::with_template("{bytes}/{total_bytes} {bytes_per_sec}").unwrap(),
+                )
+            };
+            let mut written = Ok(());
+            let mut latest = None;
+            let report =
+                rescue::acquire::acquire(&source, &output, &options, cancel, |done, total| {
+                    bar.set_length(total);
+                    bar.set_position(done);
+                    if json
+                        && !quiet
+                        && written.is_ok()
+                        && (done == total
+                            || latest
+                                .is_none_or(|t: std::time::Instant| t.elapsed().as_millis() >= 200))
+                    {
+                        written = line(
+                            out,
+                            &json!({"event":"progress","data":{"bytes":done,"total":total}}),
+                        );
+                        latest = Some(std::time::Instant::now());
+                        if written.is_err() {
+                            cancel.cancel();
+                        }
+                    }
+                });
+            bar.finish_and_clear();
+            written?;
+            let report = report?;
+            if json {
+                line(out, &json!({"event":"summary","data":report}))?;
+            } else {
+                writeln!(
+                    out,
+                    "Saved {} bytes, {} unreadable sectors, SHA-256 {}",
+                    report.bytes, report.failed_sectors, report.sha256
+                )?;
+                if report.failed_sectors > 0 {
+                    writeln!(
+                        out,
+                        "Warning: some sectors were replaced with zeroes. Review bad-sectors.jsonl."
+                    )?;
+                }
+            }
+        }
         Scan(args) => search(out, args, None, json, quiet, cancel)?,
         Recover { search: args, dst } => search(out, args, Some(&dst.output), json, quiet, cancel)?,
         Verify { dir } => {
@@ -584,7 +661,8 @@ fn main() -> ExitCode {
     let workers = cancel.clone();
     if matches!(
         cli.command,
-        Command::Scan(_)
+        Command::Acquire { .. }
+            | Command::Scan(_)
             | Command::Recover { .. }
             | Command::FsList { .. }
             | Command::FsRecover { .. }

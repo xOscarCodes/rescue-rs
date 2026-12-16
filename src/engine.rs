@@ -496,6 +496,8 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 || hits[..index].iter().any(|&(_, prev)| {
                     let other = &scanner.signatures[prev as usize];
                     other.key == sig.key
+                        && !variants::handles(other)
+                        && !variants::handles(sig)
                         && other.structured == sig.structured
                         && (other.offset + other.magic.len()) as u64 <= limit
                 })
@@ -509,7 +511,10 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                     Ok(v) => (v.filter(|e| (minimum..=limit).contains(&e.size)), false),
                 };
                 let mut gap = None;
-                if self.opts.fragments && fragments::eligible(&sig.key, extent.is_some()) {
+                if self.opts.fragments
+                    && !variants::handles(sig)
+                    && fragments::eligible(&sig.key, extent.is_some())
+                {
                     let physical = View::new(source, offset, self.end - offset, self.cancel)?;
                     match fragments::search(
                         &sig.key,

@@ -29,6 +29,9 @@ fn build(extended: bool) -> Registry {
             .into_iter()
             .filter(|s| extended || !matches!(s.key.as_str(), "msa" | "fds" | "nes")),
     );
+    if extended {
+        sigs.extend(variants::signatures());
+    }
     let mut list = BTreeMap::new();
     for s in &sigs {
         list.entry(s.key.clone()).or_insert_with(|| Format {
@@ -162,6 +165,9 @@ pub(crate) fn signatures(opts: &Options) -> io::Result<Vec<Signature>> {
     Ok(sigs)
 }
 pub(crate) fn probe(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
+    if variants::handles(s) {
+        return variants::probe(s, v);
+    }
     let key = s.key.as_str();
     if matches!(
         key,
