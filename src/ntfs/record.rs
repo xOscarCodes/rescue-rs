@@ -111,7 +111,17 @@ pub(super) fn label(bytes: &[u8]) -> String {
 }
 
 impl Record {
-    pub fn decode(mut buf: Vec<u8>, number: u64) -> io::Result<Self> {
+    pub fn decode(buf: Vec<u8>, number: u64) -> io::Result<Self> {
+        Self::parse(buf, number, false)
+    }
+
+    // A mirror donor must also have well-formed attributes that listing
+    // doesn't use, including $VOLUME_INFORMATION and $SECURITY_DESCRIPTOR.
+    pub fn for_repair(buf: &[u8], number: u64) -> io::Result<Self> {
+        Self::parse(buf.to_vec(), number, true)
+    }
+
+    fn parse(mut buf: Vec<u8>, number: u64, all: bool) -> io::Result<Self> {
         if buf.len() < 512 || &buf[..4] != b"FILE" || le32(&buf, 28) as usize != buf.len() {
             return Err(bad("invalid FILE record header"));
         }
@@ -138,10 +148,20 @@ impl Record {
         }
         let mut at = le16(&buf, 20) as usize;
         let used = le32(&buf, 24) as usize;
+        // mkntfs preformats unused slots in a large mirrored cluster with
+        // an ordinal sequence number but a blank record number. Only the
+        // mirror checker accepts this, and also checks the allocation bit.
+        let unused = all
+            && number >= 16
+            && u64::from(le16(&buf, 16)) == number
+            && le16(&buf, 18) == 0
+            && le16(&buf, 22) == 0
+            && le64(&buf, 32) == 0
+            && le32(&buf, 44) == 0;
         if at < usa + 2 * count
             || !at.is_multiple_of(8)
             || used > buf.len()
-            || (usa >= 48 && le32(&buf, 44) as u64 != number)
+            || (usa >= 48 && le32(&buf, 44) as u64 != number && !unused)
         {
             return Err(bad("inconsistent FILE record"));
         }
@@ -163,17 +183,19 @@ impl Record {
             if len < 24 || !len.is_multiple_of(8) || len > used - at {
                 return Err(bad("invalid attribute length"));
             }
-            if ty == 0x10 {
-                let info = Attribute::parse(&buf[at..at + len], number)?;
-                let bytes = info
-                    .value()
-                    .filter(|v| v.len() >= 36)
-                    .ok_or_else(|| bad("invalid standard information"))?;
-                restricted |= le32(bytes, 32) & 0x4400 != 0;
-            }
             restricted |= ty == 0xc0;
-            if matches!(ty, LIST | NAME | DATA | BITMAP) {
-                attrs.push(Attribute::parse(&buf[at..at + len], number)?);
+            if all || matches!(ty, 0x10 | LIST | NAME | DATA | BITMAP) {
+                let attr = Attribute::parse(&buf[at..at + len], number)?;
+                if ty == 0x10 {
+                    let bytes = attr
+                        .value()
+                        .filter(|v| v.len() >= 36)
+                        .ok_or_else(|| bad("invalid standard information"))?;
+                    restricted |= le32(bytes, 32) & 0x4400 != 0;
+                }
+                if all || ty != 0x10 {
+                    attrs.push(attr);
+                }
             }
             at += len;
         }

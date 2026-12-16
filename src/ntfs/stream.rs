@@ -171,6 +171,23 @@ impl Stream {
         self.runs.first()?.physical
     }
 
+    // A repair writes a contiguous prefix. Knowing only the first LCN is
+    // insufficient if a later part of that prefix has been relocated.
+    pub fn covers_prefix(&self, at: u64, len: u64) -> bool {
+        if self.size < len {
+            return false;
+        }
+        for run in &self.runs {
+            if run.physical.and_then(|start| start.checked_sub(run.start)) != Some(at) {
+                return false;
+            }
+            if run.end >= len {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn overlaps(&self, metadata: &Self) -> bool {
         self.occupied.iter().any(|&(start, end)| {
             let i = metadata

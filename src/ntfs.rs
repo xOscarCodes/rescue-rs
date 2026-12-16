@@ -1,6 +1,6 @@
-//! Read-only NTFS file listing and export from the master file table.
+//! NTFS file listing, export and master file table repair on new image copies.
 //!
-//! See docs/ntfs.md for the recovery checks and the limits of deleted-file evidence.
+//! See docs/ntfs.md for deleted-file evidence and docs/mft.md for mirror checks.
 use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use record::{Attribute, BITMAP, DATA, FileName, Key, LIST, NUMBER, Record, label};
 use serde::Serialize;
@@ -13,6 +13,8 @@ use std::{
 use stream::{Bitmap, Stream};
 
 mod lznt1;
+mod mft;
+pub use mft::{MftReport, MftStatus, check_mft, repair_mft};
 mod record;
 mod stream;
 #[cfg(test)]
@@ -75,16 +77,20 @@ impl Layout {
     fn read(disk: &View<'_>) -> io::Result<Self> {
         let mut b = [0; 512];
         disk.read_at(0, &mut b)?;
-        let sector = le16(&b, 11) as u64;
+        Self::from_boot(&b, disk.len())
+    }
+
+    fn from_boot(b: &[u8; 512], available: u64) -> io::Result<Self> {
+        let sector = le16(b, 11) as u64;
         if &b[3..11] != b"NTFS    "
             || b[510..] != [0x55, 0xaa]
             || !matches!(sector, 512 | 1024 | 2048 | 4096)
             || b[14..21] != [0; 7]
-            || le16(&b, 22) != 0
+            || le16(b, 22) != 0
         {
             return Err(bad("invalid NTFS boot sector"));
         }
-        let sectors = le64(&b, 40);
+        let sectors = le64(b, 40);
         let per_cluster = match b[13] {
             1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 => b[13] as u64,
             244..=255 => 1 << (256 - b[13] as u32),
@@ -97,9 +103,9 @@ impl Layout {
             240..=247 => 1 << (256 - b[64] as u32),
             _ => return Err(bad("invalid FILE record size")),
         };
-        let mft = le64(&b, 48);
-        let mirror = le64(&b, 56);
-        if sectors > disk.len() / sector
+        let mft = le64(b, 48);
+        let mirror = le64(b, 56);
+        if sectors > available / sector
             || cluster > 2 * 1024 * 1024
             || !record.is_power_of_two()
             || !(512..=65536).contains(&record)
