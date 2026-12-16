@@ -1,6 +1,6 @@
-# Rescue
+# Rescue 0.2
 
-Rescue is an independent Rust port of selected [TestDisk and PhotoRec](https://github.com/cgsecurity/testdisk) workflows. Inspect a raw disk image, export partitions, look for deleted FAT files or carve files by content. The CLI and optional desktop app use the same recovery library.
+Rescue is an independent Rust port of selected [TestDisk and PhotoRec](https://github.com/cgsecurity/testdisk) workflows. Inspect a raw disk image, recover named files from filesystem records or find files by their contents when names and directories are gone. The CLI and optional desktop app use the same recovery library.
 
 **Work from a stable image.** Stop writing to the affected drive. Preserve the original and acquire a raw image with a separate imaging tool. Rescue opens a regular image file read-only. It needs random access and cannot take a device or pipe as input. Choose a private destination on a different drive with enough free space. Every output path passed with `-o` must be new.
 
@@ -24,15 +24,17 @@ rescue verify /mnt/recovery/photos
 
 Keep the recovered files together with `manifest.jsonl` and `summary.json`. Verification checks saved bytes against the recorded SHA-256 digests and checks run completeness. A matching digest cannot prove a file was intact before recovery. Treat recovered content as untrusted.
 
-## Coverage
+## Choose a workflow
 
-| Workflow | Rescue supports | Limits |
+| Goal | Start here | What to check |
 | --- | --- | --- |
-| TestDisk partition analysis | GPT, MBR and logical partitions, sector search, range export | Primary GPT reconstruction requires a valid backup and writes a full copy. No in-place repairs. |
-| TestDisk undelete | FAT12/16/32 deleted short entries in the root directory | Assumes contiguous free clusters. No general filesystem browser or directory tree restoration. |
-| PhotoRec carving | Parallel signature search, ordered format checks and streaming output | Assumes contiguous bytes. Original filenames and paths are generally unavailable. Extended signatures give estimated boundaries. |
+| Find a missing volume | `inspect --deep`, then `export` for an exact byte range | Review overlapping candidates. A signature can survive after a volume is lost. |
+| Copy a named or deleted file | `fs-list` and `fs-recover` on [FAT12/16/32 or exFAT](docs/fatvol.md), [NTFS](docs/ntfs.md) or [ext2/3/4](docs/ext.md) | Use the same image, volume offset and record ID. Free clusters may have been reused. |
+| Recover by file type | `scan` and `recover`, optionally with `--unallocated` on those filesystems | Carving usually loses names and paths. Free-space scans require readable allocation metadata. |
+| Recover a split file | [Fragment search](docs/fragments.md) with `--fragments` | Selected JPEG, PNG, gzip, ZIP and Ogg variants only. Tries one forward gap. |
+| Reconstruct a partition table | `repair-gpt` from a valid backup or `rebuild` from selected volume starts | Both write a full image copy. Review the new table before relying on it. |
 
-Run `rescue formats` for the 21 structured families and `rescue formats --extended` for 197 additional families with estimated boundaries. Signature coverage differs from upstream parser coverage. This port does not invoke the C programs.
+Run `rescue formats` for the default catalog and `rescue formats --extended` for opt-in families too. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
 
 ## Optional desktop
 
@@ -44,10 +46,24 @@ cargo build --release --locked --manifest-path desktop/Cargo.toml
 ./desktop/target/release/rescue-desktop
 ```
 
-Select the raw image and an existing output parent. The app creates a new child folder for recovery. Use **Verify folder** on that child folder. Partition export, GPT reconstruction and model training use the CLI.
+Choose an image and use **Inspect partitions** to select a volume. Open **Browse files** for individual records. For carving, select an existing destination parent and start recovery. Verify the new child folder when finished. See the [desktop guide](desktop/README.md) for filters and settings.
 
-## More
+## Builds and checks
 
-- [Recovery guide](docs/guide.md) covers ranges, limits, live JSON events, local classification and Rust integration.
-- [Validation](docs/validation.md) describes tests and measurements. Run `cargo test --locked` for the root crate and `cargo test --locked --manifest-path desktop/Cargo.toml` after building the frontend for the desktop crate.
-- [NOTICE](NOTICE) records the upstream revision and signature provenance. Licensed under [GPL-2.0-or-later](LICENSE).
+Both the CLI and desktop are standalone build targets. The Rust library can also be used with CLI features disabled. The executable builds assume the platform runtime dependencies are installed. They do not create installers.
+
+| Target | Validation scope |
+| --- | --- |
+| Linux x86-64 | Native builds and tests |
+| Windows x86-64 | Cross-builds and tests under Wine 10. Native Windows behavior still needs checking. |
+| macOS Apple silicon and Intel | Cross-compiled and linked only. No macOS runtime testing. |
+
+Run the root tests from the repository root. The last command requires the desktop frontend build above.
+
+```sh
+cargo test --locked --all-targets
+cargo test --locked --no-default-features
+cargo test --locked --manifest-path desktop/Cargo.toml
+```
+
+The fixtures cover filesystem records and allocation maps, disk tables, parser boundaries, fragment joins, output collisions, cancellation and verification. They cannot predict success on a damaged drive. See [validation notes](docs/validation.md) for measurement context and [NOTICE](NOTICE) for upstream attribution. Licensed under [GPL-2.0-or-later](LICENSE).

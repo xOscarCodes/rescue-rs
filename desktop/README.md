@@ -14,7 +14,11 @@ cargo build --release --locked
 
 Use `rescue-desktop.exe` on Windows. A custom `CARGO_TARGET_DIR` changes the output location. These commands produce an executable without packaging an installer. For a debug run use `cargo run --locked` after the UI build.
 
-## Recover files
+## Choose a method
+
+For a known name or path, [browse the volume](#browse-an-existing-filesystem) first. A surviving record can describe several fragments. If that fails, scan for file types using the steps below. The [CLI guide](../docs/guide.md) covers dry scans, deep inspection, image export, partition reconstruction on a new copy, custom signatures and model training.
+
+## Recover files by type
 
 1. Pick a raw image. **Inspect partitions** reads the partition table at the chosen sector size. Select a partition from the resulting range menu or keep the whole image. The desktop does a quick inspection. Deep searches and partition export are available through the CLI.
 2. Select a trusted parent directory on a separate drive. Each recovery creates a new child folder named `Rescue-<Unix milliseconds>`. Keep the source image unchanged during inspection and recovery.
@@ -26,7 +30,7 @@ Only native picker selections supply file paths. The app uses no shell, external
 
 ## Browse an existing filesystem
 
-Choose an image containing one volume, or inspect a partitioned image and select the desired partition in the range menu. Choose **Browse files** to list FAT12/16/32, exFAT, NTFS or ext2/3/4 records. Whole image starts at byte zero. A separate destination folder is unnecessary for this workflow.
+Choose an image containing one volume, or inspect a partitioned image and select the desired partition in the range menu. Choose **Browse files** to list FAT12/16/32, exFAT, NTFS or ext2/3/4 records. Whole image starts at byte zero. Choose the destination when saving each record. See the reader notes for [FAT and exFAT](../docs/fatvol.md), [NTFS](../docs/ntfs.md) and [ext](../docs/ext.md).
 
 - Search for a case-insensitive substring of a path. **Deleted only** and **Recoverable only** can be combined. The browser lists up to 100 entries per page. Listings over the 32 MiB cache budget require a new metadata scan for each search or page.
 - **Save as…** rechecks the file by its exact ID. Choose a fresh filename on a separate drive. The dialog suggests a neutral filename derived from the record ID. Names stored inside the image are only display labels. Existing paths cannot be overwritten.
@@ -34,8 +38,8 @@ Choose an image containing one volume, or inspect a partitioned image and select
 
 ## Narrow a scan
 
-In **Scan settings**, choose **File types** to filter the native signature catalog by extension or description. **Clear all** clears the whole selection, then check the desired families. For example, choose ZIP for ZIP-based documents. Extended signatures are optional and may produce estimated files.
+In **Scan settings**, choose **File types** to filter the native signature catalog by extension or description. **Clear all** clears the whole selection, then check the desired families. For example, choose ZIP for ZIP-based documents. Extended signatures are optional and may produce estimated files. See the [format inventory](../docs/formats.md) for coverage.
 
-**Scan unallocated space only** uses the selected volume’s allocation metadata. Progress includes skipped areas. Average speed counts only scanned bytes. Files cannot span separate free runs.
+**Scan unallocated space only** uses the selected volume’s allocation metadata. Progress includes skipped areas. Average speed counts only scanned bytes. Files cannot span separate free runs. If the metadata is damaged, turn this option off and scan the entire selected range.
 
-**Reassemble fragmented files** attempts one forward gap of up to 64 blocks for supported PNG, JPEG, gzip, ZIP and Ogg candidates. Choose a block size from 512 B to 64 KiB. This can be much slower. The status panel reports joined files, ambiguous candidates and searches that hit work limits. Hover over a reassembled entry's fragment count for its source runs. The scan manifest contains exact byte offsets.
+**Reassemble fragmented files** attempts one forward gap of up to 64 blocks for supported PNG, JPEG, gzip, ZIP and Ogg candidates. Choose a block size from 512 B to 64 KiB. This can be much slower. The status panel reports joined files, ambiguous candidates and searches that hit work limits. Hover over a reassembled entry's fragment count for its source runs. The scan manifest contains exact byte offsets. Review [fragment search limits](../docs/fragments.md) before relying on a join.
