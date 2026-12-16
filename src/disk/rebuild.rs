@@ -268,7 +268,7 @@ fn mbr_patches(view: &View<'_>, ss: u64, list: &[Volume]) -> io::Result<Vec<Patc
         warnings: Vec::new(),
     };
     if logical != 0 {
-        mbr(view, ss, &mut old)?;
+        mbr(view, ss, &mut old, &mut |_| {})?;
     }
     let mut group = None;
     let mut slot = 0;

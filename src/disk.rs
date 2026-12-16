@@ -8,8 +8,11 @@ use std::{
     path::Path,
 };
 
+mod backup;
 mod legacy;
 mod md;
+
+pub use backup::{BackupSummary, backup_index, load_backup, save_backup, save_headers};
 
 const MAX_PARTS: usize = 4096;
 fn le16(b: &[u8], p: usize) -> u16 {
@@ -174,7 +177,12 @@ fn mbr_part(t: u8, a: u64, n: u64, ss: u64, source: &str) -> Partition {
         filesystem: None,
     }
 }
-fn mbr(v: &View<'_>, ss: u64, l: &mut Layout) -> io::Result<bool> {
+fn mbr(
+    v: &View<'_>,
+    ss: u64,
+    l: &mut Layout,
+    record: &mut impl FnMut(backup::Record),
+) -> io::Result<bool> {
     if v.len() < 512 {
         return Ok(false);
     }
@@ -184,7 +192,8 @@ fn mbr(v: &View<'_>, ss: u64, l: &mut Layout) -> io::Result<bool> {
         return Ok(false);
     }
     let mut protective = false;
-    for e in b[446..510].as_chunks::<16>().0 {
+    let mut logical = 5;
+    for (slot, e) in b[446..510].as_chunks::<16>().0.iter().enumerate() {
         let (kind, start, len) = mbr_entry(e);
         if kind == 0 {
             continue;
@@ -197,6 +206,14 @@ fn mbr(v: &View<'_>, ss: u64, l: &mut Layout) -> io::Result<bool> {
             l.warnings.push("Ignored invalid MBR entry".into());
             continue;
         }
+        let status = if extended(kind) {
+            'E'
+        } else if e[0] == 128 {
+            '*'
+        } else {
+            'P'
+        };
+        record(backup::Record::new(slot + 1, status, kind, start, len));
         if !extended(kind) {
             l.partitions.push(mbr_part(kind, start, len, ss, "MBR"));
             continue;
@@ -217,11 +234,13 @@ fn mbr(v: &View<'_>, ss: u64, l: &mut Layout) -> io::Result<bool> {
             }
             let (t, rel, n) = mbr_entry(&ebr[446..462]);
             if t != 0 && !extended(t) && rel > 0 && n > 0 && current + rel + n <= start + len {
+                record(backup::Record::new(logical, 'L', t, current + rel, n));
+                logical += 1;
                 l.partitions.push(mbr_part(t, current + rel, n, ss, "EBR"));
             } else {
                 l.warnings.push("Ignored invalid logical partition".into())
             }
-            let (t, next, _) = mbr_entry(&ebr[462..478]);
+            let (t, next, next_len) = mbr_entry(&ebr[462..478]);
             if t == 0 {
                 break;
             }
@@ -229,6 +248,7 @@ fn mbr(v: &View<'_>, ss: u64, l: &mut Layout) -> io::Result<bool> {
                 l.warnings.push("Invalid EBR link".into());
                 break;
             }
+            record(backup::Record::new(logical, 'X', t, start + next, next_len));
             current = start + next;
         }
     }
@@ -410,9 +430,25 @@ fn deep_scan(v: &View<'_>, l: &mut Layout, table_md: &BTreeSet<u64>) -> io::Resu
 pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Result<Layout> {
     let ss = sector_size(sector)?;
     let snapshot = crate::source::Snapshot::open(image)?;
-    let file = &snapshot.file;
-    let size = snapshot.size;
-    let view = View::new(file, 0, size, cancel)?;
+    let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
+    let mut l = tables(&view, sector, ss, None)?;
+    let table_md = identify(&view, &mut l)?;
+    if deep {
+        deep_scan(&view, &mut l, &table_md)?
+    }
+    snapshot.check()?;
+    Ok(l)
+}
+
+// Keep the slot, active flag and extended-container records for backup
+// consumers without mixing containers into the flat list of data volumes.
+fn tables(
+    view: &View<'_>,
+    sector: u32,
+    ss: u64,
+    mut rows: Option<&mut Vec<backup::Record>>,
+) -> io::Result<Layout> {
+    let size = view.len();
     let mut l = Layout {
         scheme: "unknown".into(),
         sector_size: sector,
@@ -420,8 +456,8 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
         partitions: vec![],
         warnings: vec![],
     };
-    let primary = gpt(&view, ss, true)?;
-    let backup = gpt(&view, ss, false)?;
+    let primary = gpt(view, ss, true)?;
+    let backup = gpt(view, ss, false)?;
     if let Some(g) = primary {
         l.scheme = "GPT".into();
         if let Some(b) = backup {
@@ -430,19 +466,32 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
                 || b.header[80..88] != g.header[80..88]
                 || b.header[8..16] != g.header[8..16]
             {
+                if rows.is_some() {
+                    return Err(invalid("cannot back up divergent valid GPT copies"));
+                }
                 l.warnings.push("Valid GPT copies disagree".into())
             }
         } else {
             l.warnings.push("Invalid or missing backup GPT".into())
+        }
+        if let Some(out) = rows {
+            backup::gpt_slots(&g, out);
         }
         l.partitions = g.partitions
     } else if let Some(b) = backup {
         l.scheme = "GPT".into();
         l.warnings
             .push("Primary GPT invalid or missing. Used validated backup GPT.".into());
+        if let Some(out) = rows {
+            backup::gpt_slots(&b, out);
+        }
         l.partitions = b.partitions;
     } else {
-        let protective = mbr(&view, ss, &mut l)?;
+        let protective = mbr(view, ss, &mut l, &mut |record| {
+            if let Some(out) = &mut rows {
+                out.push(record);
+            }
+        })?;
         if protective {
             l.warnings
                 .push("Protective MBR present but no valid GPT".into())
@@ -450,9 +499,15 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
         if !l.partitions.is_empty() {
             l.scheme = "MBR".into()
         } else if !protective {
-            legacy::tables(&view, &mut l)?;
+            legacy::tables(view, &mut l)?;
         }
     }
+    Ok(l)
+}
+
+fn identify(view: &View<'_>, l: &mut Layout) -> io::Result<BTreeSet<u64>> {
+    let size = l.size;
+    let ss = u64::from(l.sector_size);
     let mut buf = vec![0; legacy::LOOKAHEAD];
     let mut table_md = BTreeSet::new();
     for p in &mut l.partitions {
@@ -461,7 +516,7 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
         let n = b.len().min(8192 + 512);
         view.read_at(p.offset, &mut b[..n])?;
         let mut probes = legacy::Probes::new(b.len(), ss);
-        let result = if let Some(m) = md::partition(&view, p, &b[..n], &mut probes)? {
+        let result = if let Some(m) = md::partition(view, p, &b[..n], &mut probes)? {
             table_md.insert(p.offset + m.delta);
             Some((m.fs, m.size, m.name))
         } else {
@@ -489,11 +544,7 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
             p.filesystem = legacy::nested(p, b, size, ss);
         }
     }
-    if deep {
-        deep_scan(&view, &mut l, &table_md)?
-    }
-    snapshot.check()?;
-    Ok(l)
+    Ok(table_md)
 }
 fn stage(dst: &Path) -> io::Result<tempfile::NamedTempFile> {
     if dst.try_exists()? {
