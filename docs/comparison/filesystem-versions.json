@@ -1,0 +1,35 @@
+{
+  "testdisk": [
+    "TestDisk 7.3-WIP, Data Recovery Utility, August 2026",
+    "Christophe GRENIER <grenier@cgsecurity.org>",
+    "https://www.cgsecurity.org",
+    "",
+    "Version: 7.3-WIP",
+    "Compiler: GCC 14.2",
+    "ext2fs lib: 1.47.2, ntfs lib: libntfs-3g, reiserfs lib: none, ewf lib: none, curses lib: None",
+    "iconv support: yes",
+    "OS: Linux, kernel 6.18.64 (#1 SMP Fri Nov 20 00:21:14 UTC 2026) x86_64"
+  ],
+  "testdisk_sha256": "cd39e0c071569656ce6f7ada0199889c15cb453d5475f578d51dd35b9d3d025c",
+  "rescue": "rescue-rs 0.4.0",
+  "rescue_sha256": "ddaa8420f29a8c77f9a320809cb367704d200ea44b052b9d6b0f5521ff03ebcb",
+  "fixture_tools_sha256": {
+    "mcopy": "0fcd90361bb5077f1289342f6e7713f98269847dbda25d6f1657018f42c53e85",
+    "mdel": "0fcd90361bb5077f1289342f6e7713f98269847dbda25d6f1657018f42c53e85",
+    "mkfs.fat": "70319b905ad6e925111f81fc588dd8371775341c7f0aad21724bdd1ce46f63d2",
+    "mke2fs": "14d64b707e37214aff4568470bb4d908232370684c7eff05465d78116c2c9c67",
+    "debugfs": "deb37b9515718738f369dfe0546a50a74fdd7d5837046adac272ef6a3381ccee",
+    "mkntfs": "c20783a186dd3ff64b1c6a5d2033dfeca11afd257edafa00eb0542241ed60447",
+    "ntfscp": "28c91e4fd6fc731f44a93ad39550e45472dec521bee16d073a196da16a9b8b28"
+  },
+  "verified_unchanged_images_sha256": {
+    "fat12": "96ad16caf001d92cb985c833910fe0cd7ba79cedd52fa8d6be6944c59f77c1f5",
+    "fat16": "afd0457a9617eab6b7f87e26cfa00cbccd7a123435326393d3234fe3fa48cec1",
+    "fat32": "d3bfdddddf4c17c89d2ec37310367791e9347b6cc98b02926c05c2ee05bcec98",
+    "ext2": "a0118f803549852b37b1a186315730e8bf7db94d830c0bf4bc140c9a26b819f8",
+    "ext3": "258a4b3f5bba3d88e600ac999cb366411e9f76fc297018a40d2714e25fa9f77a",
+    "ext4": "745a142a940c656b76d0f146b709aea73ce2ca4b2e2f28d4159c7747c8cfc4cd",
+    "ntfs": "5e95acc700750ba53e5b0c4416ca52f57f2887e8b609c735babd20c329c67d27"
+  },
+  "filesystems_csv_sha256": "5bc22ff5d0794d8b60425a86848b8f596f03480e19623b5cf97735d5237b3a6a"
+}
