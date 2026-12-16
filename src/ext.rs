@@ -1,7 +1,7 @@
 //! Read-only ext2, ext3 and ext4 directory traversal and inode-based export.
 //!
 //! See `docs/ext.md` for supported features, scan limits and deletion semantics.
-use crate::{Cancel, View, invalid, source::Snapshot};
+use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -34,8 +34,16 @@ pub struct Entry {
 
 /// Visit directory entries, then surviving deleted inodes without directory names.
 pub fn list(image: &Path, base: u64, cancel: &Cancel, visit: impl FnMut(Entry)) -> io::Result<()> {
-    let snapshot = Snapshot::open(image)?;
-    Volume::open(&snapshot, base, cancel)?.walk(visit)?;
+    list_in(&Snapshot::open(image)?, base, cancel, visit)
+}
+
+pub(crate) fn list_in(
+    snapshot: &Snapshot,
+    base: u64,
+    cancel: &Cancel,
+    visit: impl FnMut(Entry),
+) -> io::Result<()> {
+    Volume::open(snapshot, base, cancel)?.walk(visit)?;
     snapshot.check()
 }
 
@@ -47,8 +55,16 @@ pub fn free_ranges(
     cancel: &Cancel,
     visit: impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<()> {
-    let snapshot = Snapshot::open(image)?;
-    Volume::open(&snapshot, base, cancel)?.free_ranges(base, visit)?;
+    free_ranges_in(&Snapshot::open(image)?, base, cancel, visit)
+}
+
+pub(crate) fn free_ranges_in(
+    snapshot: &Snapshot,
+    base: u64,
+    cancel: &Cancel,
+    visit: impl FnMut(u64, u64) -> io::Result<()>,
+) -> io::Result<()> {
+    Volume::open(snapshot, base, cancel)?.free_ranges(base, visit)?;
     snapshot.check()
 }
 
@@ -61,14 +77,23 @@ pub fn recover(
     destination: &Path,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let snapshot = Snapshot::open(image)?;
-    let volume = Volume::open(&snapshot, base, cancel)?;
+    recover_in(&Snapshot::open(image)?, base, id, destination, cancel)
+}
+
+pub(crate) fn recover_in(
+    snapshot: &Snapshot,
+    base: u64,
+    id: u64,
+    destination: &Path,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let volume = Volume::open(snapshot, base, cancel)?;
     let inode = volume.inode(id)?;
-    if !inode.regular() {
+    if id == 2 || !inode.regular() {
         return Err(invalid("not a regular ext file"));
     }
     let mapping = volume.map(&inode)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(destination.parent().unwrap_or(Path::new(".")))?;
+    let mut tmp = filesystem::stage(destination)?;
     let out = tmp.as_file_mut();
     let mut hash = Sha256::new();
     match mapping {
@@ -110,10 +135,7 @@ pub fn recover(
             out.set_len(inode.size)?;
         }
     }
-    out.sync_all()?;
-    volume.check_cancel()?;
-    snapshot.check()?;
-    tmp.persist_noclobber(destination).map_err(|e| e.error)?;
+    filesystem::publish(tmp, destination, snapshot, cancel)?;
     Ok(format!("{:x}", hash.finalize()))
 }
 

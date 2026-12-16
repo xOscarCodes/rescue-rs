@@ -30,7 +30,10 @@ pub struct Entry {
 
 /// Identify a supported filesystem at an absolute byte offset.
 pub fn detect(image: &Path, base: u64, cancel: &Cancel) -> io::Result<Filesystem> {
-    let s = Snapshot::open(image)?;
+    detect_in(&Snapshot::open(image)?, base, cancel)
+}
+
+fn detect_in(s: &Snapshot, base: u64, cancel: &Cancel) -> io::Result<Filesystem> {
     let len = s
         .size
         .checked_sub(base)
@@ -58,10 +61,11 @@ pub fn list(
     cancel: &Cancel,
     mut visit: impl FnMut(Entry),
 ) -> io::Result<()> {
-    let filesystem = detect(image, base, cancel)?;
+    let snapshot = Snapshot::open(image)?;
+    let filesystem = detect_in(&snapshot, base, cancel)?;
     macro_rules! read {
         ($reader:ident) => {
-            $reader::list(image, base, cancel, |e| {
+            $reader::list_in(&snapshot, base, cancel, |e| {
                 visit(Entry {
                     filesystem,
                     id: e.id,
@@ -90,12 +94,13 @@ pub fn recover(
     destination: &Path,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let reader = match detect(image, base, cancel)? {
-        Filesystem::Ext => ext::recover,
-        Filesystem::Ntfs => ntfs::recover,
-        Filesystem::Fat | Filesystem::Exfat => fatvol::recover,
+    let snapshot = Snapshot::open(image)?;
+    let reader = match detect_in(&snapshot, base, cancel)? {
+        Filesystem::Ext => ext::recover_in,
+        Filesystem::Ntfs => ntfs::recover_in,
+        Filesystem::Fat | Filesystem::Exfat => fatvol::recover_in,
     };
-    reader(image, base, id, destination, cancel)
+    reader(&snapshot, base, id, destination, cancel)
 }
 
 /// Visit unallocated runs as ascending (absolute byte offset, byte length)
@@ -107,9 +112,70 @@ pub fn free_ranges(
     cancel: &Cancel,
     visit: impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<()> {
-    match detect(image, base, cancel)? {
-        Filesystem::Ext => ext::free_ranges(image, base, cancel, visit),
-        Filesystem::Ntfs => ntfs::free_ranges(image, base, cancel, visit),
-        Filesystem::Fat | Filesystem::Exfat => fatvol::free_ranges(image, base, cancel, visit),
+    free_ranges_in(&Snapshot::open(image)?, base, cancel, visit)
+}
+
+// Detection, allocation metadata and carved content must use the same open
+// handle even if another file is moved into the original path mid-scan.
+pub(crate) fn free_ranges_in(
+    snapshot: &Snapshot,
+    base: u64,
+    cancel: &Cancel,
+    visit: impl FnMut(u64, u64) -> io::Result<()>,
+) -> io::Result<()> {
+    match detect_in(snapshot, base, cancel)? {
+        Filesystem::Ext => ext::free_ranges_in(snapshot, base, cancel, visit),
+        Filesystem::Ntfs => ntfs::free_ranges_in(snapshot, base, cancel, visit),
+        Filesystem::Fat | Filesystem::Exfat => {
+            fatvol::free_ranges_in(snapshot, base, cancel, visit)
+        }
     }
+}
+
+// These characters can forge path components or reorder text on a terminal.
+// Keep the modules' own replacement characters and stream separators.
+pub(crate) fn unsafe_label_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '/' | '\\'
+                | '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+// Refuse collisions before copying potentially large sparse files. This check
+// is an optimization only. Publication must still use persist_noclobber.
+pub(crate) fn stage(destination: &Path) -> io::Result<tempfile::NamedTempFile> {
+    if destination.file_name().is_none() {
+        return Err(invalid("invalid file destination"));
+    }
+    match destination.symlink_metadata() {
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    tempfile::NamedTempFile::new_in(parent)
+}
+
+pub(crate) fn publish(
+    tmp: tempfile::NamedTempFile,
+    destination: &Path,
+    snapshot: &Snapshot,
+    cancel: &Cancel,
+) -> io::Result<()> {
+    tmp.as_file().sync_all()?;
+    snapshot.check()?;
+    if cancel.cancelled() {
+        return Err(io::Error::other("cancelled"));
+    }
+    tmp.persist_noclobber(destination).map_err(|e| e.error)?;
+    Ok(())
 }

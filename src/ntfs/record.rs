@@ -99,7 +99,7 @@ pub(super) fn label(bytes: &[u8]) -> String {
     let units = bytes.as_chunks::<2>().0.iter().map(|b| le16(b, 0));
     let name: String = char::decode_utf16(units)
         .map(|ch| match ch {
-            Ok(c) if !c.is_control() && !matches!(c, '/' | '\\' | ':') => c,
+            Ok(c) if !crate::filesystem::unsafe_label_char(c) && c != ':' => c,
             _ => char::REPLACEMENT_CHARACTER,
         })
         .collect();

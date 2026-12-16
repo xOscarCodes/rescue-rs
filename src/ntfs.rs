@@ -1,7 +1,7 @@
 //! Read-only NTFS file listing and export from the master file table.
 //!
 //! See docs/ntfs.md for the recovery checks and the limits of deleted-file evidence.
-use crate::{Cancel, View, invalid, source::Snapshot};
+use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use record::{Attribute, BITMAP, DATA, FileName, Key, LIST, NUMBER, Record, label};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -395,14 +395,17 @@ fn streams(record: &Record) -> BTreeMap<&[u8], Vec<&Attribute>> {
 }
 
 /// Visit live and deleted entries in MFT order, skipping the reserved system records.
-pub fn list(
-    image: &Path,
+pub fn list(image: &Path, base: u64, cancel: &Cancel, visit: impl FnMut(Entry)) -> io::Result<()> {
+    list_in(&Snapshot::open(image)?, base, cancel, visit)
+}
+
+pub(crate) fn list_in(
+    snapshot: &Snapshot,
     base: u64,
     cancel: &Cancel,
     mut visit: impl FnMut(Entry),
 ) -> io::Result<()> {
-    let snapshot = Snapshot::open(image)?;
-    let mut v = Volume::open(&snapshot, base, cancel)?;
+    let mut v = Volume::open(snapshot, base, cancel)?;
     for number in 16..v.mft.size / v.layout.record {
         let Some(record) = optional(v.record(number))? else {
             continue;
@@ -447,8 +450,17 @@ pub fn recover(
     destination: &Path,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let snapshot = Snapshot::open(image)?;
-    let v = Volume::open(&snapshot, base, cancel)?;
+    recover_in(&Snapshot::open(image)?, base, id, destination, cancel)
+}
+
+pub(crate) fn recover_in(
+    snapshot: &Snapshot,
+    base: u64,
+    id: u64,
+    destination: &Path,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let v = Volume::open(snapshot, base, cancel)?;
     let number = id & u32::MAX as u64;
     let ordinal = (id >> 32) as usize;
     if number < 16 {
@@ -463,10 +475,7 @@ pub fn recover(
         .nth(ordinal)
         .ok_or_else(|| invalid("NTFS stream not found"))?;
     let stream = v.checked(&record, parts)?;
-    let parent = destination
-        .parent()
-        .ok_or_else(|| invalid("invalid destination"))?;
-    let mut output = tempfile::NamedTempFile::new_in(parent)?;
+    let mut output = filesystem::stage(destination)?;
     let mut hash = Sha256::new();
     let mut buf = vec![0; stream.block_size()];
     let mut pos = 0;
@@ -478,10 +487,7 @@ pub fn recover(
         output.write_all(&buf[..len])?;
         pos += len as u64;
     }
-    output.as_file().sync_all()?;
-    snapshot.check()?;
-    running(cancel)?;
-    output.persist_noclobber(destination).map_err(|e| e.error)?;
+    filesystem::publish(output, destination, snapshot, cancel)?;
     Ok(format!("{:x}", hash.finalize()))
 }
 
@@ -491,10 +497,18 @@ pub fn free_ranges(
     image: &Path,
     base: u64,
     cancel: &Cancel,
+    visit: impl FnMut(u64, u64) -> io::Result<()>,
+) -> io::Result<()> {
+    free_ranges_in(&Snapshot::open(image)?, base, cancel, visit)
+}
+
+pub(crate) fn free_ranges_in(
+    snapshot: &Snapshot,
+    base: u64,
+    cancel: &Cancel,
     mut visit: impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<()> {
-    let snapshot = Snapshot::open(image)?;
-    let v = Volume::open(&snapshot, base, cancel)?;
+    let v = Volume::open(snapshot, base, cancel)?;
     let g = v.layout;
     let mut emit = |first: u64, end: u64| {
         running(cancel)?;

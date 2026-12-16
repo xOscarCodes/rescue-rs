@@ -143,9 +143,7 @@ fn display(name: String) -> String {
     }
     name.chars()
         .map(|ch| {
-            if ch.is_control()
-                || matches!(ch, '/' | '\\' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
+            if crate::filesystem::unsafe_label_char(ch) {
                 '_'
             } else {
                 ch

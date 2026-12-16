@@ -3,7 +3,7 @@
 //! Paths are display hints. Selection uses a reachable directory entry's
 //! physical byte offset. Free clusters do not establish that data survived
 //! deletion or that a contiguity estimate preserves the original fragments.
-use crate::{Cancel, View, invalid, source::Snapshot};
+use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -141,8 +141,16 @@ fn walk(
 /// Directories appear before their contents. Treat partial listings as
 /// provisional until the function succeeds and verifies the source snapshot.
 pub fn list(image: &Path, base: u64, cancel: &Cancel, visit: impl FnMut(Entry)) -> io::Result<()> {
-    let snapshot = Snapshot::open(image)?;
-    walk(&mut open(&snapshot, base, cancel)?, base, None, visit)?;
+    list_in(&Snapshot::open(image)?, base, cancel, visit)
+}
+
+pub(crate) fn list_in(
+    snapshot: &Snapshot,
+    base: u64,
+    cancel: &Cancel,
+    visit: impl FnMut(Entry),
+) -> io::Result<()> {
+    walk(&mut open(snapshot, base, cancel)?, base, None, visit)?;
     snapshot.check()
 }
 
@@ -155,8 +163,16 @@ pub fn free_ranges(
     cancel: &Cancel,
     visit: impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<()> {
-    let snapshot = Snapshot::open(image)?;
-    open(&snapshot, base, cancel)?.free_ranges(base, visit)?;
+    free_ranges_in(&Snapshot::open(image)?, base, cancel, visit)
+}
+
+pub(crate) fn free_ranges_in(
+    snapshot: &Snapshot,
+    base: u64,
+    cancel: &Cancel,
+    visit: impl FnMut(u64, u64) -> io::Result<()>,
+) -> io::Result<()> {
+    open(snapshot, base, cancel)?.free_ranges(base, visit)?;
     snapshot.check()
 }
 
@@ -169,18 +185,20 @@ pub fn recover(
     destination: &Path,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let snapshot = Snapshot::open(image)?;
-    let mut volume = open(&snapshot, base, cancel)?;
+    recover_in(&Snapshot::open(image)?, base, id, destination, cancel)
+}
+
+pub(crate) fn recover_in(
+    snapshot: &Snapshot,
+    base: u64,
+    id: u64,
+    destination: &Path,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let mut volume = open(snapshot, base, cancel)?;
     let plan = walk(&mut volume, base, Some(id), |_| {})?
         .ok_or_else(|| invalid("FAT file entry not found"))?;
-    if destination.try_exists()? {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    let parent = destination
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut out = tempfile::NamedTempFile::new_in(parent)?;
+    let mut out = filesystem::stage(destination)?;
     let mut digest = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
     let mut written = 0;
@@ -210,11 +228,6 @@ pub fn recover(
     if written != plan.size {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    out.as_file().sync_all()?;
-    snapshot.check()?;
-    if cancel.cancelled() {
-        return Err(io::Error::other("cancelled"));
-    }
-    out.persist_noclobber(destination).map_err(|e| e.error)?;
+    filesystem::publish(out, destination, snapshot, cancel)?;
     Ok(format!("{:x}", digest.finalize()))
 }

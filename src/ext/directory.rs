@@ -138,7 +138,8 @@ impl<F: FnMut(Entry)> Walker<'_, '_, F> {
             if name.is_empty() || name.contains(&0) || name.contains(&b'/') {
                 return Err(bad("invalid ext directory name"));
             }
-            let label = String::from_utf8_lossy(name).replace(char::is_control, "�");
+            let label =
+                String::from_utf8_lossy(name).replace(crate::filesystem::unsafe_label_char, "�");
             self.entry(id, format!("{parent}/{label}"), slack)?;
         }
         // Deletion normally enlarges the previous entry's rec_len. Parse
