@@ -1,5 +1,5 @@
-//! Synthetic incomplete files. No valid file trailer is needed to ask the
-//! two plain fidentify implementations for a label with a single selector.
+//! Compare plain and checked fidentify labels on synthetic files, including
+//! inputs with competing headers or no trailer.
 use rescue::{Cancel, FileLabel, IdentifyRequest};
 use std::{
     fs, io,
@@ -468,5 +468,178 @@ fn native_extensions_remain_available_to_identify() -> io::Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+fn checked_headers(reference: Option<PathBuf>) -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("sample");
+    let mut pcx = [0; 126];
+    pcx[..4].copy_from_slice(&[10, 5, 1, 8]);
+    pcx[64] = 2;
+    let mut bad_pcx = pcx;
+    bad_pcx[64] = 3;
+    let pdf = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n".repeat(21);
+    let cases: &[(&str, &[u8], &str)] = &[
+        ("bz2", b"BZh91AY&SY", "bz2"),
+        ("bz2", b"BZh91AY&SX", "unknown"),
+        ("pcx", &pcx, "pcx"),
+        ("pcx", &bad_pcx, "unknown"),
+        ("mov", b"\0\0\0\x0cjP  \r\n\x87\n\0\0\0\x14ftypjp2 ", "jp2"),
+        (
+            "mov",
+            b"\0\0\0\x0cjP  \r\n\x87\n\0\0\0\x14ftypisom",
+            "unknown",
+        ),
+        ("tx?", b"{\\rtf1\\ansi no footer", "rtf"),
+        ("tx?", b"{\\rtf1\xc0ansi no footer", "unknown"),
+        ("tx?", b"{\\rtf1\0ansi no footer", "unknown"),
+        ("tx?", b"<?xml version=\"1.0\"?>\n<item>body", "xml"),
+        (
+            "tx?",
+            b"\xef\xbb\xbf<?xml version=\"1.0\"?>\n<item>body",
+            "xml",
+        ),
+        ("tx?", b"<?xml version=\"1.0\"", "unknown"),
+        ("pdf", &pdf, "unknown"),
+    ];
+    for &(hint, bytes, expected) in cases {
+        fs::write(&path, bytes)?;
+        for hints in [vec![], vec![hint.to_owned()]] {
+            let request = IdentifyRequest {
+                check: true,
+                hints,
+                ..Default::default()
+            };
+            let hit = label(&path, &request)?;
+            let ext = hit.as_ref().map_or("unknown", |h| h.extension.as_str());
+            assert_eq!(ext, expected, "{hint} {:?}", request.hints);
+            if let Some(hit) = &hit {
+                assert_eq!(hit.file_size, bytes.len() as u64);
+                assert!(hit.size.is_none() && hit.integrity.is_none());
+            }
+            if let Some(exe) = &reference {
+                let output = Command::new(exe)
+                    .current_dir(tmp.path())
+                    .arg("--check")
+                    .args(request.hints.iter().map(|h| format!("+{h}")))
+                    .arg("sample")
+                    .output()?;
+                assert!(output.status.success());
+                let out = String::from_utf8_lossy(&output.stdout);
+                assert_eq!(out.split_whitespace().nth(1), Some(ext), "{out}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn checked_headers_without_boundaries_have_no_integrity() -> io::Result<()> {
+    checked_headers(None)
+}
+
+#[test]
+#[ignore = "requires pinned fidentify in REFERENCE_BIN"]
+fn compare_checked_headers() -> io::Result<()> {
+    let dir = PathBuf::from(std::env::var_os("REFERENCE_BIN").unwrap());
+    checked_headers(Some(dir.join("fidentify").canonicalize()?))
+}
+
+fn dpx(little: bool, version: u8) -> Vec<u8> {
+    let mut b = vec![0; 1667];
+    b[..4].copy_from_slice(if little { b"XPDS" } else { b"SDPX" });
+    b[8..12].copy_from_slice(&[b'V', version, b'.', b'0']);
+    for (at, value) in [(4, 1664u32), (16, 1667), (772, 1), (776, 1)] {
+        let bytes = if little {
+            value.to_le_bytes()
+        } else {
+            value.to_be_bytes()
+        };
+        b[at..at + 4].copy_from_slice(&bytes);
+    }
+    b[if little { 770 } else { 771 }] = 1;
+    b
+}
+
+fn jar() -> Vec<u8> {
+    let name = b"META-INF/MANIFEST.MF";
+    let mut b = local(name, b"");
+    let directory = b.len() as u32;
+    b.extend(b"PK\x01\x02\x14\0");
+    b.extend_from_within(4..30);
+    b.extend([0; 14]);
+    b.extend(name);
+    let size = b.len() as u32 - directory;
+    b.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+    b.extend(size.to_le_bytes());
+    b.extend(directory.to_le_bytes());
+    b.extend([0; 2]);
+    b
+}
+
+#[test]
+fn checked_labels_preserve_native_formats_for_identify_and_scan() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("sample");
+    let opts = rescue::Options {
+        extended: true,
+        ..Default::default()
+    };
+    let cancel = Cancel::default();
+    for (bytes, native, checked) in [
+        (dpx(true, b'1'), "dpx", None),
+        (dpx(false, b'2'), "dpx", None),
+        (dpx(false, b'1'), "dpx", Some("dpx")),
+        (jar(), "jar", Some("zip")),
+    ] {
+        fs::write(&path, &bytes)?;
+        let hit = rescue::identify(&path, &opts, &cancel)?.unwrap();
+        assert_eq!(hit.extension, native);
+        let mut found = Vec::new();
+        rescue::run(&path, None, &opts, &cancel, |e| {
+            if let rescue::Event::Found(f) = e {
+                found.push(f.extension);
+            }
+        })?;
+        assert_eq!(found, [native]);
+        let request = IdentifyRequest {
+            check: true,
+            ..Default::default()
+        };
+        let result = label(&path, &request)?;
+        assert_eq!(result.as_ref().map(|h| h.extension.as_str()), checked);
+        if let Some(hit) = result {
+            assert_eq!(hit.size, Some(bytes.len() as u64));
+            assert_eq!(hit.integrity, Some(rescue::Integrity::Structural));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn checked_xml_respects_selectors_and_the_view_limit() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("sample");
+    let mut bytes = b"<?xml version=\"1.0\"?>\n".to_vec();
+    bytes.extend(b"<item>body\n".repeat(80));
+    fs::write(&path, &bytes)?;
+    let mut request = IdentifyRequest {
+        check: true,
+        hints: vec!["txt".into()],
+        ..Default::default()
+    };
+    assert_eq!(label(&path, &request)?.unwrap().extension, "txt");
+    request.hints.push("tx?".into());
+    let hit = label(&path, &request)?.unwrap();
+    assert_eq!(hit.extension, "xml");
+    assert!(hit.integrity.is_none() && hit.size.is_none());
+    request.hints.remove(0);
+    request.max_file_size = 20;
+    assert!(label(&path, &request)?.is_none());
+    request.max_file_size += 1;
+    let hit = label(&path, &request)?.unwrap();
+    assert_eq!(hit.extension, "xml");
+    assert_eq!(hit.file_size, bytes.len() as u64);
     Ok(())
 }

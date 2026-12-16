@@ -42,8 +42,7 @@ pub(super) fn identify(
             && enabled("dpx")
             && b.len() >= 20 =>
         {
-            // Both registrations read file_size as big endian.
-            (b[8..16] == *b"V1.0\0\0\0\0" && be32(b, 16) >= 768).then_some(("dpx", "dpx"))
+            dpx(b).then_some(("dpx", "dpx"))
         }
         _ if b.starts_with(b"RIFF") && enabled("riff") && b.len() >= 12 => {
             riff(b).map(|ext| ("riff", ext))
@@ -120,6 +119,11 @@ fn be32(b: &[u8], i: usize) -> u32 {
 }
 fn le64(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
+}
+
+// Both registrations read file_size as big endian.
+pub(super) fn dpx(b: &[u8]) -> bool {
+    b[8..16] == *b"V1.0\0\0\0\0" && be32(b, 16) >= 768
 }
 
 fn ico(b: &[u8]) -> bool {

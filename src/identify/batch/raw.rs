@@ -1,7 +1,8 @@
-//! Plain fidentify header callbacks. Ported from the corresponding TestDisk
+//! fidentify header callbacks. Ported from the corresponding TestDisk
 //! file_*.c readers and file_txt.c (GPL-2.0-or-later, see NOTICE).
 mod common;
 mod media;
+use super::FileLabel;
 use crate::View;
 use std::io;
 
@@ -120,6 +121,75 @@ pub(super) fn identify(
     Ok(Some(pair))
 }
 
+// fidentify.c only runs file or data checks if the winning callback
+// installed them. The Rust readers can also recognize other variants or
+// return a generic text estimate after an earlier check failed.
+pub(super) fn checked(
+    v: &View<'_>,
+    hints: &[String],
+    file_size: u64,
+    label: Option<FileLabel>,
+) -> io::Result<Option<FileLabel>> {
+    if let Some(hit) = &label
+        && !matches!(hit.family.as_str(), "txt" | "dpx" | "zip")
+    {
+        return Ok(label);
+    }
+    let Some((family, extension)) = identify(v, hints, true)? else {
+        return Ok(label);
+    };
+    match (family, extension.as_str()) {
+        // No file or data check in file_bz2.c, file_pcx.c, or the JP2
+        // branch of file_mov.c. The header is sufficient even with --check.
+        ("bz2" | "pcx", _) | ("mp4", "jp2") => (),
+        // UTFsize in utfsize.c stops at these bytes. data_check_txt
+        // needs ten accepted bytes, and imposes no closing brace check.
+        ("fasttxt", "rtf") => {
+            let mut prefix = [0; 10];
+            v.read_at(0, &mut prefix)?;
+            if prefix.iter().any(
+                |c| matches!(c, 0..=7 | 11 | 12 | 16..=31 | 127 | 0xc0 | 0xc1 | 0xf7 | 0xfd..=0xff),
+            ) {
+                return Ok(None);
+            }
+        }
+        // file_check_xml searches for '>', even when it belongs only
+        // to the declaration. Do not infer a well-formed document.
+        ("fasttxt", "xml") => {
+            if !window(v)?.contains(&b'>') {
+                return Ok(None);
+            }
+        }
+        // file_dpx.c reads the size big endian even for XPDS. An
+        // unsatisfied size cannot fall through to a different reader.
+        ("dpx", _) => {
+            let mut size = [0; 4];
+            v.read_at(16, &mut size)?;
+            let declared = u64::from(u32::from_be_bytes(size));
+            if declared > v.len() {
+                return Ok(None);
+            }
+            if label
+                .as_ref()
+                .is_some_and(|l| l.size == Some(declared) && l.family == family)
+            {
+                return Ok(label);
+            }
+        }
+        // file_check_zip validates the archive but fidentify does not
+        // run the later renaming step. A verified JAR is still a ZIP.
+        ("zip", "zip") => {
+            return Ok(label
+                .filter(|hit| hit.family == family)
+                .map(|hit| FileLabel { extension, ..hit }));
+        }
+        // A failed PDF trailer check cannot restart as generic text.
+        ("pdf", _) => return Ok(None),
+        _ => return Ok(label),
+    }
+    Ok(Some(FileLabel::header(family, extension, file_size)))
+}
+
 fn window(v: &View<'_>) -> io::Result<Vec<u8>> {
     let mut data = vec![0; v.len().min(65536) as usize];
     v.read_at(0, &mut data)?;
@@ -231,6 +301,11 @@ pub(super) fn registered(v: &View<'_>, family: &str) -> io::Result<bool> {
             Ok(pnm(&b).is_some())
         }
         "fits" => Ok(fits(&window(v)?)),
+        "dpx" => {
+            let mut b = [0; 20];
+            v.read_at(0, &mut b)?;
+            Ok(media::dpx(&b))
+        }
         _ => Ok(true),
     }
 }

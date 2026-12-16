@@ -17,6 +17,20 @@ pub struct FileLabel {
     pub time_source: Option<String>,
 }
 
+impl FileLabel {
+    fn header(family: &str, extension: impl Into<String>, file_size: u64) -> Self {
+        Self {
+            family: family.into(),
+            extension: extension.into(),
+            file_size,
+            size: None,
+            integrity: None,
+            time: None,
+            time_source: None,
+        }
+    }
+}
+
 /// The `fidentify` workflow. Paths are explicit, and the file limit applies
 /// across all inputs. Unknown selectors fail before the first file is read.
 #[derive(Debug, Clone)]
@@ -164,22 +178,14 @@ impl IdentifyRequest {
                 if (self.check || self.time) && crate::remain::probe("dovecot", view)?.is_none() {
                     return Ok(None);
                 }
-                return Ok(Some(FileLabel {
-                    extension: "dovecot".into(),
-                    family: "dovecot".into(),
-                    file_size,
-                    size: None,
-                    integrity: None,
-                    time: None,
-                    time_source: None,
-                }));
+                return Ok(Some(FileLabel::header("dovecot", "dovecot", file_size)));
             }
         }
         let matched = matcher
             .map(|m| m.classify_as(view, file_size, true))
             .transpose()?
             .flatten();
-        // The Rust FITS and Netpbm readers also accept complete images
+        // The Rust DPX, FITS and Netpbm readers also accept complete images
         // outside the C callbacks' narrower header requirements.
         if let Some(hit) = &matched
             && !raw::registered(view, &hit.family)?
@@ -197,18 +203,13 @@ impl IdentifyRequest {
                 .filter(|hit| hit.family == family && hit.extension == extension)
                 .map(|hit| hit.integrity);
             return Ok(Some(FileLabel {
-                family: family.into(),
-                extension,
-                file_size,
-                size: None,
                 integrity,
-                time: None,
-                time_source: None,
+                ..FileLabel::header(family, extension, file_size)
             }));
         }
         let mut label = if let Some(hit) = matched {
             let measured = matches!(hit.integrity, Integrity::Structural | Integrity::Checksum);
-            FileLabel {
+            Some(FileLabel {
                 extension: hit.extension,
                 family: hit.family,
                 file_size,
@@ -216,24 +217,19 @@ impl IdentifyRequest {
                 size: (self.check && measured).then_some(hit.size),
                 time: None,
                 time_source: None,
-            }
+            })
         } else {
             let header = match only::identify(view, &self.hints)? {
                 Some(pair) => Some(pair),
                 None => legacy::identify(view, &self.hints, self.check || self.time)?,
             };
-            let Some((key, ext)) = header else {
-                return Ok(None);
-            };
-            FileLabel {
-                family: key.into(),
-                extension: ext.into(),
-                file_size,
-                size: None,
-                integrity: None,
-                time: None,
-                time_source: None,
-            }
+            header.map(|(key, ext)| FileLabel::header(key, ext, file_size))
+        };
+        if self.check {
+            label = raw::checked(view, &self.hints, file_size, label)?;
+        }
+        let Some(mut label) = label else {
+            return Ok(None);
         };
         if self.time {
             let md = crate::metadata::read_view(view)?;
