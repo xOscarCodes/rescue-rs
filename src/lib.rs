@@ -98,6 +98,10 @@ pub struct Options {
     pub tar_blocking_factor: Option<u32>,
     /// Only scan free runs of the volume starting at offset.
     pub unallocated: bool,
+    /// Run only PhotoRec's FAT unformat pass on this exact volume.
+    /// The value is the logical sector size in bytes. Directory entries,
+    /// not file signatures, determine which files are eligible.
+    pub unformat_sector: Option<u32>,
     /// Try bounded, format-validated recovery across multiple physical runs.
     pub fragments: bool,
     /// Enter PhotoRec's explicit brute-force pass at surviving run starts.
@@ -138,6 +142,7 @@ impl Default for Options {
             photorec_compat: false,
             tar_blocking_factor: None,
             unallocated: false,
+            unformat_sector: None,
             fragments: false,
             fragment_pass: false,
             mode_ext2: false,

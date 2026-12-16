@@ -91,12 +91,14 @@ Check the volume number with `rescue_inspect` first. [TestDisk scripts](testdisk
 | Tool | Example arguments |
 | --- | --- |
 | `rescue_scan` | `{"image":"disk.dd","formats":["ogg","tar"],"photorec_compat":true}` |
+| `rescue_recover` | `{"image":"volume.dd","photorec_cmd":"partition_none,wholespace,search,status=unformat","output":"orphaned","max_files":500,"max_output_bytes":1073741824}` |
 | `rescue_scan` | `{"image":"disk.dd","photorec_session":"saved/photorec.ses","sector_size":512}` |
 | `rescue_recover` | `{"image":"disk.dd","output":"archives","formats":["tar"],"tar_blocking_factor":20}` |
 | `rescue_rebuild` | `{"image":"disk.dd","scheme":"gpt","volumes":[1048576],"backup_record":[1051648],"output":"table.dd"}` |
 | `rescue_testdisk_copy` | `{"image":"fat.dd","script":"partition_none,advanced,boot,backupfat","output":"repaired.dd","max_files":1,"max_output_bytes":67108864}` |
 | `rescue_replay_journal` | `{"image":"ext.dd","external_journal":"journal.dd","output":"replayed.dd","background":true}` |
 
+- Use `status=unformat` on a FAT volume after a quick format. With `rescue_scan`, omit the output argument for a dry run. Every output is estimated. This [directory pass](photorec-cmd.md#recover-from-a-quick-fat-format) is independent of signature filters.
 - For a [saved session](photorec-session.md), choose the image and sector size explicitly. Check they match the original disk before using `rescue_scan` or `rescue_recover`. The server ignores the device name from the session. The session and image must both be within authorized roots.
 - Use `photorec_compat` for [more permissive estimates](photorec-fallback.md). A verified hash tells you what was saved. It does not establish the true end of an incomplete file. Supply `tar_blocking_factor` only when the physical record size is known.
 - In `rescue_rebuild`, list **all** selected starts and take backup positions from `rescue_inspect` with `deep` enabled. The [partition table rebuild](mbr.md) leaves boot records as found. A scripted repair writes a separate full-length image. Keep the source and use a fresh destination for each operation.

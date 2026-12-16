@@ -664,3 +664,41 @@ fn import_uses_only_authorized_source_and_remaining_session_intervals() {
         session
     );
 }
+
+#[path = "common/orphan.rs"]
+mod orphan;
+
+#[test]
+fn fat_unformat_checks_quota_session_and_write_scope() {
+    let temp = dirs();
+    let root = temp.path();
+    let volume = orphan::volume(512);
+    fs::write(root.join("src/volume"), &volume).unwrap();
+    fs::write(root.join("src/selected.ses"), orphan::SESSION).unwrap();
+    let args = json!({"image":"volume","photorec_cmd":orphan::SCRIPT});
+    let mut ro = Client::start(root, false);
+    let scan = ro.call("scan", args.clone(), false);
+    assert_eq!(scan["total_records"], 1);
+    assert_eq!(scan["records"][0]["integrity"], "estimated");
+    assert_eq!(scan["records"][0]["offset"], 10240);
+    assert_eq!(scan["records"][0]["size"], 1029);
+    let mut save = args;
+    save["output"] = "denied".into();
+    ro.send(
+        json!({"jsonrpc":"2.0","id":"forbidden","method":"tools/call",
+        "params":{"name":"rescue_recover","arguments":save}}),
+    );
+    assert_eq!(ro.receive()["error"]["code"], -32602);
+    assert!(!root.join("out/denied").exists());
+    let mut rw = Client::start(root, true);
+    save["max_output_bytes"] = 1028.into();
+    rw.call("recover", save, true);
+    assert!(!root.join("out/denied").exists());
+    let session = json!({"image":"volume","photorec_session":"selected.ses","output":"saved","max_output_bytes":1029});
+    let exported = rw.call("recover", session.clone(), false);
+    assert_eq!(exported["total_records"], 1);
+    let checked = ro.call("verify", json!({"dir":"@output/saved"}), false);
+    assert_eq!(checked["records"][0]["completed"], true);
+    rw.call("recover", session, true);
+    assert_eq!(fs::read(root.join("src/volume")).unwrap(), volume);
+}

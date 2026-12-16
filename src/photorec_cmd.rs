@@ -45,6 +45,8 @@ pub struct Command {
     pub direct_pass: bool,
     /// Explicit status=find_offset requests a header sampling pass.
     pub find_offset: bool,
+    /// Run the FAT directory recovery pass in isolation.
+    pub unformat: bool,
     /// Absolute sector following search or the pass name.
     pub start_sector: Option<u64>,
 }
@@ -124,6 +126,14 @@ impl Command {
         }
         self.options.offset = start;
         self.options.length = Some(end - start);
+        if self.unformat {
+            if start != p.offset || end != p.offset + p.size {
+                return Err(invalid("FAT unformat requires the full selected volume"));
+            }
+            self.options.unformat_sector = Some(sector as u32);
+            snapshot.check()?;
+            return Ok(self.options);
+        }
         // An unrestricted ext scan can still use the primary superblock
         // for its allocation unit. Reading group zero does not select it.
         let infer_ext = self.options.mode_ext2
@@ -285,6 +295,22 @@ fn options(words: &mut &[&str], cmd: &mut Command) -> io::Result<()> {
 /// Shared by explicit scripts and imported saves. PhotoRec's SAVE_EVERYTHING
 /// passes skip the final check even when the preceding options say paranoid.
 pub(crate) fn select_pass(cmd: &mut Command, name: &str) -> io::Result<()> {
+    if name == "unformat" {
+        if cmd.options.ext_selection.is_some() {
+            return Err(invalid(
+                "FAT unformat cannot select ext block groups or inodes",
+            ));
+        }
+        cmd.unformat = true;
+        // The FAT pass precedes signature carving. File types and block
+        // sizes apply to later PhotoRec passes, not directory recovery.
+        cmd.options.mode_ext2 = false;
+        cmd.options.paranoid_no = false;
+        cmd.options.fragments = false;
+        cmd.options.partial = false;
+        cmd.options.alignment = None;
+        return Ok(());
+    }
     if name == "find_offset" {
         cmd.find_offset = true;
         cmd.direct_pass = true;
@@ -321,6 +347,11 @@ fn search(mut tail: &[&str], cmd: &mut Command) -> io::Result<()> {
         && let Some(name) = pass.strip_prefix("status=")
     {
         select_pass(cmd, name)?;
+        if cmd.unformat && !rest.is_empty() {
+            return Err(invalid(
+                "FAT unformat scripts require the entire selected volume",
+            ));
+        }
         if cmd.options.fragment_pass && !rest.is_empty() {
             return Err(invalid(
                 "a PhotoRec brute-force pass uses range starts, not a search sector",
@@ -387,6 +418,7 @@ pub fn parse_with_signatures(script: &str, signature_file: Option<PathBuf>) -> i
         expert: false,
         direct_pass: false,
         find_offset: false,
+        unformat: false,
         start_sector: None,
     };
     if let Some((&first, rest)) = words.split_first()
@@ -687,7 +719,9 @@ mod tests {
             "search,status=ext2_off,1,inter",
             "search,status=ext2_on_bf,1",
             "search,status=ext2_off_save_everything_extra,1",
-            "search,status=unformat",
+            "search,status=unformat,1",
+            "ext2_group,0,search,status=unformat",
+            "search,status=unformat,search",
             "search,status=find_offset_extra",
             "search,18446744073709551616",
             "blocksize,512,search,+1",

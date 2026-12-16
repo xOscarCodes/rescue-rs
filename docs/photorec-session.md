@@ -44,7 +44,7 @@ optional model and signature paths as needed. Pass `None` to scan or
   map. A supported, readable map is required. `wholespace` uses the saved
   ranges directly. Ext group and inode selections are already reflected
   in the saved ranges.
-- A saved `blocksize` sets the search grid and fragment unit independently
+- During signature carving, a saved `blocksize` sets the search grid and fragment unit independently
   of the logical sector size. Supported values are powers of two from 512
   through 65,536 bytes. Each remaining run starts its own grid. Adjacent
   rows on that grid can form a single run. Candidate reads, file copies and
@@ -72,12 +72,15 @@ an interactive prompt. Rescue runs one bounded scan in source order.
 
 | Saved pass | Recovery behavior |
 | --- | --- |
+| `unformat` | Search for surviving FAT directories and export eligible contiguous estimates. Apply all saved ranges, including the cursor, to directory clusters and complete file allocations. |
 | `find_offset` | Use the recorded block size, or the logical sector size when absent. Skip PhotoRec's interactive and statistical block size discovery. |
 | `ext2_on`, `ext2_off` | Enable or disable indirect block detection for the saved pass. |
 | `ext2_on_bf`, `ext2_off_bf` | Apply the corresponding indirect block setting and [bounded fragment search](fragments.md) at saved run starts. For these passes adjacent rows stay separate. |
 | `ext2_on_save_everything`, `ext2_off_save_everything` | Use [block estimates](photorec-cmd.md#block-estimates) for covered families, enable partial results and disable general fragment search. |
 
-FAT `unformat` sessions are unsupported. File validation, partial recovery
+For a [FAT unformat pass](fat-unformat.md), Rescue can read volume metadata such as the boot sector and FAT outside the remaining ranges. It limits directory discovery and file recovery to the selected sectors. A clipped directory may leave too little evidence to infer geometry. Historical names are display hints. File type selection and block size affect subsequent carving in PhotoRec, which Rescue leaves as a separate operation.
+
+File validation, partial recovery
 and fragment reconstruction follow Rescue's rules. The importer cannot
 restore an unfinished file's in-memory state or reproduce PhotoRec's
 reverse search and repeated passes. A checkpoint can lag the previous

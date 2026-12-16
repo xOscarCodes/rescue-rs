@@ -518,7 +518,7 @@ fn malformed_or_unbounded_sessions_never_start_recovery() -> io::Result<()> {
         ("keep_corrupted_file_no", "exec"),
         ("wholespace", "freespace,wholespace"),
         ("ext2_off", "find_offset"),
-        ("ext2_off", "unformat"),
+        ("ext2_off", "unformatted"),
         ("ext2_off", "unknown"),
         (",inter", ""),
         (",inter", ",inter,search"),

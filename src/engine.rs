@@ -1087,6 +1087,27 @@ pub(crate) fn recover(
             (&[][..], &[][..], Some(ranges))
         }
     };
+    if let Some(sector) = opts.unformat_sector {
+        if previous.is_some()
+            || !groups.is_empty()
+            || !inodes.is_empty()
+            || opts.ext_selection.is_some()
+            || opts.fragment_pass
+        {
+            return Err(invalid(
+                "FAT unformat cannot be combined with a previous recovery, ext targets or a fragment pass",
+            ));
+        }
+        return fatvol::unformat::run_in(
+            snapshot,
+            output,
+            opts,
+            sector,
+            session.as_deref(),
+            cancel,
+            event,
+        );
+    }
     // Script bounds describe a partition that must contain the full volume.
     // Native --length is a scan window and may intentionally cut a group short.
     let (groups, inodes, volume_length) = if let Some(selection) = &opts.ext_selection {

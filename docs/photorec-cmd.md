@@ -123,6 +123,20 @@ Use [`--photorec-session FILE`](photorec-session.md) to import remaining search 
 
 Recovery checks the selected volume bounds and image identity again before scanning. Free-space scans read allocation metadata only from within the selected partition, even if the boot record describes a larger filesystem. A shortened native `--length` alone controls how much data to search.
 
+## Recover from a quick FAT format
+
+Start with a dry scan on a copy of the volume. Keep the output on separate storage.
+
+```sh
+rescue scan volume.img --photorec-cmd 'partition_none,wholespace,search,status=unformat'
+rescue recover volume.img -o recovered --photorec-cmd 'partition_none,wholespace,search,status=unformat'
+rescue verify recovered
+```
+
+This pass infers historical cluster geometry from surviving directories. Every saved file is an estimate. The engine uses directory sizes, skips current allocations where a FAT survives and never trusts a historical filename as a host path. See [FAT unformat](fat-unformat.md) for original names, free-space checks and comparison cases. The signature selection (`fileopt`) and `blocksize` do not filter directory entries. A direct script needs the entire selected volume. For [saved sessions](photorec-session.md), both directories and complete file allocations must lie within the remaining ranges.
+
+PhotoRec may continue into signature carving after unformatting. Rescue stops after the directory pass. Run a separate scan without `status=unformat` if needed. Do not combine the unformat pass with ext targets or `--continue-from`.
+
 ## Geometry and starting sector
 
 Use `geometry` once with one or more field and decimal value pairs. For
@@ -148,6 +162,7 @@ End the script with one of the following forms.
 | --- | --- |
 | `search` | Use the selected options from the partition start |
 | `search,SECTOR` | Use the supplied `blocksize` and begin at an absolute sector |
+| `search,status=unformat` | Run only the [FAT directory recovery pass](fat-unformat.md) on the whole selected volume |
 | `search,status=find_offset` | Use an explicit block size or discover a search grid |
 | `search,status=ext2_on_bf` or `search,status=ext2_off_bf` | Start fragment checks at run boundaries. After a contiguous recovery, try the next block. |
 | `search,status=ext2_on_save_everything` or `search,status=ext2_off_save_everything` | Skip the final check for [block estimate families](#block-estimates), even with `paranoid`, and enable partial results |

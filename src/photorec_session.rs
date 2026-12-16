@@ -213,6 +213,7 @@ pub fn run(
         || policy.fragment_pass
         || policy.mode_ext2
         || policy.scope.is_some()
+        || policy.unformat_sector.is_some()
         || policy.paranoid_no
     {
         return Err(invalid(
@@ -246,7 +247,8 @@ pub fn run(
     let opts = Options {
         offset: part.offset,
         length: Some(part.size),
-        alignment: Some(block as u32),
+        unformat_sector: cmd.unformat.then_some(sector_size),
+        alignment: (!cmd.unformat).then_some(block as u32),
         fragment_block_size: block,
         max_file_size: policy.max_file_size,
         max_files: policy.max_files,
