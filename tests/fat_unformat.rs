@@ -3,7 +3,7 @@ use rescue::{
     fatvol::unformat::{self, Entry},
 };
 use sha2::{Digest, Sha256};
-use std::{fs, io, path::Path, process::Command};
+use std::{collections::BTreeMap, fs, io, path::Path, process::Command};
 
 fn put16(b: &mut [u8], at: usize, n: usize) {
     b[at..at + 2].copy_from_slice(&(n as u16).to_le_bytes());
@@ -160,40 +160,46 @@ fn check(cmd: &mut Command) -> io::Result<()> {
     assert!(output.status.success(), "{cmd:?} {output:?}");
     Ok(())
 }
+const VOLUMES: [(u8, u64); 3] = [(12, 1440 << 10), (16, 32 << 20), (32, 64 << 20)];
+
+fn format_volume(src: &Path, bits: u8) -> io::Result<()> {
+    check(
+        Command::new("mkfs.fat")
+            .args(["-F", &bits.to_string()])
+            .arg(src),
+    )
+}
+
+fn copy_into(src: &Path, data: &Path, name: &str) -> io::Result<()> {
+    check(Command::new("mcopy").arg("-i").arg(src).arg(data).arg(name))
+}
+
+fn populate(src: &Path, bits: u8, len: u64, data: &Path) -> io::Result<Vec<u8>> {
+    fs::File::create_new(src)?.set_len(len)?;
+    format_volume(src, bits)?;
+    check(
+        Command::new("mmd")
+            .arg("-i")
+            .arg(src)
+            .args(["::A", "::A/B"]),
+    )?;
+    let payload = (0..42000).map(|x| (x % 251) as u8).collect::<Vec<_>>();
+    fs::write(data, &payload)?;
+    copy_into(src, data, "::A/B/Family history.bin")?;
+    Ok(payload)
+}
+
 #[test]
 #[ignore = "requires mkfs.fat, mmd and mcopy"]
 fn native_quick_format() -> io::Result<()> {
-    for (bits, len) in [(12, 1440 << 10), (16, 32 << 20), (32, 64 << 20)] {
+    for (bits, len) in VOLUMES {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("image");
         let data = dir.path().join("before");
         let dst = dir.path().join("after");
-        fs::File::create_new(&src)?.set_len(len)?;
-        let format = || {
-            check(
-                Command::new("mkfs.fat")
-                    .args(["-F", &bits.to_string()])
-                    .arg(&src),
-            )
-        };
-        format()?;
-        check(
-            Command::new("mmd")
-                .arg("-i")
-                .arg(&src)
-                .args(["::A", "::A/B"]),
-        )?;
-        let payload = (0..42000).map(|x| (x % 251) as u8).collect::<Vec<_>>();
-        fs::write(&data, &payload)?;
-        check(
-            Command::new("mcopy")
-                .arg("-i")
-                .arg(&src)
-                .arg(&data)
-                .arg("::A/B/Family history.bin"),
-        )?;
+        let payload = populate(&src, bits, len, &data)?;
         assert!(list(&src, 0, len, 512).is_err());
-        format()?;
+        format_volume(&src, bits)?;
         let entries = list(&src, 0, len, 512)?;
         assert_eq!(entries.len(), 1);
         let e = &entries[0];
@@ -202,14 +208,152 @@ fn native_quick_format() -> io::Result<()> {
         eprintln!("FAT{bits} {e:?}");
         unformat::recover(&src, 0, len, 512, e.id, &dst, &Cancel::default())?;
         assert_eq!(fs::read(&dst)?, payload);
-        check(
-            Command::new("mcopy")
-                .arg("-i")
-                .arg(&src)
-                .arg(&data)
-                .arg("::NEW.BIN"),
-        )?;
+        copy_into(&src, &data, "::NEW.BIN")?;
         assert!(list(&src, 0, len, 512).is_err());
+    }
+    Ok(())
+}
+
+fn compare_photorec(
+    src: &Path,
+    scope: &str,
+    expected: &BTreeMap<String, Vec<u8>>,
+    cluster_size: u64,
+) -> io::Result<()> {
+    let exe = Path::new(&std::env::var_os("REFERENCE_BIN").expect("set REFERENCE_BIN"))
+        .join("photorec")
+        .canonicalize()?;
+    // PhotoRec appends to its log. Isolate each run, including HOME and session files.
+    let run = tempfile::tempdir()?;
+    // Keep the subsequent carving pass deterministic. The unformat pass
+    // independently infers its cluster size from the surviving directories.
+    let script = format!(
+        "partition_none,blocksize,512,fileopt,everything,disable,bmp,enable,{scope},search,status=unformat"
+    );
+    check(
+        Command::new(exe)
+            .current_dir(run.path())
+            .env("HOME", run.path())
+            .args(["/log", "/d", "recovered", "/cmd"])
+            .arg(src.canonicalize()?)
+            .arg(script),
+    )?;
+    let log = fs::read_to_string(run.path().join("photorec.log"))?;
+    assert!(
+        log.contains("Pass 0 (blocksize=512) STATUS_UNFORMAT"),
+        "{log}"
+    );
+    assert!(log.contains("PhotoRec exited normally."), "{log}");
+    if expected.is_empty() {
+        assert!(log.contains("Can't find FAT cluster size"), "{log}");
+    } else {
+        let selected = format!("Selected: sectors_per_cluster={},", cluster_size / 512);
+        assert!(log.contains(&selected), "{log}");
+    }
+    // Compare actual files, not the total logged after the later carving passes.
+    let mut paths = Vec::new();
+    let out = run.path().join("recovered.1");
+    assert!(!run.path().join("recovered.2").exists(), "{log}");
+    for dir in fs::read_dir(&out)? {
+        let dir = dir?;
+        if dir.file_name() == "report.xml" {
+            continue;
+        }
+        assert!(
+            dir.file_type()?.is_dir(),
+            "unexpected carving output {dir:?}"
+        );
+        for file in fs::read_dir(dir.path())? {
+            let file = file?;
+            let path = format!(
+                "/{}/{}",
+                dir.file_name().to_string_lossy(),
+                file.file_name().to_string_lossy()
+            );
+            assert!(
+                log.contains(&format!("fat_copy_file recovered.1{path}")),
+                "{log}"
+            );
+            let bytes = fs::read(file.path())?;
+            assert!(
+                expected.get(&path) == Some(&bytes),
+                "{scope} unexpected {path} ({} bytes)\n{log}",
+                bytes.len()
+            );
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    assert!(
+        paths.iter().eq(expected.keys()),
+        "{scope} {paths:?} vs {:?}\n{log}",
+        expected.keys()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires mkfs.fat, mmd, mcopy and a pinned noninteractive PhotoRec in REFERENCE_BIN"]
+fn pinned_photorec_unformat() -> io::Result<()> {
+    for (bits, len) in VOLUMES {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("volume.img");
+        let data = dir.path().join("before");
+        let payload = populate(&src, bits, len, &data)?;
+        let short = b"abcde\n".to_vec();
+        fs::write(&data, &short)?;
+        copy_into(&src, &data, "::A/SHORT.TXT")?;
+
+        // The FAT32 root takes cluster 2. On FAT12 and FAT16 it is outside the heap.
+        let parent = if bits == 32 { 3 } else { 2 };
+        let expected = BTreeMap::from([
+            (format!("/inode_{parent}/SHORT.TXT"), short),
+            (format!("/inode_{}/Family history.bin", parent + 1), payload),
+        ]);
+        let mut boot = [0; 512];
+        io::Read::read_exact(&mut fs::File::open(&src)?, &mut boot)?;
+        let cluster_size = u64::from(boot[13]) * 512;
+        // Whole-space PhotoRec also copies allocated files. Rust requires free space.
+        let err = list(&src, 0, len, 512).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("need two surviving FAT directories"),
+            "{err}"
+        );
+        compare_photorec(&src, "freespace", &BTreeMap::new(), cluster_size)?;
+        compare_photorec(&src, "wholespace", &expected, cluster_size)?;
+        eprintln!("FAT{bits} intact: Rust refused, PhotoRec freespace 0, wholespace 2");
+
+        format_volume(&src, bits)?;
+        let mut recovered = BTreeMap::new();
+        for e in list(&src, 0, len, 512)? {
+            assert!(e.estimated);
+            assert_eq!(e.cluster_size, cluster_size);
+            let dst = dir.path().join(e.id.to_string());
+            let digest = unformat::recover(&src, 0, len, 512, e.id, &dst, &Cancel::default())?;
+            let bytes = fs::read(dst)?;
+            assert_eq!(e.size, bytes.len() as u64);
+            assert_eq!(digest, format!("{:x}", Sha256::digest(&bytes)));
+            assert!(
+                expected.get(&e.path) == Some(&bytes),
+                "FAT{bits} unexpected {e:?}"
+            );
+            assert!(recovered.insert(e.path, bytes).is_none());
+        }
+        assert!(
+            recovered.keys().eq(expected.keys()),
+            "FAT{bits} {:?}",
+            recovered.keys()
+        );
+        for scope in ["freespace", "wholespace"] {
+            compare_photorec(&src, scope, &recovered, cluster_size)?;
+        }
+        for (name, bytes) in recovered {
+            eprintln!(
+                "FAT{bits} quick format: Rust and both PhotoRec scopes {name} {} bytes, cluster {cluster_size}",
+                bytes.len()
+            );
+        }
     }
     Ok(())
 }

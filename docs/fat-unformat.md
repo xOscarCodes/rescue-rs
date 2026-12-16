@@ -32,3 +32,26 @@ The portable fixtures cover all supported sector sizes, embedded partitions, era
 cargo test --no-default-features --test fat_unformat
 cargo test --no-default-features --test fat_unformat native_quick_format -- --ignored
 ```
+
+### Compare with PhotoRec
+
+With the same filesystem tools and a trusted noninteractive build of [the pinned revision](../NOTICE), run
+
+```sh
+REFERENCE_BIN=/absolute/path/to/testdisk/src \
+  cargo test --locked --test fat_unformat pinned_photorec_unformat -- --ignored --nocapture
+```
+
+The test makes temporary regular files and runs PhotoRec twice on each image, both before and after quick formatting. The command uses `partition_none,blocksize,512,fileopt,everything,disable,bmp,enable,SCOPE,search,status=unformat`, replacing `SCOPE` with `freespace` or `wholespace`. The fixed block size and BMP filter constrain subsequent carving. PhotoRec infers the FAT cluster size independently during pass zero. A separate FAT12 probe without the fixed block size timed out after 15 seconds following that pass.
+
+After quick formatting, both PhotoRec scopes and Rust recovered the same files byte for byte. The test checks the paths, lengths and contents against the original inputs. It checks the Rust cluster size and PhotoRec's logged selection against the original boot record.
+
+| Image | Cluster bytes | 6-byte file | 42,000-byte file |
+| --- | ---: | --- | --- |
+| FAT12, 1,440 KiB | 512 | `/inode_2/SHORT.TXT` | `/inode_3/Family history.bin` |
+| FAT16, 32 MiB | 2,048 | `/inode_2/SHORT.TXT` | `/inode_3/Family history.bin` |
+| FAT32, 64 MiB | 512 | `/inode_3/SHORT.TXT` | `/inode_4/Family history.bin` |
+
+Before formatting, PhotoRec's whole-space pass copied both live files in each image. Its free-space pass reported that it could not find the cluster size and copied nothing. Rust refused to infer a layout because the directories were still allocated. Rust has no whole-space override for a recognized FAT volume.
+
+The pinned build logged `Pass 1 +4294967294 files` and a subsequent total of zero after copying two files. The test verifies the unformat pass, its `fat_copy_file` records and the files on disk, excluding the XML report. These results cover contiguous files in two surviving directories. They do not establish parity for fragmented or partially overwritten data.
