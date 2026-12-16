@@ -300,10 +300,16 @@ pub(crate) fn probe(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
     ) {
         return remain::probe(key, v);
     }
+    if matches!(
+        key,
+        "dbf" | "ecryptfs" | "ext2" | "fat" | "gsm" | "snz" | "fasttxt" | "txt" | "xml"
+    ) {
+        return textvol::probe(key, v);
+    }
     headers::probe(s, v)
 }
 pub(crate) fn prefilter(key: &str, prefix: &[u8]) -> bool {
-    remain::prefilter(key, prefix)
+    remain::prefilter(key, prefix) && textvol::prefilter(key, prefix)
 }
 #[cfg(test)]
 mod tests {

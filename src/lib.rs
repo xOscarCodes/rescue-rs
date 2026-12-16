@@ -30,6 +30,7 @@ pub mod ntfs;
 mod output;
 mod remain;
 mod technical;
+mod textvol;
 mod translated;
 pub use engine::run;
 pub use output::{Verification, verify};
