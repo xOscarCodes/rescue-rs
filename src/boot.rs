@@ -1,9 +1,10 @@
-//! Restore boot records or mirrored FATs on a new whole-image copy.
-//! See docs/boot.md and docs/fat-rebuild.md for limits and required evidence.
+//! Restore boot records, repair mirrored FATs or initialize an erased FAT12/16
+//! root on a new whole-image copy. See docs/boot.md, docs/fat-rebuild.md and
+//! docs/fat-root.md for evidence requirements and limits.
 mod companions;
 pub(crate) mod discovery;
 mod fat;
-pub use fat::{compare_fat, compare_fat_report, rebuild_fat, repair_fat};
+pub use fat::{compare_fat, compare_fat_report, init_fat_root, rebuild_fat, repair_fat};
 
 use crate::{Cancel, View, invalid, source::Snapshot};
 use std::{

@@ -3,8 +3,10 @@
 use super::{Cancel, Path, Snapshot, Volume, invalid, io, le16, le32, signed};
 
 mod rebuild;
+mod root;
 mod tree;
 pub use rebuild::rebuild_fat;
+pub use root::init_fat_root;
 use tree::Evidence;
 
 // Bound paired allocations and the directory walk independently.
@@ -322,7 +324,7 @@ pub fn repair_fat(
     ))
 }
 
-fn verify(v: &Volume<'_>, fat: Fat, expected: &[u8]) -> io::Result<()> {
+fn verify_tables(v: &Volume<'_>, fat: Fat, expected: &[u8]) -> io::Result<()> {
     let mut boot = vec![0; v.sector as usize];
     v.disk.read_at(0, &mut boot)?;
     if Fat::parse(v, &boot)? != fat {
@@ -338,6 +340,11 @@ fn verify(v: &Volume<'_>, fat: Fat, expected: &[u8]) -> io::Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn verify(v: &Volume<'_>, fat: Fat, expected: &[u8]) -> io::Result<()> {
+    verify_tables(v, fat, expected)?;
     if fat.audit(v, expected)?.is_none() {
         return Err(io::Error::other("FAT tree failed read-back validation"));
     }

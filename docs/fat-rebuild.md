@@ -28,6 +28,8 @@ rescue repair-fat damaged.img --offset 0 --length 67108864 --sector-size 512 -o 
 
 Paths are `&Path`. Supply the exact volume start and length in **bytes** as `u64` values, and its logical sector size in bytes as a `u32` (512, 1024, 2048 or 4096). Both positions must be aligned and the volume must contain at least 24 sectors. Use a start of zero for a standalone volume. Exclude partition padding. A blank boot sector leaves no independent record of the exact final sector, so a slightly wrong length may still yield plausible geometry. The final argument is a shared `&Cancel`. Each call returns `io::Result<String>`.
 
+For an intact FAT12 or FAT16 boot record with an unusable fixed root, the separate [expert root initialization command](fat-root.md) can create an empty root on a new copy. Boot reconstruction and mirror repair never clear directory records.
+
 ## How a rebuild works
 
 For a primary sector entirely filled with zeroes or `FF`, the engine searches for two byte-identical allocation tables. Their positions give the reserved sector count and table length. The search tests powers of two from 1 through 128 sectors per cluster. It checks the table capacity, reserved entries and every live short directory entry. A recognizable conflicting filesystem, surviving backup, missing evidence or multiple matching layouts stops the rebuild.
