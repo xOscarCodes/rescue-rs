@@ -1,9 +1,9 @@
 # TestDisk directory and export comparison
 
-Rescue and TestDisk matched **45 of 45 file listings and exports** on seven
+Rescue and TestDisk matched **63 of 63 file listings and exports** on ten
 freshly formatted images. Each file had the expected volume-relative name,
 size and deletion flag. Both copies had the same SHA-256 as the original.
-The 45 cases include 31 live files and 14 deletions. Several payloads repeat
+The 63 cases include 43 live files and 20 deletions. Several payloads repeat
 across volumes to expose differences between filesystems.
 
 The 0.5.0 run also checked the [TestDisk script interface](testdisk-cmd.md)
@@ -20,11 +20,14 @@ The driver verifies each manifest and compares every saved file by digest.
 | ext3 | 32 | 5 | 2 | 2 |
 | ext4 | 32 | 5 | 2 | 2 |
 | NTFS | 32 | 4 | 2 | 1 |
+| exFAT, 4 KiB clusters | 64 | 4 | 2 | 1 |
+| exFAT, 8 KiB clusters | 64 | 4 | 2 | 1 |
+| exFAT, 32 KiB clusters | 64 | 4 | 2 | 1 |
 
 The [per-path results](comparison/filesystems.csv) include a listing
 difference. Only Rescue showed the NTFS metadata records
 `/$Extend/$ObjId`, `/$Extend/$Quota` and `/$Extend/$Reparse`.
-Neither program exported them. The ten matching directories comprise
+Neither program exported them. The 13 matching directories comprise
 `/DIR` on every volume and `/lost+found` on each ext volume.
 The comparison excludes the root, `.` and `..`.
 
@@ -32,7 +35,7 @@ The comparison excludes the root, `.` and `..`.
 versions, binary hashes, image hashes and CSV hash. The reference was built
 from the [revision in NOTICE](../NOTICE),
 `1656893508ab347212b9694e3fef40e6c26c3be4`, with ext2fs and NTFS-3G enabled.
-A separate run with Debian TestDisk 7.2 and Rescue 0.4.0 produced the same CSV.
+A separate run with Debian TestDisk 7.2 and Rescue 0.5.0 produced the same CSV.
 
 ## How the test works
 
@@ -44,11 +47,18 @@ of each image stays unchanged after running each program.
 - Each volume contains a short text file, an empty file, a long name with
   spaces and a nested 65,539-byte binary file. Each ext image also contains
   a file with a hole confirmed by `debugfs bmap`.
-- After writing all files, the driver removes a 20-byte text file and an
-  8,193-byte binary file. It uses `mdel` on FAT and `debugfs rm` on ext.
+- Each volume has two deleted files, a 20-byte text file and an 8,193-byte
+  binary file. The driver uses `mdel` on FAT and `debugfs rm` on ext.
   The [test-only C helper](../tools/compare_filesystems.c) uses NTFS-3G
   to create the directory and remove the resident and nonresident files
   without a kernel mount. The Rescue build has no dependency on this helper.
+- On exFAT the [fixture writer](../tools/fixture_exfat.py) populates a fresh
+  `mkfs.exfat` image. It places `/DIR/MULTI.BIN` in every other cluster and
+  links them through the FAT. The file spans 17, 9 and 3 clusters at 4, 8
+  and 32 KiB respectively. The long name occupies two file name entries.
+  The writer simulates deletion by clearing the in-use bits on each entry
+  in the set and leaving the contiguous payload clusters free in the bitmap.
+  The driver requires `fsck.exfat -n` to succeed before testing recovery.
 - FAT deletion destroys the first character of a short name. The expected
   paths are `/_ONE.TXT` and `/_ELETED.BIN`. The CSV retains the original
   names separately. Other paths must match exactly, including case.
@@ -70,7 +80,7 @@ timestamps, ownership, permissions, on-disk allocation or directory ordering.
 ## Reproduce on Linux
 
 Use Python 3.11 or later, a C compiler, dosfstools, mtools, e2fsprogs,
-ntfs-3g and ntfs-3g-dev. The packaged Debian TestDisk 7.2 works.
+ntfs-3g, ntfs-3g-dev and exfatprogs (tested with 1.2.9).
 To rebuild the pinned TestDisk, follow the [reference build instructions](comparison.md#reproduce-on-linux)
 with `libext2fs-dev` and `ntfs-3g-dev` installed before configuring.
 Check that `testdisk /version` reports both libraries.

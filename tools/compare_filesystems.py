@@ -10,9 +10,16 @@ import shutil
 import subprocess
 import tempfile
 
+if __package__:
+    from .fixture_exfat import populate_exfat
+else:
+    from fixture_exfat import populate_exfat
+
+EXFAT_CLUSTERS = {f"exfat-{k}k": k << 10 for k in (4, 8, 32)}
 SIZES_MIB = {"fat12": 2, "fat16": 32, "fat32": 64, "ext2": 32, "ext3": 32,
-             "ext4": 32, "ntfs": 32}
-FIXTURE_TOOLS = ("mcopy", "mdel", "mkfs.fat", "mke2fs", "debugfs", "mkntfs", "ntfscp")
+             "ext4": 32, "ntfs": 32, **dict.fromkeys(EXFAT_CLUSTERS, 64)}
+FIXTURE_TOOLS = ("mcopy", "mdel", "mkfs.fat", "mke2fs", "debugfs", "mkntfs", "ntfscp",
+                 "mkfs.exfat", "fsck.exfat")
 NTFS_SYSTEM = {"/$Extend/$Quota", "/$Extend/$ObjId", "/$Extend/$Reparse"}
 DELETED = ("GONE.TXT", "DELETED.BIN")
 LIST = "partition_none,advanced,list,recursive,fullpathname,filecopy"
@@ -32,20 +39,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def fixture(folder, fs, helper):
-    image = folder / "volume.img"
-    with image.open("xb") as stream:
-        stream.truncate(SIZES_MIB[fs] << 20)
-    files = {
-        "LIVE.TXT": b"An ordinary file.\n",
-        "EMPTY.TXT": b"",
-        "A long file name.txt": b"Text with a long name.\r\n",
-        "DIR/MULTI.BIN": hashlib.shake_256(b"live").digest(65539),
-        "GONE.TXT": b"Deleted small file.\n",
-        "DELETED.BIN": hashlib.shake_256(b"deleted").digest(8193),
-    }
-    if fs.startswith("ext"):
-        files["SPARSE.BIN"] = b"start" + bytes(65536) + b"end"
+def populate_from_source(folder, image, fs, files, helper):
     source = folder / "source"
     (source / "DIR").mkdir(parents=True)
     for name, payload in files.items():
@@ -66,6 +60,29 @@ def fixture(folder, fs, helper):
         for name in files:
             run(folder, "ntfscp", image, source / name, "/" + name)
         run(folder, helper, "unlink")
+
+
+def fixture(folder, fs, helper):
+    image = folder / "volume.img"
+    files = {
+        "LIVE.TXT": b"An ordinary file.\n",
+        "EMPTY.TXT": b"",
+        "A long file name.txt": b"Text with a long name.\r\n",
+        "DIR/MULTI.BIN": hashlib.shake_256(b"live").digest(65539),
+        "GONE.TXT": b"Deleted small file.\n",
+        "DELETED.BIN": hashlib.shake_256(b"deleted").digest(8193),
+    }
+    if fs.startswith("ext"):
+        files["SPARSE.BIN"] = b"start" + bytes(65536) + b"end"
+    with image.open("xb+") as stream:
+        stream.truncate(SIZES_MIB[fs] << 20)
+        if fs in EXFAT_CLUSTERS:
+            cluster = EXFAT_CLUSTERS[fs]
+            run(folder, "mkfs.exfat", "-c", str(cluster), image)
+            populate_exfat(stream, cluster, files, DELETED)
+            run(folder, "fsck.exfat", "-n", image)
+        else:
+            populate_from_source(folder, image, fs, files, helper)
     image.chmod(0o400)
     expected = {}
     for name, data in files.items():
