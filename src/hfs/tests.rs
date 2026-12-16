@@ -361,3 +361,56 @@ fn malformed_directory_graph_cannot_loop_or_ambiguate_a_file_id() {
     assert!(list(&src, BASE, &cancel, |_| {}).is_err());
     assert!(recover(&src, BASE, 17, &dir.path().join("out"), &cancel).is_err());
 }
+
+#[test]
+fn replay_repairs_a_catalog_leaf_before_browsing_and_export() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("original.img");
+    let dst = dir.path().join("replayed.img");
+    let out = dir.path().join("recovered");
+    let mut image = fixture(false);
+    let v = &mut image[BASE as usize..];
+    // Reserve 45 for the journal info block and 46..89 for the journal.
+    put32(v, 1024 + 4, 0x2000);
+    put32(v, 1024 + 12, 45);
+    put32(v, 1024 + 48, 11);
+    for n in 45..89 {
+        v[3 * B + n / 8] |= 0x80 >> (n % 8);
+    }
+    put32(v, 45 * B, 1);
+    put64(v, 45 * B + 36, (46 * B) as u64);
+    put64(v, 45 * B + 44, (43 * B) as u64);
+    let h = &mut v[46 * B..47 * B];
+    h[..4].copy_from_slice(b"JNLx");
+    put32(h, 4, 0x12345678);
+    put64(h, 8, 512);
+    put64(h, 16, 1536);
+    put64(h, 24, (43 * B) as u64);
+    put32(h, 32, 512);
+    put32(h, 36, 0x87990d2d);
+    put32(h, 40, 512);
+    let blh = &mut v[47 * B..48 * B];
+    put16(blh, 0, 31);
+    put16(blh, 2, 2);
+    put32(blh, 4, 1024);
+    put32(blh, 8, 0xffe0fbda);
+    put64(blh, 32, 14);
+    put32(blh, 40, 512);
+    v.copy_within(14 * B..15 * B, 48 * B);
+    v[14 * B..15 * B].fill(0);
+    fs::write(&src, &image)?;
+    let cancel = Cancel::default();
+    assert!(list(&src, BASE, &cancel, |_| {}).is_err());
+    let report = replay_journal(&src, &dst, BASE, &cancel)?;
+    assert_eq!((report.blocks, report.transactions), (1, 1));
+    let mut found = false;
+    list(&dst, BASE, &cancel, |e| {
+        found |= e.id == 17 && e.recoverable;
+    })?;
+    assert!(found);
+    recover(&dst, BASE, 17, &out, &cancel)?;
+    let expected: Vec<_> = (0..10u8).flat_map(|i| [i; B]).take(LEN).collect();
+    assert_eq!(fs::read(out)?, expected);
+    assert!(fs::read(src)? == image);
+    Ok(())
+}

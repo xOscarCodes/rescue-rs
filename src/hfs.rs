@@ -1,4 +1,4 @@
-//! Read-only HFS+ and HFSX catalog, data and resource forks and allocation map.
+//! HFS+ and HFSX catalog, forks, allocation map and copy-only journal replay.
 //! Layouts and special file IDs follow Apple's Technical Note TN1150.
 use crate::{Cancel, View, filesystem, invalid, source::Snapshot};
 use serde::Serialize;
@@ -12,11 +12,13 @@ use std::{
 
 mod allocation;
 mod catalog;
+mod journal;
 #[cfg(test)]
 mod tests;
 mod tree;
 
 use allocation::Bitmap;
+pub use journal::{JournalReport, replay_journal};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
@@ -148,29 +150,33 @@ struct Storage {
     reserved: Vec<Range<u64>>,
 }
 
+// Replay may be needed before the extents tree or bitmap can be opened.
+fn volume_header(v: &View<'_>) -> io::Result<([u8; 512], u64)> {
+    let mut h = [0; 512];
+    v.read_at(1024, &mut h)?;
+    if !matches!(&h[..4], b"H+\x00\x04" | b"HX\x00\x05") {
+        return Err(bad("invalid HFS+ or HFSX signature/version"));
+    }
+    let bs = be32(&h, 40) as u64;
+    let blocks = be32(&h, 44);
+    let free_blocks = be32(&h, 48);
+    let len = bs * blocks as u64;
+    if bs < 512 || !bs.is_power_of_two() || len < 3072 || len > v.len() || free_blocks > blocks {
+        return Err(bad("invalid HFS+ volume geometry"));
+    }
+    Ok((h, len))
+}
+
 impl<'a> Volume<'a> {
     fn open(s: &'a Snapshot, base: u64, cancel: &'a Cancel) -> io::Result<Self> {
         let available = s
             .size
             .checked_sub(base)
             .ok_or_else(|| invalid("HFS+ volume outside image"))?;
-        let mut h = [0; 512];
-        View::new(&s.file, base, available, cancel)?.read_at(1024, &mut h)?;
-        if !matches!(&h[..4], b"H+\x00\x04" | b"HX\x00\x05") {
-            return Err(bad("invalid HFS+ or HFSX signature/version"));
-        }
+        let (h, len) = volume_header(&View::new(&s.file, base, available, cancel)?)?;
         let bs = be32(&h, 40) as u64;
         let blocks = be32(&h, 44);
         let free_blocks = be32(&h, 48);
-        let len = bs * blocks as u64;
-        if bs < 512
-            || !bs.is_power_of_two()
-            || len < 3072
-            || len > available
-            || free_blocks > blocks
-        {
-            return Err(bad("invalid HFS+ volume geometry"));
-        }
         let image = View::new(&s.file, base, len, cancel)?;
         // The extents overflow file must bootstrap using its own inline extents.
         let extents = Fork::parse(&h[192..272], 3, DATA, bs, len, &Overflow::new())?;

@@ -1,6 +1,6 @@
 # HFS+ and HFSX
 
-Use a stable, raw image and the absolute byte offset of the volume. The primary volume header must be readable at that offset plus 1024 bytes. For an HFS wrapper or hybrid image, specify the start of the embedded HFS+ volume. Classic HFS and APFS have different layouts.
+Use a stable raw image or supported EWF evidence set and the absolute byte offset of the volume. The primary volume header must be readable at that offset plus 1024 bytes. For an HFS wrapper or hybrid image, specify the start of the embedded HFS+ volume. Classic HFS and APFS have different layouts.
 
 ## Browsing and export
 
@@ -16,7 +16,8 @@ For example, a file with CNID 17 has data ID 17 and resource ID 4294967313. The 
 
 ## Limits
 
-- No journal replay, alternate header fallback, decompression, hard-link resolution or symlink traversal. Special files, indirect hard-link records, symlinks and files marked `UF_COMPRESSED` are unavailable for export. An unclean volume can expose stale metadata.
+- Browsing never applies pending journal transactions automatically. Use [journal replay](hfsjournal.md) to produce a separate raw image first.
+- No alternate header fallback, decompression, hard-link resolution or symlink traversal. Special files, indirect hard-link records, symlinks and files marked `UF_COMPRESSED` are unavailable for export. An unclean volume can expose stale metadata.
 - The extents overflow file must fit in its own eight inline extents. Other forks can use up to 262,144 extents each. The overflow index accepts up to 262,144 records. A B-tree traversal accepts up to four million records and 2 GiB of leaf data. Allocation checks have a 16 GiB budget charged by bitmap page, including cache hits.
 - Browsing accepts up to two million catalog entries and 500,000 folders, 32 MiB of folder names, 512 path components, 4096 bytes per base path and 128 MiB of emitted path text.
 - These checks cannot establish content integrity or detect every form of corruption. The reader follows leaf links without checking every index node or proving that unrelated files have distinct allocation runs. A successful export can still contain damaged bytes.
