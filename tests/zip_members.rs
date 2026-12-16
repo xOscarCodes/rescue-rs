@@ -144,7 +144,11 @@ fn scan(
 
 fn exact(raw: &[u8], unit: usize, slots: &[usize]) -> io::Result<()> {
     let (disk, expected) = scatter(raw, unit, slots);
-    let (stats, files, data) = scan(&disk, unit, raw.len(), true)?;
+    exact_image(raw, unit, &disk, expected)
+}
+
+fn exact_image(raw: &[u8], unit: usize, disk: &[u8], expected: Vec<Fragment>) -> io::Result<()> {
+    let (stats, files, data) = scan(disk, unit, raw.len(), true)?;
     assert_eq!(
         (stats.files, stats.fragmented),
         (1, 1),
@@ -154,9 +158,9 @@ fn exact(raw: &[u8], unit: usize, slots: &[usize]) -> io::Result<()> {
     assert_eq!(files[0].integrity, Integrity::Structural);
     assert_eq!(files[0].sha256, Some(format!("{:x}", Sha256::digest(raw))));
     assert_eq!(data, raw);
-    let (_, dry, _) = scan(&disk, unit, raw.len(), false)?;
+    let (_, dry, _) = scan(disk, unit, raw.len(), false)?;
     assert_eq!(dry[0].fragments, expected);
-    assert_eq!(scan(&disk, unit, raw.len() - 1, false)?.0.fragmented, 0);
+    assert_eq!(scan(disk, unit, raw.len() - 1, false)?.0.fragmented, 0);
     Ok(())
 }
 
@@ -338,14 +342,108 @@ fn distinct_indirect_blocks_in_two_members() -> io::Result<()> {
 }
 
 #[test]
-fn terminal_comment_length_byte_cannot_identify_a_sector() -> io::Result<()> {
-    let raw = archive(&[(900, false, false), (971, false, false)]);
-    assert_eq!(raw.len(), 2049);
-    let (mut disk, _) = scatter(&raw, 512, &[8, 3, 6, 0, 5]);
-    // The physical successor of sector zero also supplies a zero byte.
-    // Its contents would pass a whole-file digest with the wrong run list.
-    disk[PREFIX + 512] = 0;
-    let (stats, files, _) = scan(&disk, 512, raw.len(), false)?;
-    assert!(files.is_empty(), "{stats:?} {files:?}");
+fn partial_end_fields_cannot_identify_a_sector() -> io::Result<()> {
+    for tail in 1..=5 {
+        let raw = archive(&[(900, false, false), (970 + tail, false, false)]);
+        assert_eq!(raw.len(), 2048 + tail);
+        let (mut disk, _) = scatter(&raw, 512, &[8, 3, 6, 0, 5]);
+        // Even the physical successor reproduces the entire archive digest
+        // at the wrong address. The tail lacks a full checked field.
+        disk[PREFIX + 512..PREFIX + 512 + tail].copy_from_slice(&raw[2048..]);
+        let (stats, files, _) = scan(&disk, 512, raw.len(), false)?;
+        assert!(files.is_empty(), "{tail} {stats:?} {files:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn split_local_lengths_can_look_valid_in_neighboring_slack() -> io::Result<()> {
+    for size in [452, 453, 454] {
+        // The first boundary cuts the second header after 29, 28 or 27
+        // bytes. Slack supplies plausible name and extra lengths.
+        let raw = archive(&[
+            (size, false, false),
+            (1100, false, true),
+            (885, false, false),
+        ]);
+        let (mut disk, expected) = scatter(&raw, 512, &[12, 5, 43, 21, 29, 38]);
+        disk[PREFIX + 13 * 512..PREFIX + 14 * 512].fill(0);
+        exact_image(&raw, 512, &disk, expected)?;
+        // Do not discard a genuine physical successor at this boundary.
+        exact(&raw, 512, &[12, 13, 43, 21, 29, 38])?;
+
+        // The same continuation at two possible addresses is ambiguous.
+        disk.copy_within(PREFIX + 5 * 512..PREFIX + 6 * 512, PREFIX + 9 * 512);
+        let (stats, files, _) = scan(&disk, 512, raw.len(), false)?;
+        assert_eq!(stats.fragment_ambiguous, 1, "{stats:?} {files:?}");
+        assert!(files.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn split_directory_offset_cannot_mask_an_intact_size_hint() -> io::Result<()> {
+    // A gap follows the first descriptor signature. A different central
+    // entry starts 35 bytes before a gap, so its apparent local offset
+    // comes from unrelated zeros. The intact entry still identifies A.
+    let raw = archive(&[(477, false, true), (930, false, true)]);
+    assert_eq!(&raw[508..512], b"PK\x07\x08");
+    assert_eq!(&raw[1501..1505], b"PK\x01\x02");
+    let (mut disk, expected) = scatter(&raw, 512, &[8, 1, 4, 7]);
+    disk[PREFIX + 5 * 512..PREFIX + 6 * 512].fill(0);
+    exact_image(&raw, 512, &disk, expected)?;
+
+    // A locator hint cannot take the place of a valid mapped descriptor.
+    disk[PREFIX + 512] ^= 1;
+    assert!(scan(&disk, 512, raw.len(), false)?.1.is_empty());
+    Ok(())
+}
+
+#[test]
+fn deflate_prefix_and_descriptor_narrow_four_scattered_units() -> io::Result<()> {
+    // Six compressed bytes precede the first split. Neither the dynamic
+    // header nor the two intervening full sectors are physically adjacent.
+    let raw = archive(&[(444, false, false), (1500, true, true), (500, false, false)]);
+    let descriptor = raw.windows(4).position(|w| w == b"PK\x07\x08").unwrap();
+    assert_eq!(descriptor / 512, 4);
+    assert_eq!((raw[506] >> 1) & 3, 2);
+    let slots = [20, 56, 2, 39, 9, 48];
+    exact(&raw, 512, &slots)?;
+    let (mut disk, _) = scatter(&raw, 512, &slots);
+    disk[PREFIX + 2 * 512 + 211] ^= 1;
+    assert!(scan(&disk, 512, raw.len(), false)?.1.is_empty());
+    Ok(())
+}
+
+#[test]
+fn simultaneous_splits_leave_only_the_central_tuple_intact() -> io::Result<()> {
+    // The descriptor lacks the expanded size. The corresponding central
+    // header ends at the physical image boundary before its local offset.
+    let raw = archive(&[(469, false, true), (891, false, true)]);
+    assert_eq!(&raw[500..504], b"PK\x07\x08");
+    assert_eq!(&raw[1501..1505], b"PK\x01\x02");
+    let slots = [4, 1, 8, 3];
+    exact(&raw, 512, &slots)?;
+    let (mut disk, _) = scatter(&raw, 512, &slots);
+    // A wrong local offset in the recovered suffix must invalidate the join.
+    disk[PREFIX + 3 * 512 + 7] ^= 1;
+    assert!(scan(&disk, 512, raw.len(), false)?.1.is_empty());
+    Ok(())
+}
+
+#[test]
+fn compressed_member_ends_one_byte_before_a_signature_split() -> io::Result<()> {
+    // Adjust the preceding member so the descriptor's P is the last
+    // byte of the third unit, independent of the encoder's exact size.
+    let entries = |n| [(n, false, false), (1090, true, true), (580, false, true)];
+    let sample = archive(&entries(0));
+    let position = sample.windows(4).position(|w| w == b"PK\x07\x08").unwrap();
+    let raw = archive(&entries(1535 - position));
+    assert_eq!(&raw[1535..1539], b"PK\x07\x08");
+    let slots = [8, 53, 1, 22, 40];
+    exact(&raw, 512, &slots)?;
+    let (mut disk, _) = scatter(&raw, 512, &slots);
+    disk[PREFIX + 22 * 512] ^= 1;
+    assert!(scan(&disk, 512, raw.len(), false)?.1.is_empty());
     Ok(())
 }

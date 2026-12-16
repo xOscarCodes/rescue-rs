@@ -89,6 +89,14 @@ impl Path {
         }
     }
 
+    fn view<'a>(&self, s: &Search<'a>) -> io::Result<View<'a>> {
+        if self.runs.len() == 1 {
+            Ok(s.image.clone())
+        } else {
+            s.source.mapped(self.runs.clone())
+        }
+    }
+
     fn tail(&self) -> &Fragment {
         self.runs.last().unwrap()
     }
@@ -393,7 +401,7 @@ impl Stage {
             return Ok(());
         }
         s.spend(512 + (path.runs.len() as u64).pow(2))?;
-        let v = s.source.mapped(path.runs.clone())?;
+        let v = path.view(s)?;
         match s.key {
             "png" | "ogg" => {
                 let w = &self.window;
@@ -443,7 +451,7 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
         "zip" => {
             let image = s.image.clone();
             let archives::Walk::Repair(w, cursor) =
-                archives::Cursor::default().advance(s, &image)?
+                archives::Cursor::chained().advance(s, &image)?
             else {
                 return Ok(());
             };
@@ -465,11 +473,7 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             return limited();
         }
         let table = if let Some(c) = window.check {
-            let v = if root == 1 {
-                s.image.clone()
-            } else {
-                s.source.mapped(path.runs.clone())?
-            };
+            let v = path.view(s)?;
             CrcTable::build(s, &v, &path, c)?
         } else {
             None
@@ -491,6 +495,13 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             width: 0,
             advanced: false,
         };
+        if stage
+            .zip
+            .as_ref()
+            .is_some_and(archives::Cursor::try_contiguous)
+        {
+            stage.test(s, &path, &mut pending)?;
+        }
         // Only gzip has already exhausted all single-jump possibilities.
         // One repaired page or ZIP member may lead to another damaged record.
         let start = if s.key == "gz" { 2 } else { 1 };

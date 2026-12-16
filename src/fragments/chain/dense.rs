@@ -54,9 +54,9 @@ fn enumerate(
 // Reserve the verified prefix, including any runs accepted in prior records.
 // Prefer nearer units, trying the forward side first on ties. Include the
 // maximum forward displacement of the last slot as well as the first.
-fn neighbors(s: &Search<'_>, path: &Path, start: u64, count: usize) -> Vec<u64> {
+fn neighbors(s: &Search<'_>, path: &Path, start: u64, count: usize, limit: usize) -> Vec<u64> {
     let anchor = start - s.block;
-    let mut offsets = Vec::with_capacity(POOL[count]);
+    let mut offsets = Vec::with_capacity(limit);
     for n in 1..=MAX_GAP_BLOCKS + count as u64 {
         let distance = n * s.block;
         for offset in [anchor.checked_add(distance), anchor.checked_sub(distance)]
@@ -73,7 +73,7 @@ fn neighbors(s: &Search<'_>, path: &Path, start: u64, count: usize) -> Vec<u64> 
                 continue;
             }
             offsets.push(offset);
-            if offsets.len() == POOL[count] {
+            if offsets.len() == limit {
                 return offsets;
             }
         }
@@ -149,7 +149,7 @@ pub(super) fn search(
     };
     let start = path.tail().offset + (first - path.split);
     s.spend((2 * MAX_GAP_BLOCKS + count as u64) * stage.root as u64)?;
-    let offsets = neighbors(s, path, start, count);
+    let offsets = neighbors(s, path, start, count, POOL[count]);
     if offsets.len() < count {
         return Ok(());
     }
@@ -223,8 +223,9 @@ pub(super) fn search(
 
 /// A short DEFLATE payload or a member with a split name can end in
 /// a unit which also contains the next mandatory ZIP signature. Filter
-/// the final slot before enumerating the remaining one or two slots.
-/// Keep the generic search for expensive cases.
+/// the final slot and try a partial inflate of each possible first slot.
+/// At most two intermediate units remain. Keep the generic search for
+/// expensive cases.
 pub(super) fn zip_payload(
     s: &mut Search<'_>,
     stage: &mut Stage,
@@ -245,49 +246,75 @@ pub(super) fn zip_payload(
     let count = (stage.last - first + 1) as usize;
     let b = s.block;
     let rem = stage.window.hi % b;
-    if !(2..=3).contains(&count) || stage.root + count > MAX_RUNS || rem == 0 || rem + 4 > b {
+    if !(2..=4).contains(&count) || stage.root + count > MAX_RUNS || rem == 0 {
         return Ok(false);
     }
     let first = first * b;
     let start = path.tail().offset + (first - path.split);
     s.spend((2 * MAX_GAP_BLOCKS + count as u64) * stage.root as u64)?;
-    let offsets = neighbors(s, path, start, count);
+    let offsets = neighbors(
+        s,
+        path,
+        start,
+        count,
+        2 * MAX_GAP_BLOCKS as usize + count - 1,
+    );
+    // Only compare bytes in this unit. If the signature crosses
+    // the boundary, the record walk must still find its entire suffix.
+    let n = (b - rem).min(4);
     let mut tails = Vec::new();
     for (i, &offset) in offsets.iter().enumerate() {
-        if s.source.len() - offset < rem + 4 {
+        if s.source.len() - offset < rem + n {
             continue;
         }
-        let sig = read::<4>(&s.source, offset + rem)?;
+        let mut bytes = [0; 4];
+        let sig = &mut bytes[..n as usize];
+        s.source.read_at(offset + rem, sig)?;
         let valid = if descriptor {
-            &sig == b"PK\x07\x08"
+            b"PK\x07\x08".starts_with(sig)
         } else {
-            matches!(&sig, b"PK\x01\x02" | b"PK\x03\x04")
+            b"PK\x01\x02".starts_with(sig) || b"PK\x03\x04".starts_with(sig)
         };
         if valid {
             tails.push(i as u8);
         }
     }
-    let prefixes = offsets.len().pow((count - 1) as u32);
+    if tails.is_empty() {
+        return Ok(true);
+    }
+    let heads = if count >= 3 {
+        cursor.first_slots(s, &path.view(s)?, first, &offsets)?
+    } else {
+        (0..offsets.len() as u8).collect()
+    };
+    let middle = offsets.len().pow((count - 2) as u32);
     let cost = 2048 + cursor.cost(&stage.window) + (stage.root as u64).pow(2);
-    if (prefixes * tails.len()) as u64 * cost > 32 << 20 {
+    let orders = (heads.len() * middle * tails.len()) as u64;
+    // Each order has exactly one jump depth. Reserve at least half of
+    // the candidate ceiling for the other members and directory.
+    if orders * cost > CANDIDATE_WORK / 2 {
         return Ok(false);
     }
-    let mut order = [0; 3];
+    let mut order = [0; 4];
     for tail in tails {
         order[count - 1] = tail;
-        for mut index in 0..prefixes {
-            s.spend(96 + (stage.root * count) as u64)?;
-            for slot in &mut order[..count - 1] {
-                *slot = (index % offsets.len()) as u8;
-                index /= offsets.len();
-            }
-            // Path::jump rejects reused units, even across earlier members.
-            if let Some(joined) = mapping(s, path, first, &offsets, order[..count].iter().copied())
-                && joined.runs.len() == stage.root + depth as usize
-            {
-                stage.test(s, &joined, pending)?;
-                if s.ambiguous {
-                    return Ok(true);
+        for &head in &heads {
+            order[0] = head;
+            for mut index in 0..middle {
+                s.spend(96 + (stage.root * count) as u64)?;
+                for slot in &mut order[1..count - 1] {
+                    *slot = (index % offsets.len()) as u8;
+                    index /= offsets.len();
+                }
+                // Path::jump rejects reused units, even across earlier members.
+                if let Some(joined) =
+                    mapping(s, path, first, &offsets, order[..count].iter().copied())
+                    && joined.runs.len() == stage.root + depth as usize
+                {
+                    stage.test(s, &joined, pending)?;
+                    if s.ambiguous {
+                        return Ok(true);
+                    }
                 }
             }
         }
