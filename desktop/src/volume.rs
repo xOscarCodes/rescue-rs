@@ -169,18 +169,14 @@ impl Findings {
         } else {
             "No checksum stored"
         };
-        let summary = format!(
-            "{} · {} bytes · {} B blocks · {checksum}\nUUID {} · Label {}",
-            first.filesystem,
-            first.volume_size,
-            first.block_size,
-            first.uuid,
-            if first.label.is_empty() {
-                "—"
-            } else {
-                &first.label
-            }
+        let mut summary = format!(
+            "{} · {} bytes · {} B blocks · {checksum}\nUUID {}",
+            first.filesystem, first.volume_size, first.block_size, first.uuid
         );
+        if !first.label.is_empty() {
+            summary.push_str(" · Label ");
+            summary.push_str(&first.label);
+        }
         let superblocks = copies
             .into_iter()
             .map(|s| {

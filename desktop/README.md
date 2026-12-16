@@ -40,6 +40,8 @@ Choose an image containing one volume, or inspect a partitioned image and select
 
 Open a stable image and choose **Volume tools**. For a partitioned disk, use **Inspect partitions** first, select the volume from the range menu, then open the tools. The scan destination folder is independent of repairs.
 
+![The desktop lists the primary ext4 superblock and four backups in a selected partition](../docs/volumes.png)
+
 **Confirm the bounds independently.** The offset is measured from the start of the raw disk, even for a partition or EWF set. Enter exact decimal byte values. The range may be narrowed within the selection, for example to exclude partition padding. Use **Reset to selection** to restore the original values. For boot and FAT tools choose the volume’s logical sector size (512, 1024, 2048 or 4096 bytes). Include the final backup sector for NTFS. A wrong length or sector size can yield plausible reconstruction results.
 
 | Operation | When to use it |
@@ -52,7 +54,7 @@ Open a stable image and choose **Volume tools**. For a partitioned disk, use **I
 | [Rebuild a boot sector](../docs/fat-rebuild.md) | A FAT12/16/32 boot sector is lost and matching tables and live directory entries survive. |
 | [Restore a volume header](../docs/hfs-repair.md) | One HFS, HFS+ or HFSX header survives. Exclude any outer HFS wrapper. Offset and length must be multiples of 512 bytes. |
 
-Rescue offers **Save repaired copy…** after a successful NTFS reconstruction preview or an unambiguous MFT or FAT comparison. Changing any parameters clears that result. The three operations under **Repair a copy** run their checks after you choose a new filename. The engine rejects conflicting evidence. **Cancel** requests a stop before publication.
+Rescue offers **Save repaired copy…** after a successful NTFS reconstruction preview or an unambiguous MFT or FAT comparison. Use **Change settings** to clear the result and adjust the volume bounds or operation. The three operations under **Repair a copy** run their checks after you choose a new filename. The engine rejects conflicting evidence. **Cancel** requests a stop before publication.
 
 Save to a separate drive with room for the **entire uncompressed disk**, including other partitions. Existing files cannot be replaced. The source stays selected. Open the new raw image to inspect or recover from it. A successful repair cannot establish that files are intact. Never boot from the copy.
 

@@ -165,21 +165,33 @@ dialog .row h2, .row label { margin: 0 }
 #toolHelp { margin: 6px 0 15px }
 #toolOptions .row { padding-top: 13px; border-top: 1px solid var(--line) }
 #toolOptions .inputs { margin: 10px 0 5px; gap: 12px }
+#toolSector { height: 40px; padding-block: 6px }
 #toolSectorLabel { flex: 0 0 114px }
 #boundsHelp { margin: 0 }
-#toolHeading { margin: 0; color: #145246; font-size: 14px }
+#reviewBounds { margin: 4px 0 0; font-variant-numeric: tabular-nums }
+#toolHeading { margin: 0; color: #145246; font-size: 15px }
+#toolHeading:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 3px }
 #toolSummary, #toolSaved { color: #30524f; margin: 4px 0 0 }
 #toolSaved:empty, #toolStatus:empty { display: none }
 #copyHint { background: #fdf1d9; color: #785018; padding: 10px 13px; border-radius: 8px; margin-top: 14px }
 #toolStatus { color: var(--teal); font-weight: 600 }
 #volumeTools .primary { width: auto; min-width: 120px }
-#toolClose { margin-right: auto }
-#blockScroll { background: white; max-height: 22vh; overflow: auto; border-radius: 7px; margin: 10px 0 }
+#toolClose.outline { margin-right: auto }
+#toolClose.primary { margin-left: auto }
+#blockScroll { background: white; max-height: clamp(190px, 28vh, 310px); overflow: auto; border-radius: 7px; margin-top: 10px }
 #blockScroll :is(td, th) { width: auto; padding: 6px 10px; font-family: inherit; white-space: nowrap }
+#blockScroll :is(td, th):not(:first-child) { text-align: right }
+#blockPager { margin-top: 8px }
 #blockCount { margin-right: auto }
+@media (max-height: 640px) {
+  aside { gap: 12px }
+  aside h2 { margin-bottom: 6px }
+  #range { padding: 6px 9px }
+}
 @media (max-height: 680px) {
   #volumeTools { padding: 16px 20px }
   #toolSource, #toolResults, #copyHint { margin: 8px 0; padding: 8px 11px }
   #toolHelp { margin-bottom: 10px }
   #toolOptions .row { padding-top: 8px }
+  #blockScroll :is(td, th) { padding: 5px 10px }
 }

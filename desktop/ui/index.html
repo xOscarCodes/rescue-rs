@@ -245,6 +245,13 @@
     </div>
     <p id="boundsHelp">Check the exact volume boundaries independently. Exclude any partition padding.</p>
   </div>
+  <div id="toolReview" hidden>
+    <div class="row">
+      <strong id="reviewOperation"></strong>
+      <button id="toolEdit" class="link lock">Change settings</button>
+    </div>
+    <p id="reviewBounds"></p>
+  </div>
   <div id="toolResults" hidden>
     <h3 id="toolHeading" tabindex="-1" aria-describedby="toolSummary"></h3>
     <p id="toolSummary"></p>
@@ -255,7 +262,7 @@
           <tbody id="blockRows"></tbody>
         </table>
       </div>
-      <div class="row">
+      <div id="blockPager" class="row">
         <small id="blockCount" role="status"></small>
         <button id="blockPrev" class="link">Previous</button>
         <button id="blockNext" class="link">Next</button>

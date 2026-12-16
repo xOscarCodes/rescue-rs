@@ -43,6 +43,8 @@ const length = input("toolLength");
 const sector = get<HTMLSelectElement>("#toolSector");
 const options = get("#toolOptions");
 const results = get("#toolResults");
+const review = get("#toolReview");
+const close = button("toolClose");
 const save = button("toolSave");
 const check = button("toolCheck");
 const cancel = button("toolCancel");
@@ -65,7 +67,7 @@ function showBlocks(start: number) {
     }
   }
   text("#blockCount", (start + 1) + "–" + end + " of " + blocks.length.toLocaleString());
-  prev.hidden = next.hidden = blocks.length <= page;
+  get("#blockPager").hidden = blocks.length <= page;
   prev.disabled = start === 0;
   next.disabled = end === blocks.length;
   prev.onclick = () => showBlocks(start - page);
@@ -77,7 +79,9 @@ function clearResults() {
   error("");
   blocks = [];
   rows.replaceChildren();
-  results.hidden = true;
+  review.hidden = results.hidden = true;
+  options.hidden = false;
+  close.classList.replace("primary", "outline");
   text("#toolStatus", "");
   const tool = tools[operation.value as keyof typeof tools];
   text("#toolHelp", tool.help);
@@ -103,8 +107,17 @@ function initialTool(fs: string | null) {
 
 function showFindings(report: Findings) {
   const { summary, destination, can_save, superblocks } = report;
-  results.hidden = false;
-  const heading = destination ? "Repaired copy saved" : operation.value === "ntfs" ? "Rebuild preview" : "Check complete";
+  options.hidden = true;
+  review.hidden = results.hidden = false;
+  text("#reviewOperation", operation.selectedOptions[0].text);
+  text("#reviewBounds", [
+    "Offset " + offset.value + " B", "Length " + length.value + " B",
+    get("#toolSectorLabel").hidden ? "" : sector.value + " B sectors"
+  ].filter(Boolean).join(" · "));
+  let heading = "Check complete";
+  if (destination) heading = "Repaired copy saved";
+  else if (operation.value === "ntfs") heading = "Rebuild preview";
+  else if (superblocks.length) heading = superblocks.length === 1 ? "1 superblock found" : superblocks.length.toLocaleString() + " superblocks found";
   text("#toolHeading", heading);
   text("#toolSummary", summary.split("\n").map(display).join("\n"));
   text("#toolSaved", destination ? "Copy · " + display(destination) +
@@ -113,7 +126,8 @@ function showFindings(report: Findings) {
   blocks = superblocks;
   if (blocks.length) showBlocks(0);
   save.hidden = hint.hidden = !can_save;
-  check.hidden = !!destination || can_save;
+  check.hidden = true;
+  if (!can_save) close.classList.replace("outline", "primary");
   get("#toolHeading").focus();
 }
 
@@ -149,7 +163,8 @@ button("tools").onclick = () => {
   const index = partition();
   const selection = index === null ? "Whole image" : "Partition " + (index + 1);
   text("#toolSource", selection + " · " + display(state.image));
-  check.hidden = save.hidden = hint.hidden = options.hidden = results.hidden = true;
+  check.hidden = save.hidden = hint.hidden = options.hidden = review.hidden = results.hidden = true;
+  close.classList.replace("primary", "outline");
   modal.showModal();
   void action(async () => {
     bounds = await working("Reading volume bounds…", () =>
@@ -159,15 +174,18 @@ button("tools").onclick = () => {
     text("#copyHint", "Allow " + size(Number(bounds.disk_size)) + " (" + bounds.disk_size +
       " bytes) for the entire raw disk. Choose a new filename on a separate drive. Never boot from the copy.");
     operation.value = initialTool(bounds.filesystem);
-    options.hidden = false;
     resetBounds();
-  }).then(() => (options.hidden ? button("toolClose") : operation).focus());
+  }).then(() => (options.hidden ? close : operation).focus());
 };
 modal.addEventListener("close", () => {
   blocks = [];
   rows.replaceChildren();
 });
 operation.onchange = sector.onchange = offset.oninput = length.oninput = clearResults;
+button("toolEdit").onclick = () => {
+  clearResults();
+  operation.focus();
+};
 button("toolReset").onclick = resetBounds;
 check.onclick = () => run(false);
 save.onclick = () => run(true);
