@@ -1,0 +1,39 @@
+name: Add standalone downloads to Rescue v0.3.0
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/standalone.yml']
+permissions:
+  contents: write
+jobs:
+  standalone:
+    if: github.repository == 'xOscarCodes/rescue-rs' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check original release kits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.3.0 -D original -p SHA256SUMS -p 'rescue-v0.3.0-*.zip' -p '*.tar.gz'
+          cd original
+          echo "c30891f3717bb455b96ffdd608b935fd00f5fb700f166880b75366bd376dd26f  SHA256SUMS" | sha256sum -c -
+          sha256sum --strict -c SHA256SUMS
+      - name: Verify executables from the original kits
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from tools.executables import split, checksums
+          output = Path("standalone")
+          files = split(Path("original"), output, "0.3.0", "unnotarized")
+          (output / "EXECUTABLES-SHA256SUMS").write_text(checksums(files))
+          PY
+          python3 tools/smoke.py standalone/rescue-v0.3.0-linux-x86_64
+          (cd standalone && sha256sum -c EXECUTABLES-SHA256SUMS)
+      - name: Add files without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v0.3.0 standalone/*

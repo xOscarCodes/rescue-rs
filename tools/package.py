@@ -14,6 +14,8 @@ import sys
 import tomllib
 import zipfile
 
+from executables import split, checksums
+
 NATIVE = Path("native")
 BUILD = Path("kits")
 DIST = Path("dist")
@@ -136,8 +138,8 @@ def finish(status, run):
     assets = sorted(DIST.iterdir())
     if len(assets) != 3:
         raise ValueError("expected exactly three platform downloads")
-    (DIST / "SHA256SUMS").write_text("".join(
-        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in assets))
+    assets.extend(split(DIST, DIST, VERSION, status))
+    (DIST / "SHA256SUMS").write_text(checksums(assets))
     status_line = ("The macOS app is signed with Developer ID and notarized by Apple."
                    if status == "notarized" else
                    "**The Mac kit is ad hoc signed and has no Apple notarization.** "
