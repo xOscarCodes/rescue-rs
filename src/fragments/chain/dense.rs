@@ -129,7 +129,7 @@ pub(super) fn search(
     stage: &mut Stage,
     path: &Path,
     depth: Option<u64>,
-    pending: &mut VecDeque<(Path, Window)>,
+    pending: &mut Pending,
 ) -> io::Result<()> {
     let Some(table) = &stage.table else {
         return Ok(());
@@ -219,6 +219,80 @@ pub(super) fn search(
         }
         Ok(())
     })
+}
+
+/// A short DEFLATE payload or a member with a split name can end in
+/// a unit which also contains the next mandatory ZIP signature. Filter
+/// the final slot before enumerating the remaining one or two slots.
+/// Keep the generic search for expensive cases.
+pub(super) fn zip_payload(
+    s: &mut Search<'_>,
+    stage: &mut Stage,
+    path: &Path,
+    first: u64,
+    depth: u64,
+    pending: &mut Pending,
+) -> io::Result<bool> {
+    if stage.table.is_some() {
+        return Ok(false);
+    }
+    let Some(cursor) = &stage.zip else {
+        return Ok(false);
+    };
+    let Some(descriptor) = cursor.tail_descriptor() else {
+        return Ok(false);
+    };
+    let count = (stage.last - first + 1) as usize;
+    let b = s.block;
+    let rem = stage.window.hi % b;
+    if !(2..=3).contains(&count) || stage.root + count > MAX_RUNS || rem == 0 || rem + 4 > b {
+        return Ok(false);
+    }
+    let first = first * b;
+    let start = path.tail().offset + (first - path.split);
+    s.spend((2 * MAX_GAP_BLOCKS + count as u64) * stage.root as u64)?;
+    let offsets = neighbors(s, path, start, count);
+    let mut tails = Vec::new();
+    for (i, &offset) in offsets.iter().enumerate() {
+        if s.source.len() - offset < rem + 4 {
+            continue;
+        }
+        let sig = read::<4>(&s.source, offset + rem)?;
+        let valid = if descriptor {
+            &sig == b"PK\x07\x08"
+        } else {
+            matches!(&sig, b"PK\x01\x02" | b"PK\x03\x04")
+        };
+        if valid {
+            tails.push(i as u8);
+        }
+    }
+    let prefixes = offsets.len().pow((count - 1) as u32);
+    let cost = 2048 + cursor.cost(&stage.window) + (stage.root as u64).pow(2);
+    if (prefixes * tails.len()) as u64 * cost > 32 << 20 {
+        return Ok(false);
+    }
+    let mut order = [0; 3];
+    for tail in tails {
+        order[count - 1] = tail;
+        for mut index in 0..prefixes {
+            s.spend(96 + (stage.root * count) as u64)?;
+            for slot in &mut order[..count - 1] {
+                *slot = (index % offsets.len()) as u8;
+                index /= offsets.len();
+            }
+            // Path::jump rejects reused units, even across earlier members.
+            if let Some(joined) = mapping(s, path, first, &offsets, order[..count].iter().copied())
+                && joined.runs.len() == stage.root + depth as usize
+            {
+                stage.test(s, &joined, pending)?;
+                if s.ambiguous {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

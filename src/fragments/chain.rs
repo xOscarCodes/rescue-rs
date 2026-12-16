@@ -55,6 +55,12 @@ pub(super) struct Window {
 }
 
 impl Window {
+    fn splits(&self, s: &Search<'_>, path: &Path) -> Option<(u64, u64)> {
+        let first = self.lo.div_ceil(s.block).max(path.split / s.block + 1);
+        let last = self.hi.min(s.max).checked_sub(1)? / s.block;
+        (first <= last && first * s.block <= path.len()).then_some((first, last))
+    }
+
     pub fn without_crc(lo: u64, hi: u64) -> Self {
         Self {
             lo,
@@ -333,7 +339,10 @@ fn radius(splits: u64, blocks: u64, depth: u64, attempts: u64) -> u64 {
     0
 }
 
+type Pending = VecDeque<(Path, Window, Option<archives::Cursor>)>;
+
 struct Stage {
+    zip: Option<archives::Cursor>,
     window: Window,
     table: Option<CrcTable>,
     root: usize,
@@ -349,7 +358,7 @@ impl Stage {
         path: &mut Path,
         next: u64,
         depth: u64,
-        pending: &mut VecDeque<(Path, Window)>,
+        pending: &mut Pending,
     ) -> io::Result<()> {
         let last = (self.last + 1 - depth).min(path.len() / s.block);
         for i in next..=last {
@@ -376,12 +385,7 @@ impl Stage {
         Ok(())
     }
 
-    fn test(
-        &mut self,
-        s: &mut Search<'_>,
-        path: &Path,
-        pending: &mut VecDeque<(Path, Window)>,
-    ) -> io::Result<()> {
+    fn test(&mut self, s: &mut Search<'_>, path: &Path, pending: &mut Pending) -> io::Result<()> {
         s.spend(64 * (path.runs.len() - self.root) as u64)?;
         if let Some(table) = &self.table
             && !table.possible(s, path, self.root)?
@@ -402,14 +406,27 @@ impl Stage {
                     if pending.len() >= MAX_PENDING {
                         return limited();
                     }
-                    pending.push_back((path.clone(), bad));
+                    pending.push_back((path.clone(), bad, None));
                     self.advanced = true;
                 }
             }
-            "gz" | "zip" => {
-                archives::validate(s, &v, &self.window)?;
+            "gz" => {
+                archives::gzip_frontier(s, &v, self.window.lo)?;
                 self.advanced |= s.found.is_some();
             }
+            "zip" => match self.zip.clone().unwrap().advance(s, &v)? {
+                archives::Walk::Repair(bad, cursor)
+                    if bad.lo > self.window.lo && bad.splits(s, path).is_some() =>
+                {
+                    if pending.len() >= MAX_PENDING {
+                        return limited();
+                    }
+                    pending.push_back((path.clone(), bad, Some(cursor)));
+                    self.advanced = true;
+                }
+                archives::Walk::Accepted => self.advanced = true,
+                _ => (),
+            },
             _ => unreachable!(),
         }
         Ok(())
@@ -417,24 +434,32 @@ impl Stage {
 }
 
 pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
-    let pages = matches!(s.key, "png" | "ogg");
+    let mut zip = None;
     let window = match s.key {
         "jpg" => return jpeg_paths::search(s),
         "png" => pages::damage(s, &s.image, 8)?,
         "ogg" if read::<4>(&s.image, 18)? == [0; 4] => pages::damage(s, &s.image, 0)?,
-        "gz" | "zip" => archives::window(s)?,
+        "gz" => archives::gzip_window(s)?,
+        "zip" => {
+            let image = s.image.clone();
+            let archives::Walk::Repair(w, cursor) =
+                archives::Cursor::default().advance(s, &image)?
+            else {
+                return Ok(());
+            };
+            zip = Some(cursor);
+            Some(w)
+        }
         _ => None,
     };
     let Some(window) = window else { return Ok(()) };
     let b = s.block;
     let blocks = (s.source.len() - s.header % b).div_ceil(b);
-    let mut pending = VecDeque::from([(Path::root(s), window)]);
-    while let Some((mut path, window)) = pending.pop_back() {
-        let first = window.lo.div_ceil(b).max(path.split / b + 1);
-        let last = (window.hi.min(s.max) - 1) / b;
-        if first > last || first * b > path.len() {
+    let mut pending = VecDeque::from([(Path::root(s), window, zip)]);
+    while let Some((mut path, window, zip)) = pending.pop_back() {
+        let Some((first, last)) = window.splits(s, &path) else {
             continue;
-        }
+        };
         let root = path.runs.len();
         if root >= MAX_RUNS {
             return limited();
@@ -451,11 +476,14 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
         };
         let attempts = if table.is_some() {
             65_536
+        } else if let Some(cursor) = &zip {
+            (24 << 20) / (cursor.cost(&window) + 2048)
         } else {
             (24 << 20) / (window.hi + 2048)
         };
         let splits = last - first + 1;
         let mut stage = Stage {
+            zip,
             window,
             table,
             root,
@@ -463,15 +491,19 @@ pub(super) fn search(s: &mut Search<'_>) -> io::Result<()> {
             width: 0,
             advanced: false,
         };
-        // Archives already tested one jump. Pages must test one again:
-        // a repaired page may be followed by another damaged page.
-        let start = if pages { 1 } else { 2 };
+        // Only gzip has already exhausted all single-jump possibilities.
+        // One repaired page or ZIP member may lead to another damaged record.
+        let start = if s.key == "gz" { 2 } else { 1 };
         let wide = dense::covers(&stage, first, b);
         for depth in start..=MAX_DEPTH.min(splits).min((MAX_RUNS - root) as u64) {
             stage.width = radius(splits, blocks, depth, attempts) as i64;
-            if wide && depth > 1 {
+            let handled = if wide && depth > 1 {
                 dense::search(s, &mut stage, &path, Some(depth), &mut pending)?;
-            } else if stage.width > 0 {
+                true
+            } else {
+                depth > 1 && dense::zip_payload(s, &mut stage, &path, first, depth, &mut pending)?
+            };
+            if !handled && stage.width > 0 {
                 stage.explore(s, &mut path, first, depth, &mut pending)?;
             }
             // A compressed gzip member has no declared input length.

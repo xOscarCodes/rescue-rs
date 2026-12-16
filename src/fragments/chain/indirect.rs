@@ -79,10 +79,7 @@ fn damage(
             }
         }
         "zip" => {
-            if let Some(w) = archive {
-                if first.is_some() {
-                    archives::validate(s, v, w)?;
-                }
+            if let archives::Walk::Repair(w, _) = archives::Cursor::default().advance(s, v)? {
                 return Ok(Some((w.lo, w.hi)));
             }
         }
@@ -96,8 +93,8 @@ pub(in crate::fragments) fn search(s: &mut Search<'_>) -> io::Result<()> {
     if s.max <= direct || s.image.len() <= direct + s.block {
         return Ok(());
     }
-    let archive = if matches!(s.key, "zip" | "gz") {
-        archives::window(s)?
+    let archive = if s.key == "gz" {
+        archives::gzip_window(s)?
     } else {
         None
     };
