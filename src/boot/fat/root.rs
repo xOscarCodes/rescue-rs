@@ -87,8 +87,25 @@ pub fn init_fat_root(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let source = Snapshot::open(image)?;
-    let v = Volume::open(&source, base, length, sector, cancel)?;
+    init_fat_root_in(
+        &Snapshot::open(image)?,
+        destination,
+        base,
+        length,
+        sector,
+        cancel,
+    )
+}
+
+pub(crate) fn init_fat_root_in(
+    source: &Snapshot,
+    destination: &Path,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let v = Volume::open(source, base, length, sector, cancel)?;
     let mut boot = vec![0; sector as usize];
     v.disk.read_at(0, &mut boot)?;
     let fat = Fat::parse(&v, &boot)?;
@@ -120,7 +137,7 @@ pub fn init_fat_root(
     erased_root(&root, sector as usize)?;
 
     root.fill(0);
-    v.publish(&source, destination, &[(at, &root)], cancel, |staged| {
+    v.publish(source, destination, &[(at, &root)], cancel, |staged| {
         verify_tables(staged, fat, &table)?;
         let mut actual = vec![0; boot.len()];
         staged.disk.read_at(0, &mut actual)?;

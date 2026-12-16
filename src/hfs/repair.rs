@@ -4,6 +4,7 @@ use super::{
     Cancel, Snapshot, View, Volume, bad, be16, be32, be64, check_cancel, filesystem, header_length,
     invalid, unsupported,
 };
+use crate::boot::Donor;
 use std::{
     io::{self, Read, Write},
     path::Path,
@@ -226,7 +227,17 @@ pub fn repair_header(
     cancel: &Cancel,
 ) -> io::Result<String> {
     check_cancel(cancel)?;
-    let source = Snapshot::open(image)?;
+    repair_header_in(&Snapshot::open(image)?, dest, base, length, cancel, None)
+}
+
+pub(crate) fn repair_header_in(
+    source: &Snapshot,
+    dest: &Path,
+    base: u64,
+    length: u64,
+    cancel: &Cancel,
+    required: Option<Donor>,
+) -> io::Result<String> {
     if !base.is_multiple_of(512)
         || !length.is_multiple_of(512)
         || length < 3072
@@ -246,6 +257,11 @@ pub fn repair_header(
         }
         (false, false) => return Err(invalid("neither HFS header is usable")),
     };
+    if required.is_some_and(|side| (side == Donor::Backup) != (target == base + 1024)) {
+        return Err(invalid(
+            "the requested HFS repair direction is unsupported by the surviving header",
+        ));
+    }
     if !compatible(&old, &donor) {
         return Err(invalid(
             "damaged HFS header has conflicting volume evidence",
@@ -273,6 +289,6 @@ pub fn repair_header(
         return Err(bad("repaired HFS headers failed read-back validation"));
     }
     verify(&staged, &donor)?;
-    filesystem::publish(tmp, dest, &source, cancel)?;
+    filesystem::publish(tmp, dest, source, cancel)?;
     Ok(hash)
 }

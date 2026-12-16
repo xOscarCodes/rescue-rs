@@ -2,11 +2,13 @@
 mod execute;
 mod headers;
 mod image;
+mod repair;
 mod superblock;
 use crate::invalid;
 pub use execute::{Event, Report};
 pub use headers::{Header, HeaderReport};
 pub use image::ImageReport;
+pub use repair::{Repair, RepairReport};
 use serde::Serialize;
 use std::io;
 pub use superblock::SuperblockHit;
@@ -41,10 +43,21 @@ pub enum Operation {
         fullpathname: bool,
         filecopy: bool,
     },
+    /// Enter the boot menu before listing. Use a validated backup in
+    /// memory if the primary FAT32 or NTFS boot record is unusable.
+    BootList {
+        recursive: bool,
+        fullpathname: bool,
+        filecopy: bool,
+    },
     Undelete {
         allundelete: bool,
     },
     Copy,
+    /// Restore metadata in a fresh, full-size raw copy.
+    Repair {
+        repair: Repair,
+    },
     Boot {
         dump: bool,
     },
@@ -100,6 +113,12 @@ fn advanced(words: &[&str]) -> io::Result<Operation> {
                 dump: words.len() == 2,
             });
         }
+        ["boot", "list", flags @ ..] => flags,
+        ["boot" | "superblock", ..] => {
+            return Ok(Operation::Repair {
+                repair: Repair::parse(words)?,
+            });
+        }
         ["undelete"] | ["undelete", "allundelete"] => {
             return Ok(Operation::Undelete {
                 allundelete: words.len() == 2,
@@ -120,10 +139,18 @@ fn advanced(words: &[&str]) -> io::Result<Operation> {
             _ => return Err(invalid("unsupported TestDisk list option")),
         }
     }
-    Ok(Operation::List {
-        recursive,
-        fullpathname,
-        filecopy,
+    Ok(if words[0] == "boot" {
+        Operation::BootList {
+            recursive,
+            fullpathname,
+            filecopy,
+        }
+    } else {
+        Operation::List {
+            recursive,
+            fullpathname,
+            filecopy,
+        }
     })
 }
 
@@ -164,6 +191,10 @@ pub fn parse(script: &str) -> io::Result<Command> {
     } else {
         Geometry::default()
     };
+    let expert = words.starts_with(&["options", "expert"]);
+    if expert {
+        words = &words[2..];
+    }
     let mut partition = None;
     let operation = match words {
         ["analyse" | "analyze", tail @ ..] => {
@@ -187,6 +218,18 @@ pub fn parse(script: &str) -> io::Result<Command> {
         }
         _ => return Err(invalid("expected TestDisk analyse or advanced operation")),
     };
+    if expert
+        != matches!(
+            operation,
+            Operation::Repair {
+                repair: Repair::InitRoot
+            }
+        )
+    {
+        return Err(invalid(
+            "options,expert is required and supported only for boot,initroot",
+        ));
+    }
     Ok(Command {
         scheme,
         partition,
@@ -286,9 +329,21 @@ mod tests {
             "delete",
             "mbr_code",
             "advanced,1,boot,write",
-            "advanced,1,boot,backupntfs",
+            "advanced,1,boot,initroot",
+            "options,expert,advanced,1,boot,repairfat",
+            "advanced,1,boot,backupntfs,write",
+            "advanced,1,boot,noconfirm,backupfat",
+            "advanced,1,boot,backupntfs,noconfirm",
+            "advanced,1,boot,originalexfat",
+            "advanced,1,boot,backupfat,originalfat",
+            "advanced,1,boot,backuphfsp",
             "advanced,1,boot,dump,originalfat",
-            "advanced,1,superblock,backuphfsp",
+            "advanced,1,boot,list,filecopy,backupfat",
+            "advanced,1,boot,list,write",
+            "advanced,1,superblock,backuphfs",
+            "advanced,1,superblock,originalhfs",
+            "advanced,1,superblock,backuphfsp,write",
+            "advanced,1,superblock,backupntfs",
             "advanced,1,superblock,dump,write",
             "advanced,1,copy,image.dd",
             "advanced,1,copy,copy",

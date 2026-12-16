@@ -152,7 +152,7 @@ enum Command {
     },
     /// Run a TestDisk analysis, boot, superblock, list or undelete query.
     Testdisk(TestdiskArgs),
-    /// Export a TestDisk backup, partition image (copy), filecopy or allundelete to a fresh destination.
+    /// Export a TestDisk backup, partition, repaired whole image or filesystem tree to a new destination.
     TestdiskCopy {
         #[command(flatten)]
         args: TestdiskArgs,
@@ -885,6 +885,9 @@ fn run_testdisk(
         Operation::List {
             fullpathname: false,
             ..
+        } | Operation::BootList {
+            fullpathname: false,
+            ..
         }
     );
     let (dest, files, bytes) = copy.map_or((None, 0, 0), |(p, n, b)| (Some(p), n, b));
@@ -994,6 +997,21 @@ fn run_testdisk(
     });
     bar.finish_and_clear();
     match result? {
+        Report::Repaired(repair) => {
+            if json {
+                line(out, &json!({"event":"summary","data":repair}))
+            } else {
+                writeln!(
+                    out,
+                    "{}\nSaved {}-byte image copy",
+                    repair.detail, repair.bytes
+                )?;
+                if let Some(hash) = repair.sha256 {
+                    writeln!(out, "SHA-256 {hash}")?;
+                }
+                Ok(())
+            }
+        }
         Report::Imaged(image) => {
             if json {
                 line(out, &json!({"event":"summary","data":image}))

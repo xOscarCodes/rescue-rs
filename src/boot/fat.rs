@@ -7,6 +7,7 @@ mod root;
 mod tree;
 pub use rebuild::rebuild_fat;
 pub use root::init_fat_root;
+pub(crate) use root::init_fat_root_in;
 use tree::Evidence;
 
 // Bound paired allocations and the directory walk independently.
@@ -302,15 +303,32 @@ pub fn repair_fat(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let source = Snapshot::open(image)?;
-    let v = Volume::open(&source, base, length, sector, cancel)?;
+    repair_fat_in(
+        &Snapshot::open(image)?,
+        destination,
+        base,
+        length,
+        sector,
+        cancel,
+    )
+}
+
+pub(crate) fn repair_fat_in(
+    source: &Snapshot,
+    destination: &Path,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let v = Volume::open(source, base, length, sector, cancel)?;
     let c = Comparison::read(&v)?;
     let donor = c
         .donor()
         .ok_or_else(|| invalid("FAT copies identical, inconsistent or ambiguous"))?;
     let offset = c.fat.first + (1 - donor) as u64 * c.fat.bytes;
     let good = &c.tables[donor];
-    v.publish(&source, destination, &[(offset, good)], cancel, |staged| {
+    v.publish(source, destination, &[(offset, good)], cancel, |staged| {
         verify(staged, c.fat, good)
     })?;
     Ok(format!(

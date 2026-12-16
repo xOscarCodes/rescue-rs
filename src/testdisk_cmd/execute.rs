@@ -1,5 +1,6 @@
 use super::{
-    Command, HeaderReport, ImageReport, Operation, SuperblockHit, headers, image, superblock,
+    Command, HeaderReport, ImageReport, Operation, RepairReport, SuperblockHit, headers, image,
+    superblock,
 };
 use crate::{
     Cancel, View,
@@ -33,6 +34,7 @@ pub enum Report {
     },
     Copied(CopySummary),
     Imaged(ImageReport),
+    Repaired(RepairReport),
     Superblocks {
         found: u64,
     },
@@ -44,9 +46,9 @@ impl Command {
     pub fn needs_output(&self) -> bool {
         match self.operation {
             Operation::Analyse { backup, .. } => backup,
-            Operation::List { filecopy, .. } => filecopy,
+            Operation::List { filecopy, .. } | Operation::BootList { filecopy, .. } => filecopy,
             Operation::Undelete { allundelete } => allundelete,
-            Operation::Copy => true,
+            Operation::Copy | Operation::Repair { .. } => true,
             Operation::Boot { .. } | Operation::Superblock { .. } => false,
         }
     }
@@ -66,13 +68,15 @@ impl Command {
     ) -> io::Result<Report> {
         if self.needs_output() != destination.is_some() {
             return Err(invalid(
-                "use a new output only for backup, copy, filecopy or allundelete",
+                "use a new output only for backup, copy, repair, filecopy or allundelete",
             ));
         }
         if max_files == 0
             && matches!(
                 self.operation,
-                Operation::Copy | Operation::Analyse { backup: true, .. }
+                Operation::Copy
+                    | Operation::Repair { .. }
+                    | Operation::Analyse { backup: true, .. }
             )
         {
             return Err(invalid("file limit does not allow a new output file"));
@@ -128,7 +132,26 @@ impl Command {
                 None => return Err(invalid("selected table has no data partitions")),
             },
         };
-        let volume = snapshot.within(base, size)?;
+        if let Operation::Repair { repair } = self.operation {
+            // Repairs validate one bounded volume, then publish a new image
+            // containing every byte outside that volume unchanged.
+            let path = destination.ok_or_else(|| invalid("missing output file"))?;
+            if snapshot.size > max_bytes {
+                return Err(invalid("whole-image repair exceeds output byte limit"));
+            }
+            if size == 0 || base.checked_add(size).is_none_or(|end| end > snapshot.size) {
+                return Err(invalid("repair volume outside image"));
+            }
+            return repair
+                .apply(&snapshot, path, base, size, sector, cancel)
+                .map(Report::Repaired);
+        }
+        let (volume, boot_reader) = if matches!(self.operation, Operation::BootList { .. }) {
+            let (volume, reader) = headers::for_listing(snapshot, base, size, sector, cancel)?;
+            (volume, Some(reader))
+        } else {
+            (snapshot.within(base, size)?, None)
+        };
         let view = View::new(&volume.file, base, size, cancel)?;
         let mut header_event = |event| {
             cancel.check()?;
@@ -166,7 +189,10 @@ impl Command {
             }
             _ => (),
         }
-        let reader = filesystem::detect_in(&volume, base, cancel)?;
+        let reader = match boot_reader {
+            Some(reader) => reader,
+            None => filesystem::detect_in(&volume, base, cancel)?,
+        };
         let undelete = matches!(self.operation, Operation::Undelete { .. });
         if let Some(path) = destination {
             let options = CopyOptions {
@@ -191,6 +217,9 @@ impl Command {
             || matches!(
                 self.operation,
                 Operation::List {
+                    recursive: true,
+                    ..
+                } | Operation::BootList {
                     recursive: true,
                     ..
                 }

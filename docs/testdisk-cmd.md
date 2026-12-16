@@ -6,6 +6,7 @@ Use `testdisk` to inspect a stable image. For an export, supply `testdisk-copy` 
 rescue --json testdisk disk.img 'partition_gpt,analyse,search'
 rescue --json /cmd disk.img 'partition_i386,advanced,2,superblock'
 rescue /cmd disk.img 'partition_gpt,advanced,3,boot'
+rescue testdisk-copy disk.img 'partition_gpt,advanced,3,boot,backupntfs' -o /mnt/recovery/repaired.img
 rescue /d /mnt/recovery/partition.dd /cmd disk.img 'partition_gpt,advanced,3,copy'
 rescue /cmd disk.img 'partition_gpt,advanced,3,list,recursive,fullpathname'
 rescue testdisk-copy disk.img 'partition_gpt,analyse,backup' -o /mnt/recovery/layout.log
@@ -14,7 +15,7 @@ rescue testdisk-copy disk.img 'partition_gpt,advanced,3,undelete,allundelete' -o
 rescue verify /mnt/recovery/deleted
 ```
 
-The `/cmd` alias selects the read-only command. `/d PATH /cmd` selects an export or a [PhotoRec recovery](photorec-cmd.md) according to the script. Use a **new file** for a partition image or [partition backup](backup.md) and a **new directory** for a filesystem export. `backup,search` records the on-disk table before any inferred partitions. The program never writes a table or boot sector into the source.
+The `/cmd` alias selects the read-only command. `/d PATH /cmd` selects an export or a [PhotoRec recovery](photorec-cmd.md) according to the script. Use a **new file** for a partition image, repaired whole image or [partition backup](backup.md) and a **new directory** for a filesystem export. `backup,search` records the on-disk table before any inferred partitions. The program never writes a table or boot sector into the source.
 
 The [MCP tools](mcp.md) are `rescue_testdisk` and `rescue_testdisk_copy`. Library callers use `rescue::testdisk_cmd::parse(script)?` and check `needs_output()` before calling `execute`. Parsing performs no I/O. Execution holds one open image and confines filesystem reads to the selected volume. A visitor receives listing and copy records, superblock hits, optional header dumps or image progress. The caller supplies a cancellation token.
 
@@ -29,6 +30,9 @@ The [MCP tools](mcp.md) are `rescue_testdisk` and `rescue_testdisk_copy`. Librar
 | `partition_i386,advanced,2,copy` | Export the raw bytes of MBR slot 2 to one file |
 | `partition_gpt,advanced,3,superblock` | Locate ext superblocks or compare HFS volume headers |
 | `partition_none,advanced,boot,dump` | Inspect FAT, exFAT or NTFS boot records and print their bytes |
+| `partition_none,advanced,boot,list` | List FAT or NTFS files with a validated boot record |
+| `partition_none,advanced,boot,backupfat` | Restore the FAT32 primary from its backup in a new image |
+| `partition_gpt,advanced,3,superblock,originalhfsp` | Restore the alternate HFS header from the primary in a new image |
 | `partition_none,advanced,list` | List the root of a filesystem image |
 | `partition_i386,advanced,5,list,recursive,fullpathname,filecopy` | List paths recursively and request a copy from logical partition 5 |
 | `partition_gpt,advanced,3,undelete,allundelete` | Request recovery of deleted files from GPT slot 3 |
@@ -58,6 +62,12 @@ A cylinder count must agree with the image size rounded up to the next full cyli
   Tree exports follow [strict copy rules](fs-copy.md) and create a manifest.
   For a partially reused NTFS stream use [individual recovery](ntfs.md).
 
+- `boot,list` accepts the same options as `list`. It uses the validated
+  primary boot record when possible. If only a FAT32 or NTFS backup survives,
+  the reader supplies those bytes in memory while browsing or copying files.
+  Use [filesystem backup access](fs-backup.md) for exFAT. Neither a raw
+  partition export nor ordinary `list` uses this substitution.
+
 Tokens are case-sensitive. The parser rejects empty tokens, spaces, non-ASCII
 characters, control characters, scripts over 65,536 bytes, extra actions,
 paths and commands that modify the source. Unsupported suffixes invalidate
@@ -82,6 +92,46 @@ Supply the output path explicitly. The exporter stages the data in the destinati
 - `boot` checks FAT12/16 boot geometry or compares FAT32, exFAT and NTFS boot records using the [boot metadata checks](boot.md). Select the exact volume with its logical sector size. At least one supported record must validate. FAT32 uses the declared backup position and compares three sectors, ignoring the mutable free-count and next-free hints. exFAT compares twelve sectors per copy. NTFS compares the first and last sectors.
 - Append `dump` to `boot` or an HFS `superblock` query for a hex dump. JSON rows contain `offset` and `hex` for each 512-byte chunk. A final summary reports each header's absolute byte address and validity, plus the comparison result when a backup exists.
 
+## Repair a whole-image copy
+
+Check `boot` or `superblock` first. Use the exact volume length, excluding partition padding. For NTFS include the backup at the end. Select the correct sector size with `geometry,N` if it differs from 512. Each repair needs a new file and an allowance of at least one file and **the entire logical image size**, even when you select a single partition. An EWF input produces a raw image. Bytes outside the chosen volume stay unchanged.
+
+In the following table the command names the **donor**. The direction must match the independently validated metadata. The program rejects mismatched filesystems, competing donors, no-op repairs and an invalid or missing donor. Use a separate invocation for each operation.
+
+| After `advanced` and the optional slot | Copy primary to backup | Copy backup to primary |
+| --- | --- | --- |
+| FAT32 | `boot,originalfat` | `boot,backupfat` |
+| exFAT | `boot,originalexFAT` | `boot,backupexFAT` |
+| NTFS | `boot,originalntfs` | `boot,backupntfs` |
+| HFS, HFS+ or HFSX | `superblock,originalhfsp` | `superblock,backuphfsp` |
+
+The [boot repair checks](boot.md) also apply here. FAT32 selects a self-identifying backup, including reserved positions beyond sector 31, and repairs only eligible damaged sectors. If the boot sectors are identical, one side may still have a uniquely repairable FSInfo or third sector. Intact FSInfo allocation hints stay separate. exFAT restores the entire 12-sector region and retains identifiable primary status flags and usage. NTFS restores one logical sector. The optional NTFS spelling `boot,noconfirm,backupntfs` or `boot,noconfirm,originalntfs` preserves all checks. [HFS repair](hfs-repair.md) validates allocation and tree metadata in addition to the header.
+
+Three further commands use separate evidence.
+
+- `advanced,boot,repairmft` repairs a uniquely damaged [NTFS mirrored prefix](mft.md). The two 512-byte boot headers must agree. The larger of four FILE records and one cluster defines the mirrored span.
+- `advanced,boot,repairfat` checks both FAT12/16/32 tables against the live tree and applies only [unambiguous mirror repairs](fat-rebuild.md).
+- `options,expert,advanced,boot,initroot` initializes an **empty** [FAT12/16 fixed root](fat-root.md) only when no directory records remain. This cannot restore filenames or relink orphaned chains. Put `options,expert` after any geometry settings. It applies only to this operation.
+
+For example, after verifying the slot and the donor, create a new copy and check its boot records.
+
+```sh
+rescue testdisk-copy disk.img 'partition_i386,advanced,2,boot,originalfat' -o /mnt/recovery/fixed.img --max-files 1 --max-output-bytes 8589934592
+rescue testdisk /mnt/recovery/fixed.img 'partition_i386,advanced,2,boot'
+```
+
+The operation holds the image open read-only through staging and validation. Before publication, an I/O error, detected source change, failed read-back, cancellation or destination collision prevents publication. Keep the original. A successful metadata repair cannot prove that files survived or that an image is safe to boot.
+
+The JSON summary and Rust `Report::Repaired` include the command in `repair`, total bytes in `bytes`, the volume's absolute `offset` and `length` in bytes, and a `detail` message. HFS reports the entire output's `sha256`. NTFS MFT repairs include the pre-repair comparison in `mft`.
+
 ## Compare with upstream
 
-Run `cargo test --test testdisk_advanced` for portable fixtures. Set `REFERENCE_BIN` to the absolute directory containing a noninteractive build of TestDisk. With `mkfs.ext2`, `mkfs.ext3`, `mkfs.ext4`, `mkfs.fat`, `mkfs.exfat` and `mkfs.ntfs` on PATH, run `cargo test --test testdisk_advanced -- --include-ignored`. The comparisons use temporary images, check healthy and damaged metadata, and compare a 32 MiB partition export byte for byte.
+Run `cargo test --test testdisk_advanced --test testdisk_repairs` for portable fixtures. To include native checks, set `REFERENCE_BIN` to the absolute directory containing a noninteractive TestDisk build at the [pinned revision](../NOTICE). Ensure `mkfs.ext2`, `mkfs.ext3`, `mkfs.ext4`, `mkfs.fat`, `mkfs.exfat` and `mkfs.ntfs` are on PATH.
+
+```sh
+cargo test --test testdisk_advanced --test testdisk_repairs -- --include-ignored
+```
+
+The reference changes only generated temporary images. The tests check header status, compare a 32 MiB partition export and compare complete repaired images for both directions of NTFS, exFAT and HFS header restoration. The pinned `thfs.c` reads one character too few from both HFS keywords and reports a trailing `p` after copying. The comparison checks this diagnostic and the resulting bytes. Rescue accepts only the full spellings.
+
+For the other repair comparisons, also set `REFERENCE_REPAIR_BIN` to the directory containing TestDisk built with ncurses and NTFS-3G, and put `ntfscp` on PATH. This build enables confirmation prompts and the associated C writes for FAT32, MFT and FAT12 root recovery. The tests answer the prompts on private copies and check the full byte streams.

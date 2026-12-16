@@ -1,6 +1,8 @@
 //! Read-only counterparts of fat1x.c, fat32.c, tntfs.c, texfat.c and thfs.c.
 use super::Event;
-use crate::{View, boot::BootStatus, disk, invalid};
+use crate::{
+    Cancel, View, boot::BootStatus, disk, filesystem::Filesystem, invalid, source::Snapshot,
+};
 use serde::Serialize;
 use std::{fmt::Write, io};
 
@@ -137,4 +139,26 @@ pub(super) fn hfs(
         identical: Some(front == tail),
         bytes_per_copy: 512,
     }))
+}
+
+// fat32.c and tntfs.c redirect boot reads in the List submenu only when
+// the backup is the single usable copy. Never substitute bytes in a raw
+// partition copy or change how unrelated volume commands detect formats.
+pub(super) fn for_listing(
+    source: Snapshot,
+    base: u64,
+    size: u64,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<(Snapshot, Filesystem)> {
+    let status = crate::boot::inspect(&source, base, size, sector, cancel)?;
+    let reader = match status.filesystem {
+        "FAT12" | "FAT16" | "FAT32" => Filesystem::Fat,
+        "NTFS" => Filesystem::Ntfs,
+        _ => return Err(invalid("boot,list needs a FAT or NTFS volume")),
+    };
+    if status.primary_valid {
+        return Ok((source.within(base, size)?, reader));
+    }
+    crate::boot::from_backup(source, base, size, sector, cancel)
 }

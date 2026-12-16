@@ -23,7 +23,7 @@ use allocation::Bitmap;
 pub(crate) use journal::replay_in;
 pub use journal::{JournalReport, replay_journal};
 pub use repair::repair_header;
-pub(crate) use repair::validate_placement;
+pub(crate) use repair::{repair_header_in, validate_placement};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {

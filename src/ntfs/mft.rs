@@ -371,7 +371,7 @@ pub fn repair_mft(
     base: u64,
     cancel: &Cancel,
 ) -> io::Result<MftReport> {
-    repair_bounded(image, destination, base, None, cancel)
+    repair_mft_from(&Snapshot::open(image)?, destination, base, None, cancel)
 }
 
 /// Confine validation and restoration to the selected partition. Bytes
@@ -383,16 +383,22 @@ pub fn repair_mft_in(
     length: u64,
     cancel: &Cancel,
 ) -> io::Result<MftReport> {
-    repair_bounded(image, destination, base, Some(length), cancel)
+    repair_mft_from(
+        &Snapshot::open(image)?,
+        destination,
+        base,
+        Some(length),
+        cancel,
+    )
 }
-fn repair_bounded(
-    image: &Path,
+
+pub(crate) fn repair_mft_from(
+    snapshot: &Snapshot,
     destination: &Path,
     base: u64,
     length: Option<u64>,
     cancel: &Cancel,
 ) -> io::Result<MftReport> {
-    let snapshot = Snapshot::open(image)?;
     let end = end_of_selection(snapshot.size, base, length)?;
     let inspection = inspect(&snapshot.file, end, base, cancel)?;
     let r = inspection.report;
@@ -432,6 +438,6 @@ fn repair_bounded(
             "staged MFT and mirror failed read-back validation",
         ));
     }
-    filesystem::publish(output, destination, &snapshot, cancel)?;
+    filesystem::publish(output, destination, snapshot, cancel)?;
     Ok(r)
 }

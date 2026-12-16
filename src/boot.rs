@@ -5,6 +5,7 @@ mod companions;
 pub(crate) mod discovery;
 mod fat;
 pub use fat::{compare_fat, compare_fat_report, init_fat_root, rebuild_fat, repair_fat};
+pub(crate) use fat::{init_fat_root_in, repair_fat_in};
 
 use crate::{Cancel, View, invalid, source::Snapshot};
 use std::{
@@ -24,10 +25,17 @@ fn le64(b: &[u8], i: usize) -> u64 {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Fat32,
     Ntfs,
     Exfat,
+}
+
+/// An explicit script direction constrains the independently validated choice.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Donor {
+    Original,
+    Backup,
 }
 
 struct BootRecord {
@@ -572,7 +580,7 @@ impl Volume<'_> {
     fn later_fat32(&self, copies: &mut Vec<BootRecord>) -> io::Result<()> {
         let end = match copies.as_slice() {
             [] => self.blocks.min(u64::from(u16::MAX)),
-            [one] if one.kind == Kind::Fat32 && one.other == 0 => le16(&one.bytes, 14),
+            [first, ..] if copies.iter().all(|c| c.kind == Kind::Fat32) => le16(&first.bytes, 14),
             _ => return Ok(()),
         };
         if end <= 32 {
@@ -589,7 +597,7 @@ impl Volume<'_> {
                 at += 1;
                 if !signed(sector)
                     || le16(sector, 50) != index
-                    || copies.first().is_some_and(|copy| copy.at == index)
+                    || copies.iter().any(|copy| copy.at == index)
                 {
                     continue;
                 }
@@ -630,28 +638,31 @@ pub(crate) fn inspect(
     cancel: &Cancel,
 ) -> io::Result<BootStatus> {
     let volume = Volume::open(source, base, length, sector, cancel)?;
-    let copies = volume.copies()?;
+    let mut copies = volume.copies()?;
+    if copies.is_empty() {
+        // FAT12/16 has only one boot sector and a fixed-size root.
+        let mut b = [0; 512];
+        volume.disk.read_at(0, &mut b)?;
+        if let Some((filesystem @ ("FAT12" | "FAT16"), size)) = crate::disk::filesystem(&b)
+            && size == length
+            && signed(&b)
+            && le16(&b, 11) == volume.sector
+            && le16(&b, 17) > 0
+            && le16(&b, 22) > 0
+            && volume.matches_offset(le32(&b, 28))
+        {
+            return Ok(BootStatus {
+                filesystem,
+                primary_valid: true,
+                backup: None,
+            });
+        }
+    }
+    volume.later_fat32(&mut copies)?;
     let (record, both) = match copies.as_slice() {
         [one] => (one, false),
         [a, b] if a.kind == b.kind && a.at == b.other && b.at == a.other => (a, true),
         [] => {
-            // FAT12/16 has only one boot sector and a fixed-size root.
-            let mut b = [0; 512];
-            volume.disk.read_at(0, &mut b)?;
-            if let Some((filesystem @ ("FAT12" | "FAT16"), size)) = crate::disk::filesystem(&b)
-                && size == length
-                && signed(&b)
-                && le16(&b, 11) == volume.sector
-                && le16(&b, 17) > 0
-                && le16(&b, 22) > 0
-                && volume.matches_offset(le32(&b, 28))
-            {
-                return Ok(BootStatus {
-                    filesystem,
-                    primary_valid: true,
-                    backup: None,
-                });
-            }
             return Err(invalid(
                 "no supported boot record validates in the selected volume",
             ));
@@ -734,10 +745,32 @@ pub fn repair(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let source = Snapshot::open(image)?;
-    let volume = Volume::open(&source, base, length, sector, cancel)?;
+    repair_in(
+        &Snapshot::open(image)?,
+        destination,
+        base,
+        length,
+        sector,
+        cancel,
+        None,
+    )
+}
+
+pub(crate) fn repair_in(
+    source: &Snapshot,
+    destination: &Path,
+    base: u64,
+    length: u64,
+    sector: u32,
+    cancel: &Cancel,
+    required: Option<(Kind, Donor)>,
+) -> io::Result<String> {
+    let volume = Volume::open(source, base, length, sector, cancel)?;
     let sector = volume.sector;
-    let copies = volume.copies()?;
+    let mut copies = volume.copies()?;
+    if matches!(required, Some((Kind::Fat32, _))) {
+        volume.later_fat32(&mut copies)?;
+    }
     let (donor, boot, changes) = match copies.as_slice() {
         [] => {
             return Err(invalid(
@@ -771,6 +804,18 @@ pub fn repair(
         }
         _ => return Err(invalid("conflicting volume boot records")),
     };
+    if let Some((kind, side)) = required {
+        if donor.kind != kind {
+            return Err(invalid(
+                "boot repair does not match the selected filesystem",
+            ));
+        }
+        if (donor.at == 0) != (side == Donor::Original) {
+            return Err(invalid(
+                "the requested boot repair direction is unsupported by the surviving metadata",
+            ));
+        }
+    }
     let from = base + donor.at * sector;
     let to = base + donor.other * sector;
     let expected = if boot.is_empty() { &donor.bytes } else { &boot };
@@ -779,7 +824,7 @@ pub fn repair(
         patches.push((to - base, boot.as_slice()));
     }
     patches.extend(changes.iter().map(|(offset, b)| (*offset, b.as_slice())));
-    volume.publish(&source, destination, &patches, cancel, |staged| {
+    volume.publish(source, destination, &patches, cancel, |staged| {
         let verified = staged.copies()?;
         if verified.len() != 2
             || !verified.iter().any(|c| {
