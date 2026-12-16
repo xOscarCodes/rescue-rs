@@ -19,7 +19,7 @@ The [fragment limits](fragments.md#limits-and-cost) still apply. Every jump is a
 
 ## Comparison with PhotoRec
 
-The [comparison tool](../tools/compare_zip_assembly.py) replays exactly the ten earlier misses on synthetic 32 KiB images. It checks PhotoRec's final pass, verifies source immutability and compares recovered bytes with the original ZIP. For Rescue it also checks the copy against the recorded source ranges, runs manifest verification and compares each absolute offset and length with the generator's sector order.
+The [comparison tool](../tools/compare_zip_assembly.py) replays [the ten earlier misses](comparison/zip-assembly.csv) on synthetic 32 KiB images. It checks PhotoRec's final pass, verifies source immutability and compares recovered bytes with the original ZIP. For Rescue it also checks the copy against the recorded source ranges, runs manifest verification and compares each absolute offset and length with the generator's sector order.
 
 | Search on ten previous misses | Exact | Missing | Changed |
 | --- | ---: | ---: | ---: |
@@ -50,5 +50,5 @@ python3 -B tools/compare_zip_assembly.py --additional zip-assembly.csv
 | --- | --- |
 | PhotoRec | `2fc4a77cf464b3038135bcaf08fe8d61edc49ee5ea75eee8733eda193a1b31bb` |
 | Rescue before this change at `a6daafa27f` | `bcc63bf86731bba270e773b500e2aea84cdde4b918d50ab1c355bbc2a1c93cba` |
-| Rescue with these ZIP changes | `b7139a7092e9c411a40efd017cd8fcca34e3d21eba4f2fc08e5c1034695cecb9` |
+| Rescue with these ZIP changes | `18ac4fe56e5117405fdc732042acc3bd294e4ba999e43a4bea5d8328a02ad113` |
 | `zip-assembly.csv` | `0cd5ad736b16bfc94c886435573807f93b6fcaebca2d615d73137f7a71f7ee2b` |

@@ -91,7 +91,7 @@ bytes copied and cannot establish the original file boundary.
 PhotoRec [skips its final file check](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/photorec.c#L655)
 and still applies header rules, minimum sizes and
 [streaming checks](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/psearchn.c#L204).
-Rescue approximates this behavior for 38 families. The table covers the original 14. See [additional block estimates](photorec-blocks.md) for the other 24, including MOV, TIFF, TAR and FLAC.
+Rescue approximates this behavior for 134 families. The table covers the original 14. See [24 additional readers](photorec-blocks.md) for MOV, TIFF, TAR and FLAC among others, and [96 more selectors](photorec-more-blocks.md) for record, stream and length checks.
 
 | Family | How the estimate ends |
 | --- | --- |
@@ -270,7 +270,7 @@ e2fsprogs on PATH. A curses build may prompt during the expert test.
 
 ```sh
 cargo test --lib photorec_cmd
-REFERENCE_BIN=/path/to/testdisk/src cargo test --test photorec_cmd --test photorec_blocks --test photorec_db -- --include-ignored
+REFERENCE_BIN=/path/to/testdisk/src cargo test --test photorec_cmd --test photorec_blocks --test photorec_more_blocks --test photorec_db -- --include-ignored
 ```
 
 Three scripts select a PNG, a BMP or both from a temporary raw image. Five
