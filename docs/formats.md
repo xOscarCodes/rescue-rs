@@ -17,7 +17,7 @@ rescue scan disk.img --extended --formats txt,fasttxt
 | Scan mode | Boundary only | Mixed | Estimate only | Total keys |
 | --- | ---: | ---: | ---: | ---: |
 | Default | 178 | 0 | 0 | 178 |
-| With `--extended` | 181 | 66 | 99 | 346 |
+| With `--extended` | 181 | 67 | 98 | 346 |
 
 - **Boundary** uses format evidence such as a fixed size, length, record sequence, footer or checksum. Valid lengths can describe damaged content. A record walk can end at a valid prefix or join adjacent streams.
 - **Mixed** uses a boundary for some variants and estimates others. Built-in estimates require `--extended`. Check the `integrity` of each finding. The CLI’s `structured` flag is true for 186 keys in the extended catalog and cannot distinguish every mixed case.
@@ -45,9 +45,9 @@ Upstream enables a different set by default. Its opt-in recovery hints map to
 
 ### Upstream end checks
 
-For 93 of the 99 estimate-only keys, PhotoRec’s registered
+For 93 of the 98 estimate-only keys, PhotoRec’s registered
 headers assign neither a data check nor a final file check. Some still
-set minimum sizes. For `bfa`, `dovecot`, `fh5`, `fp7`, `snz`, `win`, PhotoRec assigns checks
+set minimum sizes. For `bfa`, `dovecot`, `fp7`, `snz`, `win`, PhotoRec assigns checks
 that can validate a prefix, impose bounds or stop on a heuristic.
 The [callback inventory](callbacks.md) compares the evidence for each header,
 including mixed families and variants sharing the same C source.
@@ -262,7 +262,7 @@ separate Rescue key without its own upstream hint.
 | `fdb` | Extended | [Estimate](technical.md) | `fdb` (1) | Microsoft Dynamics NAV (MS Navision) |
 | `fds` | Extended | [Boundary](translated.md) | `fds` (1) | fwNES Disk Image (with header) |
 | `fh10` | Extended | [Estimate](../src/headers.rs) | `fh10` (1) | Macromedia Freehand 10 |
-| `fh5` | Extended | [Estimate](remain.md) | `fh5` (1) | Macromedia Freehand 5 |
+| `fh5` | Extended | [Mixed](remain.md) | `fh5` (1) | Macromedia Freehand 5 |
 | `fit` | Default | [Boundary](translated.md) | `fit` (1) | Flexible & Interoperable Data Transfer / Garmin track file |
 | `fits` | Default | [Boundary](remain.md) | `fits` (1) | Flexible Image Transport System |
 | `flac` | Default | [Boundary](media.md) | `flac` (2) | Free Lossless Audio Codec |

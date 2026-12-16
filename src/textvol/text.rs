@@ -521,7 +521,80 @@ pub(super) fn probe(key: &str, v: &View<'_>) -> Probe {
     };
     match ext {
         Some("rtf") => rtf(v),
+        Some("stl") => match stl(v)? {
+            Some(end) => result(v, "stl", end, Integrity::Structural),
+            None => scan(v, "stl", b),
+        },
         Some(ext) => scan(v, ext, b),
         None => Ok(None),
+    }
+}
+
+// ASCII STL's opening line and a "facet normal" substring are just a
+// recognition hint. Check complete triangular facets before accepting an end.
+// Unsupported dialects fall back to the usual bounded text estimate.
+fn stl(v: &View<'_>) -> io::Result<Option<u64>> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut input = BufReader::new(v.clone().take(ESTIMATE_LIMIT));
+    let mut line = Vec::new();
+    let mut name = String::new();
+    let mut size = 0u64;
+    let mut stage = 0;
+    let mut facets = 0;
+    loop {
+        line.clear();
+        let n = input.by_ref().take(1025).read_until(b'\n', &mut line)?;
+        if n == 0 || n > 1024 || line.iter().any(|b| !matches!(b, 9 | 10 | 13 | 32..=126)) {
+            return Ok(None);
+        }
+        size += n as u64;
+        let text = std::str::from_utf8(&line).expect("ASCII line").trim_ascii();
+        if text.is_empty() {
+            continue;
+        }
+        let mut words = text.split_ascii_whitespace();
+        let word = words.next().unwrap();
+        if stage == 0 {
+            if word != "solid" {
+                return Ok(None);
+            }
+            name.push_str(text[word.len()..].trim_ascii());
+            stage = 1;
+            continue;
+        }
+        if stage == 1 && word == "endsolid" && facets != 0 {
+            let end_name = text[word.len()..].trim_ascii();
+            let complete = size == v.len() || line.ends_with(b"\n");
+            return Ok((complete && end_name == name).then_some(size));
+        }
+        let valid = match stage {
+            1 => word == "facet" && words.next() == Some("normal"),
+            2 => word == "outer" && words.next() == Some("loop"),
+            3..=5 => word == "vertex",
+            6 => word == "endloop",
+            _ => word == "endfacet",
+        };
+        if !valid {
+            return Ok(None);
+        }
+        if matches!(stage, 1 | 3..=5) {
+            for _ in 0..3 {
+                if !words
+                    .next()
+                    .is_some_and(|s| s.parse::<f64>().is_ok_and(f64::is_finite))
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        if words.next().is_some() {
+            return Ok(None);
+        }
+        if stage == 7 {
+            facets += 1;
+            stage = 1;
+        } else {
+            stage += 1;
+        }
     }
 }

@@ -342,6 +342,8 @@ struct Candidate {
     text: bool,
     offset: u64,
     minimum: u64,
+    // Keep the original validator and size only for native estimates.
+    recheck: Option<(Signature, u64)>,
     extent: Extent,
     runs: Vec<Fragment>,
 }
@@ -446,6 +448,24 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
     fn flush_pending(&mut self, end: u64) -> io::Result<()> {
         if let Some(mut tail) = self.pending.take() {
             tail.extent.size = tail.extent.size.min(end - tail.offset);
+            // A competing start, the extent cap or a future fragment can
+            // cut away fields that justified this estimate. Repeat the same
+            // checks on the shorter view, under the original read budget.
+            if tail.extent.size >= tail.minimum
+                && let Some((sig, original)) = &tail.recheck
+                && tail.extent.size < *original
+            {
+                let view = View::new(self.image, tail.offset, tail.extent.size, self.cancel)?
+                    .with_probe_budget(&self.probe_bytes_left);
+                tail.extent.size = match catalog::probe(sig, &view) {
+                    Ok(Some(e)) if e.size <= view.len() && e.extension == tail.extent.extension => {
+                        e.size
+                    }
+                    Ok(_) => 0,
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => 0,
+                    Err(e) => return Err(e),
+                };
+            }
             if tail.extent.size < tail.minimum {
                 self.stats.rejected += 1;
             } else {
@@ -547,6 +567,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         if !self.opts.extended {
                             continue;
                         }
+                        let original = extent.size;
                         extent.size = extent.size.min(ESTIMATE_LIMIT);
                         if let Some((&boundary, _)) = self.covered.future.first_key_value() {
                             extent.size = extent.size.min(boundary - offset);
@@ -555,6 +576,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                             text,
                             offset,
                             minimum,
+                            recheck: Some((sig.clone(), original)),
                             extent,
                             runs: Vec::new(),
                         });
@@ -564,6 +586,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                         text,
                         offset,
                         minimum,
+                        recheck: None,
                         extent,
                         runs,
                     }));
@@ -579,6 +602,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 text,
                 offset,
                 minimum,
+                recheck: None,
                 runs: Vec::new(),
                 extent: Extent {
                     size: self

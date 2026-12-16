@@ -100,7 +100,7 @@ def extract(checkout, rows):
 ESTIMATES = {
     "bfa": "C checks a minimum. Rust adds the header to the declared payload as a lower bound. Padding can follow.",
     "dovecot": "C checks the beginning of the data stream. Rust tests the 80 KiB zero run and following bytes. Neither test locates the end.",
-    "fh5": "Both use the declared length and allow up to 4 KiB more.",
+    "fh5": "C allows up to 4 KiB beyond the declared data. Rust checks an AGD1 dictionary and record references, retaining the capped estimate for unsupported layouts.",
     "fp7": "Both round the available length down to a 4 KiB page boundary.",
     "rw2": "C checks TIFF references but deliberately avoids truncating RW2. Rust measures selected simple Panasonic RAW 1 layouts. Private data can follow other layouts.",
     "snz": "Both scan a text run. A non-text byte is a heuristic stopping point.",
@@ -109,7 +109,7 @@ ESTIMATES = {
     "drw": "The Pro/ENGINEER reader checks a footer. The Designer reader has no C end check.",
     "ecryptfs": "C allows up to 1 MiB beyond the plaintext length. Rust also measures encrypted extents when geometry is available.",
     "exe": "PE sections supply a size. The NE and DOS with i386 COFF branches have no C end check. Rust also measures conventional NE layouts.",
-    "fasttxt": "C mixes text runs, specialized footers and header-only UTF-16 XML. Rust measures selected terminated formats and estimates plain runs.",
+    "fasttxt": "C mixes text runs, specialized footers and header-only UTF-16 XML. Rust checks selected terminated formats including ASCII STL and estimates plain runs.",
     "gpg": "Both walk packet lengths. Old indeterminate encrypted packets can leave the end unknown.",
     "mb": "Maya has a declared length. The MPLE registration has no C end check.",
     "orf": "IIRO uses TIFF directories. The IIRS registration has no C end check. Rust measures simple uncompressed IIRS strips.",

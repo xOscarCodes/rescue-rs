@@ -1,15 +1,15 @@
 # PhotoRec end checks by format
 
-Of 99 [estimate-only keys](formats.md#how-rescue-finds-the-end), 93 have no
+Of 98 [estimate-only keys](formats.md#how-rescue-finds-the-end), 93 have no
 registered PhotoRec header that assigns a data or final file check. The other
-6 have checks that still leave the original length uncertain. A **Mixed**
+5 have checks that still leave the original length uncertain. A **Mixed**
 key can yield a boundary for one variant and an estimate for another.
 
 | PhotoRec header functions for a key | Rust Boundary | Rust Mixed | Rust Estimate | Keys |
 | --- | ---: | ---: | ---: | ---: |
 | No header assigns a check | 17 | 50 | 93 | 160 |
 | Some headers assign a check | 0 | 9 | 0 | 9 |
-| Every header assigns a check | 160 | 7 | 6 | 173 |
+| Every header assigns a check | 160 | 8 | 5 | 173 |
 | Separate Rust selector | 4 | 0 | 0 | 4 |
 
 Counts use the extended catalog. A C header can assign checks conditionally.
@@ -27,8 +27,8 @@ has identical Rust behavior.
 | `drw` | Mixed | The Pro/ENGINEER reader checks a footer. The Designer reader has no C end check. |
 | `ecryptfs` | Mixed | C allows up to 1 MiB beyond the plaintext length. Rust also measures encrypted extents when geometry is available. |
 | `exe` | Mixed | PE sections supply a size. The NE and DOS with i386 COFF branches have no C end check. Rust also measures conventional NE layouts. |
-| `fasttxt` | Mixed | C mixes text runs, specialized footers and header-only UTF-16 XML. Rust measures selected terminated formats and estimates plain runs. |
-| `fh5` | Estimate | Both use the declared length and allow up to 4 KiB more. |
+| `fasttxt` | Mixed | C mixes text runs, specialized footers and header-only UTF-16 XML. Rust checks selected terminated formats including ASCII STL and estimates plain runs. |
+| `fh5` | Mixed | C allows up to 4 KiB beyond the declared data. Rust checks an AGD1 dictionary and record references, retaining the capped estimate for unsupported layouts. |
 | `fp7` | Estimate | Both round the available length down to a 4 KiB page boundary. |
 | `gpg` | Mixed | Both walk packet lengths. Old indeterminate encrypted packets can leave the end unknown. |
 | `mb` | Mixed | Maya has a declared length. The MPLE registration has no C end check. |
@@ -209,7 +209,7 @@ for the full JSON including helper names and the non-recovery rows.
 | `fdb` | Estimate | [`fdb`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_fdb.c#L52) | Header | — | — | — |
 | `fds` | Boundary | [`fds`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_fds.c#L59) | Callback | min, size | `size` | `size` |
 | `fh10` | Estimate | [`fh10`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_fh10.c#L54) | Minimum | min | — | — |
-| `fh5` | Estimate | [`fh5`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_fh5.c#L76) | Callback | min, size | — | `fh5` |
+| `fh5` | Mixed | [`fh5`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_fh5.c#L76) | Callback | min, size | — | `fh5` |
 | `fit` | Boundary | [`fit`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_fit.c#L64) | Callback | min, size | `size` | `size` |
 | `fits` | Boundary | [`fits`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_fits.c#L228) | Callback | min, size | `fits` | `size` |
 | `flac` | Boundary | [`flac`](https://github.com/cgsecurity/testdisk/blob/1656893508ab347212b9694e3fef40e6c26c3be4/src/file_flac.c#L96) | Callback | min, size | `flac_metadata` | — |

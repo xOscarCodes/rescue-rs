@@ -20,6 +20,15 @@ The scanner can reject weak matches in memory using up to one sector. Generic pr
 
 Generic text stops at a disallowed byte, the view boundary or 16 MiB. HTML, calendar, vCard, ER Mapper and STEP markers can span two reads. RTF tracks group depth, escapes and binary runs. XML uses a streaming event reader, checks tag matching through the first root, and includes one following line break. It handles UTF-8 with or without a BOM and BOM-marked little-endian UTF-16 for registered XML headers. It does not resolve external entities or validate schemas. XML and RTF require closure within the 16 MiB probe window. XML nesting is limited to 512 and element names to 1,024 UTF-8 bytes.
 
+ASCII STL under `fasttxt` can end structurally after one named or unnamed
+solid. Rescue requires a matching closing name and at least one complete
+facet. It checks each normal, three vertices with finite coordinates, loop
+and facet delimiters. The structural reader accepts ASCII lines up to
+1,024 bytes and a total of up to 16 MiB. Other text layouts can still
+return estimates. A synthetic 128-byte single-facet example followed by
+15 unrelated text bytes and a zero byte ended at 128 in Rescue. The
+pinned `fidentify --check` reported 143.
+
 The extent interface reports an extension, size and integrity level. It does not restore embedded titles, source filenames or timestamps. Multi-part upstream suffixes use the last alphanumeric component.
 
 ## Tests

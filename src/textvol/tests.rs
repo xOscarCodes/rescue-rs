@@ -354,3 +354,35 @@ fn fat16_and_fat32_sizes() {
         assert!(parse("fat", &b).unwrap().is_none());
     }
 }
+
+#[test]
+fn ascii_stl_requires_complete_finite_triangles_and_matching_end() {
+    let facet = " facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n   vertex 1.0e-2 0 0\n   vertex 0 1 0\n  endloop\n endfacet\n";
+    let body = format!("solid plane\n{}endsolid plane\n", facet.repeat(400));
+    for good in [body.clone(), body.replace('\n', "\r\n")] {
+        let bytes = format!("{good}unrelated text");
+        found(
+            "fasttxt",
+            bytes.as_bytes(),
+            "stl",
+            good.len(),
+            Integrity::Structural,
+        );
+    }
+    for bad in [
+        body.replacen("vertex 0 1 0", "vertex 0 NaN 0", 1),
+        body.replacen("vertex 0 1 0", "", 1),
+        body.replacen("endloop", "endsolid plane", 1),
+        body.replace("endsolid plane", "endsolid other"),
+        body.replacen("outer loop", &" ".repeat(1025), 1),
+        body.replace("endsolid plane", ""),
+    ] {
+        found(
+            "fasttxt",
+            bad.as_bytes(),
+            "stl",
+            bad.len(),
+            Integrity::Estimated,
+        );
+    }
+}

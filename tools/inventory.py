@@ -30,7 +30,7 @@ EXTRA_KEYS = set("aac jp2 qoi rtf".split())
 
 # Reviewed return paths. A CLI boolean cannot describe a probe that can return
 # either a structural extent or an estimate. Review these when changing probes.
-MIXED = set("ecryptfs exe fasttxt gpg lz orf pct plist r3d rpm tib txt xfs".split())
+MIXED = set("ecryptfs exe fasttxt fh5 gpg lz orf pct plist r3d rpm tib txt xfs".split())
 ESTIMATED_VARIANTS = set("dat drw mb pst qbb".split())
 # Additional readers in src/boundaries.rs refine older dispatch groups.
 # Add keys to the appropriate set, e.g. set("foo bar".split()). Keep CLI

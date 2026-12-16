@@ -379,3 +379,38 @@ fn propagate_cancel_and_budget_exhaustion() {
     cancel.cancel();
     assert_eq!(probe("spf", &v).unwrap_err().to_string(), "cancelled");
 }
+
+#[test]
+fn freehand_dictionary_and_record_references() {
+    let mut b = file(4096, b"AGD1\xbe\xb8\xbb\xce");
+    be(&mut b, 8, 4096);
+    b.extend([0, 2, 0, 0]);
+    b.extend([0, 4, 0, 0]);
+    b.extend(b"Path\0\0\0");
+    let second = b.len();
+    b.extend([0, 7, 0, 0]);
+    b.extend(b"Layer\0more\0\0");
+    let count = b.len();
+    b.extend(5000u32.to_be_bytes());
+    for _ in 0..2500 {
+        b.extend([0, 4, 0, 7]);
+    }
+    exact("fh5", &b, "fh5");
+    let mut short = b.clone();
+    short.pop();
+    estimated("fh5", &short, 8192, "fh5");
+    for (index, value) in [
+        (second + 1, 4),
+        (second - 1, b'x'),
+        (count, 0xff),
+        (b.len() - 1, 9),
+    ] {
+        let mut corrupt = b.clone();
+        corrupt[index] = value;
+        estimated("fh5", &corrupt, 8192, "fh5");
+    }
+    // Arbitrary unknown names cannot establish a recognized drawing type.
+    put(&mut b, 4104, b"Misc");
+    put(&mut b, second + 4, b"Other");
+    estimated("fh5", &b, 8192, "fh5");
+}

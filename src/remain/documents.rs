@@ -266,3 +266,73 @@ pub(super) fn raw(v: &View<'_>, key: &str) -> Probe {
     require!(pixels);
     found(v, key, end)
 }
+
+// AGD1 stores a type dictionary and an ordered table of type IDs immediately
+// after the data area. See docs/remain.md for the format reference and limits.
+fn freehand_index(bytes: &[u8]) -> Option<(BTreeMap<u16, bool>, usize, usize)> {
+    let count = u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?);
+    if !(1..=1024).contains(&count) {
+        return None;
+    }
+    let mut types = BTreeMap::new();
+    let mut pos = 4;
+    for _ in 0..count {
+        let id = u16::from_be_bytes(bytes.get(pos..pos + 2)?.try_into().ok()?);
+        pos += 4;
+        // The first of the three zero-terminated fields names the type.
+        for field in 0..3 {
+            let text = bytes.get(pos..)?;
+            let n = text.iter().take(256).position(|&c| c == 0)?;
+            if field == 0 {
+                let name = &text[..n];
+                if name.is_empty() || !name.iter().all(u8::is_ascii_graphic) {
+                    return None;
+                }
+                let known = matches!(
+                    name,
+                    b"Path" | b"Group" | b"Layer" | b"List" | b"CompositePath"
+                );
+                if types.insert(id, known).is_some() {
+                    return None;
+                }
+            }
+            pos += n + 1;
+        }
+    }
+    let records = u32::from_be_bytes(bytes.get(pos..pos + 4)?.try_into().ok()?) as usize;
+    (1..=RECORDS)
+        .contains(&records)
+        .then_some((types, pos + 4, records))
+}
+
+pub(super) fn freehand(v: &View<'_>, data_end: u64) -> Probe {
+    let fallback = || estimate(v, "fh5", data_end + 4096);
+    let mut dictionary = vec![0; (v.len() - data_end).min(65536) as usize];
+    v.read_at(data_end, &mut dictionary)?;
+    let Some((types, offset, count)) = freehand_index(&dictionary) else {
+        return fallback();
+    };
+    let mut pos = data_end + offset as u64;
+    let end = pos + 2 * count as u64;
+    if end < 4096 || end > v.len() {
+        return fallback();
+    }
+    let mut recognized = false;
+    let mut buffer = [0; 8192];
+    while pos < end {
+        let n = (end - pos).min(buffer.len() as u64) as usize;
+        v.read_at(pos, &mut buffer[..n])?;
+        for &id in buffer[..n].as_chunks::<2>().0 {
+            let Some(&known) = types.get(&u16::from_be_bytes(id)) else {
+                return fallback();
+            };
+            recognized |= known;
+        }
+        pos += n as u64;
+    }
+    if recognized {
+        found(v, "fh5", end)
+    } else {
+        fallback()
+    }
+}

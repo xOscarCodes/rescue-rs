@@ -106,7 +106,7 @@ pub(crate) fn probe(key: &str, v: &View<'_>) -> Probe {
             if n > v.len() {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            estimate(v, key, n + 4096)
+            documents::freehand(v, n)
         }
         "mig" => migration(v),
         "spf" | "tib" => backup(v, key),
