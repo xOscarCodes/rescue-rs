@@ -37,7 +37,7 @@ The [registration data](../src/signatures.json) covers the other 352 hints with
 a single reader count separately. For example, `txt` accounts for 167 rows.
 
 Of these, 782 rows belong to 346 recovery hints. They map to 342 keys.
-The keys `db`, `drw`, `dump`, `sit` each combine two upstream hints.
+Four keys each combine two upstream hints (`db`, `drw`, `dump`, `sit`).
 Rescue also exposes `aac`, `jp2`, `qoi`, `rtf` as separate selectors. Some overlap
 existing families, such as `rtf` with `fasttxt` and `jp2` with `mov` in PhotoRec.
 Upstream enables a different set by default. Its opt-in recovery hints map to
@@ -52,9 +52,9 @@ can have different validation, size limits, naming, timestamps and recovery resu
 
 | Rust search trigger for a PhotoRec registration | Default | With `--extended` |
 | --- | ---: | ---: |
-| Same bytes and offset | 195 | 754 |
+| Same bytes and offset | 195 | 755 |
 | Shorter prefix | 21 | 21 |
-| Longer prefix | 7 | 6 |
+| Longer prefix | 7 | 5 |
 | Different start or missing pattern | 37 | 1 |
 | Key disabled | 522 | 0 |
 | Non-recovery hint | 8 | 8 |
@@ -62,9 +62,10 @@ can have different validation, size limits, naming, timestamps and recovery resu
 
 Shorter prefixes in extended mode occur under `caf`, `exr`, `flac`, `ico`, `mid`, `pdf`, `pnm`, `rm`, `tar`.
 
-Longer prefixes in extended mode occur under `3ds`, `ab`, `cab`, `ogg`, `pcx`, `ttf`.
+Longer prefixes in extended mode occur under `3ds`, `ab`, `cab`, `ogg`, `ttf`.
 
-The one relocated trigger in extended mode is QuickBooks QBW. Rust starts from `MAUI` at byte 96
+QuickBooks QBW has the only relocated trigger in extended mode.
+Rust starts from `MAUI` at byte 96
 and checks the value at byte 4. PhotoRec checks them in the opposite order.
 TrueType adds a table count and search parameters to the five-byte prefix.
 One-byte built-in patterns and selected weak signatures only match on 512-byte
@@ -72,17 +73,17 @@ boundaries relative to the scan range. See the [scanner](../src/engine.rs).
 
 ### Variant limits
 
-[Additional variants](../src/variants.rs) use 37 extended triggers under
-`dat`, `drw`, `m2ts`, `mb`, `mp4`, `mpg`, `png`, `pnm`, `pst`, `qbb`, `riff`, `ts`, `zip`. In particular, `drw` uses the Pro/ENGINEER
+[Additional variants](../src/variants.rs) use 39 extended triggers under
+`dat`, `drw`, `m2ts`, `mb`, `mp4`, `mpg`, `ogg`, `pcx`, `png`, `pnm`, `pst`, `qbb`, `riff`, `ts`, `zip`. In particular, `drw` uses the Pro/ENGINEER
 footer by default. Designer DRW, Windows Address Book, Maya MPLE, Sybase QBW and
 the extra DAT variants have estimated ends in extended mode. Extended mode also
 adds JNG and MNG, ASCII Netpbm, additional QuickTime starts, RIFX with `Egg!`
-and the WinZip `PK00` prefix.
+single-page Ogg, additional PCX headers and the WinZip `PK00` prefix.
 
 Unsupported variants include encrypted RAR headers, NES 2.0, ZIP64,
 free-format MP3 and unknown-length Matroska segments. A standalone `mdat` can
 lack playback metadata. Estimates cannot recreate original sizes reliably.
-The comparison does not execute the C callbacks or establish behavioral parity.
+This comparison does not execute the C callbacks or establish behavioral parity.
 
 ### Hints without a built-in recovery key
 

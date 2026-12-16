@@ -143,7 +143,8 @@ def rust_patterns():
     rules = table("variants.rs", "const RULES:")
     for key, offset, magic in re.findall(TRIPLE, rules):
         add("variants", key, offset, magic)
-    require(sum(map(len, variants.values())) == rules.count('("') and ESTIMATED_VARIANTS <= variants.keys(),
+    require(sum(map(len, variants.values())) == len(re.findall(r'^\s*\(\s*"', rules, re.M))
+            and ESTIMATED_VARIANTS <= variants.keys(),
             "review additional variant registrations")
     counts = Counter()
     for key, values in patterns.items():
@@ -302,7 +303,7 @@ The [registration data](../src/signatures.json) covers the other {len(static)} h
 a single reader count separately. For example, `txt` accounts for {sum(by_key['txt'].values())} rows.
 
 Of these, {len(recovery)} rows belong to {len(static) - len(excluded)} recovery hints. They map to {len(by_key)} keys.
-The keys {key_list(k for k, ids in by_key.items() if len(ids) > 1)} each combine two upstream hints.
+Four keys each combine two upstream hints ({key_list(k for k, ids in by_key.items() if len(ids) > 1)}).
 Rescue also exposes {key_list(EXTRA_KEYS)} as separate selectors. Some overlap
 existing families, such as `rtf` with `fasttxt` and `jp2` with `mov` in PhotoRec.
 Upstream enables a different set by default. Its opt-in recovery hints map to
@@ -333,7 +334,8 @@ can have different validation, size limits, naming, timestamps and recovery resu
     alternate = {r["key"] for r in recovery if r["extended_trigger"] == "different"}
     require(alternate == {"qbb"}, f"review alternate or missing triggers {sorted(alternate)}")
     lines.append(f"""
-The one relocated trigger in extended mode is QuickBooks QBW. Rust starts from `MAUI` at byte 96
+QuickBooks QBW has the only relocated trigger in extended mode.
+Rust starts from `MAUI` at byte 96
 and checks the value at byte 4. PhotoRec checks them in the opposite order.
 TrueType adds a table count and search parameters to the five-byte prefix.
 One-byte built-in patterns and selected weak signatures only match on 512-byte
@@ -346,12 +348,12 @@ boundaries relative to the scan range. See the [scanner](../src/engine.rs).
 footer by default. Designer DRW, Windows Address Book, Maya MPLE, Sybase QBW and
 the extra DAT variants have estimated ends in extended mode. Extended mode also
 adds JNG and MNG, ASCII Netpbm, additional QuickTime starts, RIFX with `Egg!`
-and the WinZip `PK00` prefix.
+single-page Ogg, additional PCX headers and the WinZip `PK00` prefix.
 
 Unsupported variants include encrypted RAR headers, NES 2.0, ZIP64,
 free-format MP3 and unknown-length Matroska segments. A standalone `mdat` can
 lack playback metadata. Estimates cannot recreate original sizes reliably.
-The comparison does not execute the C callbacks or establish behavioral parity.
+This comparison does not execute the C callbacks or establish behavioral parity.
 
 ### Hints without a built-in recovery key
 
@@ -433,4 +435,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
