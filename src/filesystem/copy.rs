@@ -11,6 +11,9 @@ use std::{
     path::Path,
 };
 
+mod verify;
+pub use verify::verify_copy;
+
 #[derive(Clone, Debug)]
 pub struct CopyOptions {
     /// Absolute, case-sensitive display path, using '/' as the only separator.
@@ -34,6 +37,7 @@ impl Default for CopyOptions {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CopyRecord {
     pub entry: Entry,
     /// Encoded path relative to the fresh output directory.
@@ -42,6 +46,7 @@ pub struct CopyRecord {
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CopySummary {
     pub files: u64,
     pub bytes: u64,
@@ -145,16 +150,20 @@ fn directory(path: &Path) -> io::Result<()> {
 
 // Check each directory we reuse. On Windows, reject junctions and other
 // reparse points in addition to ordinary symbolic links.
-fn check_dir(path: &Path) -> io::Result<()> {
-    let meta = path.symlink_metadata()?;
+fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         if meta.file_attributes() & 0x400 != 0 {
-            return Err(invalid("unexpected output directory reparse point"));
+            return true;
         }
     }
-    if !meta.is_dir() {
+    meta.is_symlink()
+}
+
+fn check_dir(path: &Path) -> io::Result<()> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_dir() || is_link(&meta) {
         return Err(invalid("expected the private output directory"));
     }
     Ok(())
@@ -236,6 +245,23 @@ impl Names {
 
     fn output(&mut self, dest: &Path, path: &str) -> io::Result<String> {
         check_dir(dest)?;
+        check_dir(&dest.join("files"))?;
+        self.encode(path, |parent, new| {
+            if new {
+                directory(&dest.join(parent))
+            } else {
+                check_dir(&dest.join(parent))
+            }
+        })
+    }
+
+    // The verifier uses the same deterministic name allocation without
+    // invoking any directory creation or using a manifest path for I/O.
+    fn encode(
+        &mut self,
+        path: &str,
+        mut visit: impl FnMut(&str, bool) -> io::Result<()>,
+    ) -> io::Result<String> {
         let (parent, file) = path
             .rsplit_once('/')
             .ok_or_else(|| invalid("missing virtual root"))?;
@@ -255,16 +281,15 @@ impl Names {
         }
         let mut key = String::new();
         let mut parent = "files".to_owned();
-        check_dir(&dest.join(&parent))?;
         for name in parts {
             key.push('/');
             key.push_str(&name);
             if let Some(existing) = self.dirs.get(&key) {
                 parent.clone_from(existing);
-                check_dir(&dest.join(&parent))?;
+                visit(&parent, false)?;
             } else {
                 parent = self.unique(&parent, &name);
-                directory(&dest.join(&parent))?;
+                visit(&parent, true)?;
                 self.dirs.insert(key.clone(), parent.clone());
             }
         }

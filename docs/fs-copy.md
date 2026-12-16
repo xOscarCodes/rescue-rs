@@ -33,10 +33,22 @@ The output folder must not exist. Each file is published without replacing an ex
 
 The output names use ASCII letters, digits, underscores, hyphens and interior periods. Other bytes, leading or trailing dots, stream separators and Windows device names use percent escapes. Long components use a hash suffix. Paths deeper than 12 directories or longer than 160 encoded bytes before collision handling use a hashed parent directory. Files and directories that collide under ASCII case folding receive numbered suffixes. Treat the manifest's `entry.path` as a label. Use `output` to locate the actual file, without decoding escapes.
 
-After cancellation or a recovery error, already saved files can remain. An absent summary indicates an incomplete run. Start a retry in a fresh folder. The manifests here describe filesystem records and use a different schema from the carving manifests checked by `rescue verify`.
+After cancellation or a recovery error, already saved files can remain. An absent summary indicates an incomplete run. Start a retry in a fresh folder.
+
+## Verify a saved tree
+
+```sh
+rescue verify saved-photos
+```
+
+Keep the folder and its parent stable while verifying. Verification runs without the source image and writes nothing. It reconstructs the expected output paths from the display names in manifest order, checks the completion totals, and hashes each expected file with SHA-256. A successful check confirms consistency with the local manifest. Anyone who can replace the manifest and summary can also change the expected results. Keep an independent trusted copy of both when authenticity matters.
+
+Missing or changed files count as failures. Unlisted files and folders count as extras. Each unlisted folder counts once and its children are never opened. The verifier rejects symlinks, Windows reparse points, nonregular files and, on Unix, files with multiple hard links. A malformed manifest or summary causes an error. Missing or inconsistent totals leave the run incomplete. The verifier limits each manifest record to 128 KiB, the summary to 16 KiB and the set of file and directory names under `files/` to one million.
 
 ## Library
 
 `rescue::filesystem::copy(image, base, destination, &options, cancel, visit)` returns a `CopySummary` and sends one `CopyRecord` per completed file to the visitor. `CopyOptions::default()` selects `/`, includes live and deleted records, and permits 100000 files and up to `u64::MAX` logical bytes. Override `path`, `deleted_only`, `max_files` or `max_bytes` as needed.
 
-Run portable tests with `cargo test --no-default-features --lib --test fs_copy`. The fixtures exercise nested and deleted entries, EWF input, quotas, cancellation, source replacement, hostile names and no-clobber publication.
+`rescue::filesystem::verify_copy(directory, cancel)` returns a `Verification` report. Check `report.ok()` for a complete tree with no failures or extra entries. The verifier checks for cancellation while parsing records, walking directories and reading file contents.
+
+Run portable tests with `cargo test --no-default-features --lib --test fs_copy`. The fixtures exercise nested and deleted entries, EWF input, quotas, cancellation, source replacement, hostile names, no-clobber publication, altered payloads, forged manifests and unexpected files.

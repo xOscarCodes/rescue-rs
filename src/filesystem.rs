@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
 mod copy;
-pub use copy::{CopyOptions, CopyRecord, CopySummary, copy};
+pub use copy::{CopyOptions, CopyRecord, CopySummary, copy, verify_copy};
 
 /// The metadata reader selected by the volume boot sector or superblock.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -23,6 +23,7 @@ pub enum Filesystem {
 /// A reachable directory entry or a surviving record. Allocation checks
 /// cannot tell if unallocated bytes were subsequently overwritten.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     pub filesystem: Filesystem,
     pub id: u64,

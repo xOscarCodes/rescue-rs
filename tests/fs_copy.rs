@@ -1,7 +1,7 @@
 //! Generated FAT12 images. All operations use ordinary files and fresh folders.
 use rescue::{
     Cancel,
-    filesystem::{CopyOptions, CopyRecord, copy},
+    filesystem::{CopyOptions, CopyRecord, copy, verify_copy},
 };
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs, io, path::Path};
@@ -165,6 +165,7 @@ fn deleted_filter_and_whole_file_quotas() -> io::Result<()> {
         );
         assert_eq!(records.len() as u64, summary.files);
         assert_eq!(read_records(&dst).len(), records.len());
+        assert!(verify_copy(&dst, &Cancel::default())?.ok());
         assert!(records.iter().all(|r| !deleted_only || r.entry.deleted));
     }
     Ok(())
@@ -204,6 +205,7 @@ fn hostile_and_colliding_names_cannot_escape_or_overwrite() -> io::Result<()> {
         |e| records.push(e),
     )?;
     assert_eq!(summary.files, 14);
+    assert!(verify_copy(&dst, &Cancel::default())?.ok());
     let mut seen = HashSet::new();
     for record in records {
         assert!(record.output.starts_with("files/"));
@@ -257,6 +259,7 @@ fn refuses_bad_selections_and_cancels_between_complete_entries() -> io::Result<(
     assert!(result.is_err());
     assert_eq!(read_records(&dst).len(), 1);
     assert!(!dst.join("summary.json").exists());
+    assert!(!verify_copy(&dst, &Cancel::default())?.ok());
     let dst = dir.path().join("cancelled");
     assert!(
         copy(
@@ -406,5 +409,164 @@ fn exact_file_selection_from_ewf_uses_logical_bytes() -> io::Result<()> {
     assert_eq!((summary.files, summary.bytes, summary.skipped), (1, 4, 0));
     assert_eq!(fs::read(dst.join("files/DOCS/NOTE.TXT"))?, b"note");
     assert_eq!(original, fs::read(src)?);
+    Ok(())
+}
+
+fn save_tree() -> io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("disk.img");
+    let dest = dir.path().join("output");
+    fs::write(&src, fixture())?;
+    copy(
+        &src,
+        BASE as u64,
+        &dest,
+        &CopyOptions::default(),
+        &Cancel::default(),
+        |_| {},
+    )?;
+    Ok((dir, dest))
+}
+
+#[test]
+fn verifier_detects_missing_changed_and_unlisted_contents_without_writes() -> io::Result<()> {
+    let (dir, dest) = save_tree()?;
+    let token = Cancel::default();
+    let before = fs::read(dest.join("manifest.jsonl"))?;
+    let summary = fs::read(dest.join("summary.json"))?;
+    let report = verify_copy(&dest, &token)?;
+    assert!(report.ok());
+    assert_eq!(report.checked, 4);
+    let note = dest.join("files/DOCS/NOTE.TXT");
+    fs::write(&note, b"aaaa")?;
+    fs::rename(
+        dest.join("files/DOCS/SUB/_LD.TXT"),
+        dir.path().join("moved"),
+    )?;
+    fs::write(dest.join("files/DOCS/SUB/spare.bin"), b"extra")?;
+    fs::create_dir(dest.join("empty"))?;
+    let report = verify_copy(&dest, &token)?;
+    assert_eq!((report.checked, report.failed, report.extra), (4, 2, 2));
+    assert!(!report.ok());
+    assert_eq!(report.examples.len(), 2);
+    assert_eq!(fs::read(note)?, b"aaaa");
+    assert_eq!(before, fs::read(dest.join("manifest.jsonl"))?);
+    assert_eq!(summary, fs::read(dest.join("summary.json"))?);
+    token.cancel();
+    assert!(verify_copy(&dest, &token).is_err());
+    Ok(())
+}
+
+#[test]
+fn rejects_forged_paths_duplicates_mixed_schemas_and_truncated_records() -> io::Result<()> {
+    let (_dir, dest) = save_tree()?;
+    let path = dest.join("manifest.jsonl");
+    let records = read_records(&dest);
+    let bad = |bytes: &[u8]| -> io::Result<()> {
+        fs::write(&path, bytes)?;
+        assert!(verify_copy(&dest, &Cancel::default()).is_err());
+        Ok(())
+    };
+    for name in [
+        "../elsewhere",
+        "files/a/../../x",
+        "/tmp/external",
+        "C:\\external",
+        "files/DOCS2/REUSED.BIN",
+        "files/DOCS/NOTE.TXT:Zone.Identifier",
+    ] {
+        let mut first = records[0].clone();
+        first["output"] = name.into();
+        bad(format!("{first}\n").as_bytes())?;
+    }
+    for (field, value) in [
+        ("path", serde_json::json!("/../try")),
+        ("recoverable", false.into()),
+        ("directory", true.into()),
+        ("unrecognized", true.into()),
+    ] {
+        let mut first = records[0].clone();
+        first["entry"][field] = value;
+        bad(format!("{first}\n").as_bytes())?;
+    }
+    let mut first = records[0].clone();
+    let e = &records[0]["entry"];
+    first["entry"] = serde_json::json!([
+        e["filesystem"],
+        e["id"],
+        e["path"],
+        e["size"],
+        false,
+        e["deleted"],
+        true
+    ]);
+    bad(format!("{first}\n").as_bytes())?;
+    let mut first = records[0].clone();
+    first["offset"] = 0.into();
+    bad(format!("{first}\n").as_bytes())?;
+    bad(format!("{0}\n{0}\n", records[0]).as_bytes())?;
+    bad(records[0].to_string().as_bytes())?;
+    bad(&vec![b' '; 200_000])?;
+    Ok(())
+}
+
+#[test]
+fn summary_is_required_and_must_describe_the_copy() -> io::Result<()> {
+    let (dir, dest) = save_tree()?;
+    let path = dest.join("summary.json");
+    let token = Cancel::default();
+    fs::rename(&path, dir.path().join("saved"))?;
+    assert!(!verify_copy(&dest, &token)?.completed);
+    fs::write(&path, b"[4,12,1,false]")?;
+    assert!(verify_copy(&dest, &token).is_err());
+    fs::write(
+        &path,
+        br#"{"files":4,"bytes":13,"skipped":1,"limited":false}"#,
+    )?;
+    assert!(!verify_copy(&dest, &token)?.completed);
+    fs::write(
+        &path,
+        br#"{"files":4,"bytes":12,"skipped":1,"limited":false,"total":5}"#,
+    )?;
+    assert!(verify_copy(&dest, &token).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_symlinked_manifests_and_does_not_follow_links_in_the_tree() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let (dir, dest) = save_tree()?;
+    let token = Cancel::default();
+    let alias = dir.path().join("alias");
+    symlink(&dest, &alias)?;
+    assert!(verify_copy(&alias.join(""), &token).is_err());
+    let outside = dir.path().join("outside");
+    let sub = dest.join("files/DOCS/SUB");
+    fs::rename(&sub, &outside)?;
+    symlink(&outside, &sub)?;
+    let note = dest.join("files/DOCS/NOTE.TXT");
+    let moved = dir.path().join("note");
+    fs::rename(&note, &moved)?;
+    symlink(&moved, &note)?;
+    let report = verify_copy(&dest, &token)?;
+    assert_eq!(report.failed, 3);
+    let manifest = dest.join("manifest.jsonl");
+    let backup = dir.path().join("manifest");
+    fs::rename(&manifest, &backup)?;
+    symlink(&backup, &manifest)?;
+    assert!(verify_copy(&dest, &token).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_linked_files_cannot_supply_hashes_or_manifests() -> io::Result<()> {
+    let (dir, dest) = save_tree()?;
+    let token = Cancel::default();
+    fs::hard_link(dest.join("files/DOCS/NOTE.TXT"), dir.path().join("same"))?;
+    assert_eq!(verify_copy(&dest, &token)?.failed, 1);
+    fs::hard_link(dest.join("manifest.jsonl"), dir.path().join("outside"))?;
+    assert!(verify_copy(&dest, &token).is_err());
     Ok(())
 }
