@@ -59,6 +59,9 @@ impl Header {
         if let Some(blocks) = opts.tar_blocking_factor {
             serde_json::to_writer(&mut strategy, &("tar_blocking_factor", blocks))?;
         }
+        if opts.fragment_pass {
+            serde_json::to_writer(&mut strategy, &"fragment_pass")?;
+        }
         if opts.mode_ext2 {
             serde_json::to_writer(&mut strategy, &("mode_ext2", opts.fragment_block_size))?;
         }

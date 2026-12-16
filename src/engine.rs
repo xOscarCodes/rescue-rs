@@ -137,6 +137,11 @@ impl Scanner {
                 "alignment must be a power of two from 512 to 65536 bytes",
             ));
         }
+        if opts.fragment_pass && (!opts.fragments || opts.alignment.is_none()) {
+            return Err(invalid(
+                "a direct fragment pass requires fragments and an aligned search",
+            ));
+        }
         if (opts.fragments || opts.mode_ext2) && !fragments::valid_block(opts.fragment_block_size) {
             return Err(invalid(
                 "fragment block size must be a power of two from 512 to 65536",
@@ -802,6 +807,55 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         Ok(fallback)
     }
 
+    fn scan_range(
+        &mut self,
+        scanner: &Scanner,
+        image: &View<'_>,
+        opts: &Options,
+        origin: u64,
+    ) -> io::Result<()> {
+        if !opts.fragment_pass {
+            return scanner.scan(image, opts, origin, self.cancel, |start, core, chunk| {
+                self.consume(start, core, chunk, scanner)
+            });
+        }
+
+        // phbf.c starts at remembered search-space boundaries. Once a file
+        // has been removed the next whole block becomes a possible start.
+        // Do not turn a missing header into a new whole-volume search.
+        let block = opts.fragment_block_size;
+        let mut chunk = Chunk::default();
+        let mut pos = 0;
+        while pos < image.len() && !self.cancel.cancelled() {
+            let size = (image.len() - pos).min(1 + scanner.overlap as u64);
+            chunk.data.resize(size as usize, 0);
+            image.read_at(pos, &mut chunk.data)?;
+            scanner.search(&mut chunk, 1, 0, self.cancel)?;
+            let (bytes, joined) = (self.stats.bytes, self.stats.fragmented);
+            self.consume(opts.offset + pos, 1, &chunk, scanner)?;
+            self.flush_pending(self.end)?;
+            pos += 1;
+            if self.cancel.cancelled() {
+                return Ok(());
+            }
+            let saved = self.stats.bytes - bytes;
+            if saved == 0 || self.stats.fragmented != joined {
+                break;
+            }
+            let advance = saved
+                .checked_next_multiple_of(block)
+                .unwrap_or(u64::MAX)
+                .saturating_sub(1)
+                .min(image.len() - pos);
+            self.stats.scanned += advance;
+            pos += advance;
+        }
+        if !self.cancel.cancelled() {
+            self.stats.scanned += image.len() - pos;
+        }
+        Ok(())
+    }
+
     fn consume(
         &mut self,
         start: u64,
@@ -1100,9 +1154,7 @@ pub(crate) fn recover(
             // PhotoRec jumps to the first byte of each remaining run (pnext.h).
             // Native free runs and ext selections retain the partition's grid.
             let origin = if imported { at } else { opts.offset };
-            scanner.scan(&run, &sub, origin, cancel, |start, core, chunk| {
-                recovery.consume(start, core, chunk, &scanner)
-            })?;
+            recovery.scan_range(&scanner, &run, &sub, origin)?;
             if cancel.cancelled() {
                 return Err(io::Error::other("cancelled"));
             }
@@ -1142,13 +1194,7 @@ pub(crate) fn recover(
         }
         result
     } else {
-        scanner.scan(
-            &selected,
-            opts,
-            opts.offset,
-            cancel,
-            |start, core, chunk| recovery.consume(start, core, chunk, &scanner),
-        )
+        recovery.scan_range(&scanner, &selected, opts, opts.offset)
     };
     if let Err(error) = result
         && !(cancel.cancelled()

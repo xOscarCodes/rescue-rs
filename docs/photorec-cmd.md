@@ -197,7 +197,7 @@ Rescue rejects wrapping sequences and never follows these pointers.
 A block can also match this pattern by chance. Rescue preserves intact
 files and tests omissions only where it can validate the reconstruction.
 PNG and Ogg require valid records and checksums. PNG also requires a valid
-pixel stream. Supported sequential JPEGs must fail entropy decoding before
+pixel stream. Supported sequential and [progressive JPEGs](progressive-jpeg.md) must fail entropy decoding before
 a new layout is considered, then decode successfully. Single-member gzip
 and classic ZIP follow the [fragment search](fragments.md) payload checks.
 ZIP needs intact local sizes, no encryption or descriptor and a STORE or

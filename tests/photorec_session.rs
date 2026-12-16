@@ -299,12 +299,13 @@ fn custom_hits_and_truncated_files_cannot_spill_across_gaps_or_eof() -> io::Resu
             }
         },
     )?;
-    use rescue::Integrity::{Estimated, Partial};
+    use rescue::Integrity::Estimated;
     assert_eq!(
         results,
         [
             (0, 512, Estimated),
-            (1, 512, Partial),
+            // SAVE_EVERYTHING skips the final BMP check and keeps the last block.
+            (1, 512, Estimated),
             (3, 512, Estimated),
             (5, 35, Estimated),
         ]
@@ -612,5 +613,34 @@ fn fragment_search_stays_inside_each_saved_run() -> io::Result<()> {
         )?;
         assert_eq!((stats.files, stats.fragmented), (count, count));
     }
+    Ok(())
+}
+
+#[test]
+fn brute_force_uses_the_original_search_space_boundaries() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let image = dir.join("image");
+    bitmap_image(&image, 12 * 512, &[1, 4, 5, 7, 9])?;
+    // Joinable addresses are still different discovery points. There is
+    // no header at 0 or 8. Sector 5 becomes eligible after recovering 4.
+    let session = saved(dir, "ext2_off_bf,inter\n0-3\n4-7\n8-8\n9-11\n")?;
+    let mut positions = vec![];
+    let stats = run(
+        &image,
+        &session,
+        512,
+        None,
+        &Options::default(),
+        &Cancel::default(),
+        |e| {
+            if let Event::Found(f) = e {
+                positions.push(f.offset / 512);
+            }
+        },
+    )?;
+    assert_eq!(positions, [4, 5, 9]);
+    assert_eq!(stats.scanned, stats.total);
+    assert_eq!(stats.skipped_unselected, 0);
     Ok(())
 }

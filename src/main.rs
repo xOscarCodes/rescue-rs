@@ -673,6 +673,7 @@ fn search(
         alignment: args.alignment,
         ext_selection: None,
         scope: None,
+        fragment_pass: false,
         mode_ext2: false,
         paranoid_no: false,
         unallocated: args.unallocated,

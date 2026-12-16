@@ -99,6 +99,10 @@ pub struct Options {
     pub unallocated: bool,
     /// Try bounded, format-validated recovery across multiple physical runs.
     pub fragments: bool,
+    /// Enter PhotoRec's explicit brute-force pass at surviving run starts.
+    /// Requires fragment search and a block grid. Ordinary fragment search
+    /// visits all matching headers.
+    pub fragment_pass: bool,
     /// Try skipping ext2/3 indirect blocks in format-validated candidates.
     /// Uses `fragment_block_size` independently of general fragment search.
     pub mode_ext2: bool,
@@ -134,6 +138,7 @@ impl Default for Options {
             tar_blocking_factor: None,
             unallocated: false,
             fragments: false,
+            fragment_pass: false,
             mode_ext2: false,
             paranoid_no: false,
             fragment_block_size: 512,

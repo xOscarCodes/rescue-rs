@@ -111,24 +111,10 @@ fn command(line: &[u8], policy: &Options) -> io::Result<(Command, Option<u64>)> 
         policy.signature_file.clone(),
     )?
     .with_scan_buffers(policy.threads, policy.chunk_size)?;
-    match pass {
-        "find_offset" if cursor.is_none() => (),
-        "ext2_on"
-        | "ext2_off"
-        | "ext2_on_bf"
-        | "ext2_off_bf"
-        | "ext2_on_save_everything"
-        | "ext2_off_save_everything" => {
-            cmd.options.mode_ext2 = pass.starts_with("ext2_on");
-            if pass.ends_with("_bf") {
-                cmd.options.fragments = true;
-            } else if pass.ends_with("_save_everything") {
-                cmd.options.fragments = false;
-                cmd.options.partial = true;
-            }
-        }
-        _ => return Err(invalid("unsupported PhotoRec session pass or cursor")),
+    if pass == "find_offset" && cursor.is_some() {
+        return Err(invalid("invalid PhotoRec discovery pass cursor"));
     }
+    photorec_cmd::select_pass(&mut cmd, pass)?;
     Ok((cmd, cursor))
 }
 
@@ -138,6 +124,7 @@ fn ranges(
     sector: u64,
     block: u64,
     cursor: Option<u64>,
+    keep_starts: bool,
     cancel: &Cancel,
 ) -> io::Result<Vec<Fragment>> {
     let overflow = || invalid("PhotoRec session sector overflow");
@@ -179,7 +166,8 @@ fn ranges(
         }
         // C can split a contiguous region at a remembered file header.
         // Preserve a shifted grid when the following row starts off-grid.
-        if let Some(prev) = result.last_mut()
+        if !keep_starts
+            && let Some(prev) = result.last_mut()
             && prev.offset + prev.size == offset
             && prev.size.is_multiple_of(block)
         {
@@ -222,6 +210,7 @@ pub fn run(
         || policy.partial
         || policy.extended
         || policy.fragments
+        || policy.fragment_pass
         || policy.mode_ext2
         || policy.scope.is_some()
         || policy.paranoid_no
@@ -245,7 +234,15 @@ pub fn run(
     let part = disk::choose_in(&snapshot, sector_size, arch, cmd.partition, cancel)?;
     let sector = u64::from(sector_size);
     let block = cmd.block_size.unwrap_or(sector);
-    let targets = ranges(text, &part, sector, block, cursor, cancel)?;
+    let targets = ranges(
+        text,
+        &part,
+        sector,
+        block,
+        cursor,
+        cmd.options.fragment_pass,
+        cancel,
+    )?;
     let opts = Options {
         offset: part.offset,
         length: Some(part.size),

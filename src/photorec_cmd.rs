@@ -41,7 +41,7 @@ pub struct Command {
     pub lowmem: bool,
     /// Use a fixed search grid without an interactive prompt.
     pub expert: bool,
-    /// Start directly in an ext2_on or ext2_off recovery pass.
+    /// Start directly in an ext2_on or ext2_off recovery pass or a variant.
     pub direct_pass: bool,
     /// Absolute sector following search or the pass name.
     pub start_sector: Option<u64>,
@@ -268,10 +268,51 @@ fn options(words: &mut &[&str], cmd: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
-fn search(mut tail: &[&str], cmd: &mut Command) -> io::Result<()> {
-    if let [pass @ ("status=ext2_on" | "status=ext2_off"), rest @ ..] = tail {
+/// Shared by explicit scripts and imported saves. PhotoRec's SAVE_EVERYTHING
+/// passes skip the final check even when the preceding options say paranoid.
+pub(crate) fn select_pass(cmd: &mut Command, name: &str) -> io::Result<()> {
+    if name == "find_offset" {
+        // With a supplied block size this is PhotoRec's normal grid setup.
+        // Otherwise the script uses sector alignment as a conservative floor.
         cmd.direct_pass = true;
-        cmd.options.mode_ext2 = *pass == "status=ext2_on";
+        return Ok(());
+    }
+    let (mode_ext2, suffix) = if let Some(suffix) = name.strip_prefix("ext2_on") {
+        (true, suffix)
+    } else if let Some(suffix) = name.strip_prefix("ext2_off") {
+        (false, suffix)
+    } else {
+        return Err(invalid("unsupported PhotoRec search pass"));
+    };
+    cmd.direct_pass = true;
+    cmd.options.mode_ext2 = mode_ext2;
+    match suffix {
+        "" => (),
+        "_bf" => {
+            cmd.options.fragments = true;
+            cmd.options.fragment_pass = true;
+            cmd.options.paranoid_no = false;
+        }
+        "_save_everything" => {
+            cmd.options.fragments = false;
+            cmd.options.partial = true;
+            cmd.options.paranoid_no = true;
+        }
+        _ => return Err(invalid("unsupported PhotoRec search pass")),
+    }
+    Ok(())
+}
+
+fn search(mut tail: &[&str], cmd: &mut Command) -> io::Result<()> {
+    if let [pass, rest @ ..] = tail
+        && let Some(name) = pass.strip_prefix("status=")
+    {
+        select_pass(cmd, name)?;
+        if cmd.options.fragment_pass && !rest.is_empty() {
+            return Err(invalid(
+                "a PhotoRec brute-force pass uses range starts, not a search sector",
+            ));
+        }
         tail = rest;
     }
     if tail.is_empty() {
@@ -631,9 +672,9 @@ mod tests {
             "search,status=ext2_off,",
             "search,status=ext2_off,1,inter",
             "search,status=ext2_on_bf,1",
-            "search,status=ext2_off_save_everything,1",
+            "search,status=ext2_off_save_everything_extra,1",
             "search,status=unformat",
-            "search,status=find_offset",
+            "search,status=find_offset_extra",
             "search,18446744073709551616",
             "blocksize,512,search,+1",
             "blocksize,512,freespace,search,0",

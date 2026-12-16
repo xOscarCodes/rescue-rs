@@ -891,3 +891,54 @@ fn paranoid_no_preserves_caps_identification_and_replay_settings() -> std::io::R
     assert_eq!(fs::read(src)?, &bytes[4096..]);
     Ok(())
 }
+
+fn compare_pass_starts(reference: bool) {
+    let mut image = grid_fixture();
+    for (pass, begin, length) in [
+        ("find_offset", 0, 198),
+        ("find_offset,16", 16, 198),
+        ("ext2_on_save_everything", 0, 512),
+        ("ext2_off_save_everything,16", 16, 512),
+    ] {
+        let script = format!(
+            "partition_none,fileopt,everything,disable,bmp,enable,blocksize,512,wholespace,search,status={pass}"
+        );
+        let expected = [1, 8, 9, 16, 24, 512, 513, 1024]
+            .into_iter()
+            .filter(|&n| n >= begin)
+            .map(|n| &image[n * 512..n * 512 + length])
+            .collect();
+        compare_files(&image, &script, expected, reference);
+    }
+
+    // The first bitmap is not on a run boundary. Adding a bitmap at the
+    // beginning lets the direct BF pass visit the adjacent one, then stop.
+    for first in [false, true] {
+        if first {
+            image[..512].fill(0);
+            image[..198].copy_from_slice(&ext_cmd::bmp());
+        }
+        for mode in ["on", "off"] {
+            let script = format!(
+                "partition_none,fileopt,everything,disable,bmp,enable,blocksize,512,wholespace,search,status=ext2_{mode}_bf"
+            );
+            let expected = if first {
+                vec![&image[512..710], &image[..198]]
+            } else {
+                vec![]
+            };
+            compare_files(&image, &script, expected, reference);
+        }
+    }
+}
+
+#[test]
+fn explicit_passes_use_remainder_starts_and_whole_block_estimates() {
+    compare_pass_starts(false);
+}
+
+#[test]
+#[ignore = "requires pinned PhotoRec"]
+fn compare_photorec_pass_starts() {
+    compare_pass_starts(true);
+}
