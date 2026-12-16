@@ -7,9 +7,20 @@ use crate::{Extent, Integrity, Signature, View};
 use std::io;
 
 mod additional;
+mod records;
+mod registered;
+mod streams;
 mod video;
 
 type Probe = io::Result<Option<Extent>>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Grid {
+    pub block: u32,
+    // psearchn.c clears the lookbehind after a successful recovery, even
+    // when this candidate's first block ended the preceding file.
+    pub reset_previous: bool,
+}
 
 pub(crate) fn handles(sig: &Signature) -> bool {
     discovery_handles(sig, true)
@@ -17,7 +28,7 @@ pub(crate) fn handles(sig: &Signature) -> bool {
 
 // Keep the original discovery filters for scans with final validation.
 pub(crate) fn discovery_handles(sig: &Signature, blocks: bool) -> bool {
-    if blocks && sig.structured && additional::handles(sig) {
+    if blocks && sig.structured && (additional::handles(sig) || registered::handles(sig)) {
         return true;
     }
     sig.structured
@@ -66,12 +77,17 @@ enum Check {
     Midi,
     Flac,
     Photoshop(bool),
+    Marker(&'static [u8]),
+    Amr,
+    Caf,
+    WavPack,
+    Records(records::Layout, u64),
 }
 pub(crate) use video::mov_continuation;
 
 // All reads are bounded by both the current free run and the estimate cap.
 // Defer data checks until the scanner supplies the next accepted start.
-pub(crate) fn probe(sig: &Signature, v: &View<'_>, block: Option<u32>) -> Probe {
+pub(crate) fn probe(sig: &Signature, v: &View<'_>, grid: Option<Grid>) -> Probe {
     use Check::*;
     // These permissive readers already implement the same header and
     // minimum length tests, with no streaming or final file checks.
@@ -84,7 +100,8 @@ pub(crate) fn probe(sig: &Signature, v: &View<'_>, block: Option<u32>) -> Probe 
     let mut r = Reader::new(v);
     let len = r.len;
     let window = match sig.key.as_str() {
-        "mp4" | "tif" | "doc" | "mkv" => CHUNK,
+        "mp4" | "tif" | "doc" | "mkv" | "ape" | "asf" | "lnk" => CHUNK,
+        "myo" => 2516,
         _ => BLOCK,
     };
     // The ISO registration and its fields are relative to sector 16.
@@ -221,13 +238,19 @@ pub(crate) fn probe(sig: &Signature, v: &View<'_>, block: Option<u32>) -> Probe 
             };
             (ext, UntilNext)
         }
-        key => match additional::header(key, h) {
+        key => match additional::header(key, h).or_else(|| registered::header(sig, h, len)) {
             Some(result) => result,
             None => return Ok(None),
         },
     };
+    let extension = if extension == "e01" {
+        registered::segment(le16(r.bytes(9, 2)?))
+    } else {
+        extension.into()
+    };
     let mut size = len as u64;
-    if let Some(block) = block {
+    if let Some(grid) = grid {
+        let block = grid.block;
         let stop = match check {
             Size(n) => n,
             UntilNext => size,
@@ -241,6 +264,11 @@ pub(crate) fn probe(sig: &Signature, v: &View<'_>, block: Option<u32>) -> Probe 
             Midi => additional::midi(&mut r)?,
             Flac => r.flac()? as u64,
             Photoshop(large) => additional::photoshop(&mut r, large)?,
+            Marker(bytes) => streams::marker(&mut r, bytes, grid)?,
+            Amr => streams::amr(&mut r, grid)?,
+            Caf => streams::caf(&mut r, grid)?,
+            WavPack => streams::wavpack(&mut r, grid)?,
+            Records(layout, pos) => layout.scan(&mut r, pos, grid)?,
         };
         // Only a DC_ERROR discards the written blocks. Keep the last block
         // on DC_STOP, without padding beyond the selected bytes.
@@ -251,7 +279,7 @@ pub(crate) fn probe(sig: &Signature, v: &View<'_>, block: Option<u32>) -> Probe 
     }
     Ok(Some(Extent {
         size,
-        extension: extension.into(),
+        extension,
         integrity: Integrity::Estimated,
     }))
 }
@@ -472,6 +500,11 @@ mod tests {
     use crate::{Cancel, Options, catalog, compat::LIMIT};
     use std::{io::Write, sync::atomic::AtomicU64};
 
+    const GRID: Option<Grid> = Some(Grid {
+        block: 512,
+        reset_previous: false,
+    });
+
     fn signature(key: &str) -> Signature {
         catalog::signatures(&Options::default())
             .unwrap()
@@ -498,12 +531,12 @@ mod tests {
         let budget = AtomicU64::new(BLOCK as u64);
         let limited = view.clone().with_probe_budget(&budget);
         assert!(probe(&sig, &limited, None)?.is_some());
-        assert!(probe(&sig, &limited, Some(512)).is_err());
-        let extent = probe(&sig, &view, Some(512))?.unwrap();
+        assert!(probe(&sig, &limited, GRID).is_err());
+        let extent = probe(&sig, &view, GRID)?.unwrap();
         assert_eq!(extent.size, (CHUNK + 512) as u64);
         assert_eq!(extent.integrity, Integrity::Estimated);
         cancel.cancel();
-        assert!(probe(&sig, &view, Some(512)).is_err());
+        assert!(probe(&sig, &view, GRID).is_err());
         Ok(())
     }
 
@@ -532,17 +565,14 @@ mod tests {
             assert!(probe(&sig, &full, None)?.is_none(), "{key}");
             for len in 0..sig.magic.len() {
                 let short = View::new(&file, 0, len as u64, &cancel)?;
-                assert!(probe(&sig, &short, Some(512))?.is_none(), "{key}");
+                assert!(probe(&sig, &short, GRID)?.is_none(), "{key}");
             }
         }
         let mut file = tempfile::tempfile()?;
         file.write_all(b"%PDF-1.6")?;
         file.set_len(LIMIT + 512)?;
         let view = View::new(&file, 0, file.metadata()?.len(), &cancel)?;
-        assert_eq!(
-            probe(&signature("pdf"), &view, Some(512))?.unwrap().size,
-            LIMIT
-        );
+        assert_eq!(probe(&signature("pdf"), &view, GRID)?.unwrap().size, LIMIT);
         Ok(())
     }
 }

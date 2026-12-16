@@ -457,7 +457,10 @@ pub(crate) fn discover_grid(
 enum EstimateReader {
     Native,
     Compatibility,
-    PhotoRecBlocks { next_atom: u64, reset_tar: bool },
+    PhotoRecBlocks {
+        next_atom: u64,
+        reset_previous: bool,
+    },
 }
 struct Recheck {
     signature: Signature,
@@ -603,11 +606,16 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                     EstimateReader::Compatibility => compat::probe(sig, &view),
                     // Only now is the next accepted header known. Streaming
                     // checks must not reject a file based on later blocks.
-                    EstimateReader::PhotoRecBlocks { .. } => compat::paranoid_no::probe(
-                        sig,
-                        &view,
-                        Some(self.opts.alignment.unwrap_or(512)),
-                    ),
+                    EstimateReader::PhotoRecBlocks { reset_previous, .. } => {
+                        compat::paranoid_no::probe(
+                            sig,
+                            &view,
+                            Some(compat::paranoid_no::Grid {
+                                block: self.opts.alignment.unwrap_or(512),
+                                reset_previous,
+                            }),
+                        )
+                    }
                 };
                 tail.extent.size = match result {
                     Ok(Some(mut e)) if e.size <= view.len() => {
@@ -696,7 +704,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 && matches!(
                     reader,
                     EstimateReader::PhotoRecBlocks {
-                        reset_tar: true,
+                        reset_previous: true,
                         ..
                     }
                 ))
@@ -860,7 +868,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                                 reader: if blocks {
                                     EstimateReader::PhotoRecBlocks {
                                         next_atom: 0,
-                                        reset_tar: false,
+                                        reset_previous: false,
                                     }
                                 } else if compatibility_reader {
                                     EstimateReader::Compatibility
@@ -1000,10 +1008,9 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             if let Some(c) = &mut candidate {
                 if self.flush_pending(offset)?
                     && let Some(check) = &mut c.recheck
-                    && check.signature.key == "tar"
-                    && let EstimateReader::PhotoRecBlocks { reset_tar, .. } = &mut check.reader
+                    && let EstimateReader::PhotoRecBlocks { reset_previous, .. } = &mut check.reader
                 {
-                    *reset_tar = true;
+                    *reset_previous = true;
                 }
                 if self.cancel.cancelled() {
                     return Ok(());
