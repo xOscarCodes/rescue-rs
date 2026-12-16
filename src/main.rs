@@ -1,1 +1,441 @@
-fn main() {}
+#![forbid(unsafe_code)]
+use clap::{Args, Parser, Subcommand};
+use indicatif::{ProgressBar, ProgressStyle};
+use rescue::{Cancel, Event, Options, ai, disk, fat};
+use serde::Serialize;
+use serde_json::json;
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+/// Analyze read-only disk images. Always choose new destinations on separate storage.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    /// Emit JSON (JSON Lines for scan, recover and deleted).
+    #[arg(long, global = true)]
+    json: bool,
+    /// Suppress progress, including JSON progress events.
+    #[arg(long, global = true)]
+    quiet: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Args)]
+struct Destination {
+    /// New destination. Existing files and directories are never overwritten.
+    #[arg(short, long)]
+    output: PathBuf,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Find files without writing them.
+    Scan(Search),
+    /// Save files and their manifest to a new directory.
+    Recover {
+        #[command(flatten)]
+        search: Search,
+        #[command(flatten)]
+        dst: Destination,
+    },
+    /// Check recovered files against the manifest and flag unexpected files.
+    Verify { dir: PathBuf },
+    /// List supported format families.
+    Formats {
+        /// Include extra signatures.
+        #[arg(long)]
+        extended: bool,
+    },
+    /// Train a local classifier from at least two labeled sample folders.
+    Train {
+        samples: PathBuf,
+        #[command(flatten)]
+        dst: Destination,
+    },
+    /// Read partition tables and filesystem hints.
+    Inspect {
+        image: PathBuf,
+        /// Logical sector size in bytes.
+        #[arg(long, default_value_t = 512)]
+        sector_size: u32,
+        /// Search for filesystem traces beyond partition table entries.
+        #[arg(long)]
+        deep: bool,
+    },
+    /// Copy an exact byte range to a new file and report SHA-256.
+    Export {
+        image: PathBuf,
+        #[command(flatten)]
+        dst: Destination,
+        /// Absolute starting byte.
+        #[arg(long)]
+        offset: u64,
+        /// Number of bytes.
+        #[arg(long)]
+        length: u64,
+    },
+    /// Restore primary GPT from a validated backup in a new image copy.
+    RepairGpt {
+        image: PathBuf,
+        #[command(flatten)]
+        dst: Destination,
+        /// Logical sector size in bytes.
+        #[arg(long, default_value_t = 512)]
+        sector_size: u32,
+    },
+    /// List deleted FAT12/16/32 root entries. Contiguous free space is advisory.
+    Deleted(Volume),
+    /// Copy a deleted FAT12/16/32 root file. Assumes contiguous free clusters.
+    ///
+    /// Clusters may have been reused. Validate the recovered contents independently.
+    Undelete {
+        #[command(flatten)]
+        volume: Volume,
+        /// Absolute directory entry byte address from deleted.
+        #[arg(long)]
+        entry: u64,
+        #[command(flatten)]
+        dst: Destination,
+    },
+}
+
+#[derive(Args)]
+struct Volume {
+    image: PathBuf,
+    /// FAT volume start in bytes.
+    #[arg(long, default_value_t = 0)]
+    offset: u64,
+}
+
+#[derive(Args)]
+struct Search {
+    image: PathBuf,
+    /// Absolute start in bytes.
+    #[arg(long, default_value_t = 0)]
+    offset: u64,
+    /// Bytes to scan (default through end of image).
+    #[arg(long)]
+    length: Option<u64>,
+    /// Parallel scanner workers (1 to 32).
+    #[arg(long, default_value_t=Options::default().threads)]
+    threads: usize,
+    /// Scan chunk size in bytes.
+    #[arg(long, default_value_t=Options::default().chunk_size)]
+    chunk_size: usize,
+    /// Maximum bytes per recovered file.
+    #[arg(long, default_value_t=Options::default().max_file_size)]
+    max_file_size: u64,
+    /// Maximum file count.
+    #[arg(long, default_value_t=Options::default().max_files)]
+    max_files: u64,
+    /// Maximum total recovered bytes.
+    #[arg(long, default_value_t=Options::default().max_output_bytes)]
+    max_output_bytes: u64,
+    /// Comma-separated format families, e.g. jpg,png (default all enabled).
+    #[arg(long, value_delimiter = ',')]
+    formats: Vec<String>,
+    /// Include hits inside other files.
+    #[arg(long)]
+    embedded: bool,
+    /// Include incomplete files when supported.
+    #[arg(long)]
+    partial: bool,
+    /// Enable extra signatures with estimated boundaries.
+    #[arg(long)]
+    extended: bool,
+    /// Classify findings with a local model from train.
+    #[arg(long)]
+    ai_model: Option<PathBuf>,
+    /// Add PhotoRec .sig subset signatures (estimates only).
+    #[arg(long)]
+    signature_file: Option<PathBuf>,
+}
+
+fn line(out: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, value)?;
+    writeln!(out)
+}
+
+fn search(
+    out: &mut impl Write,
+    args: Search,
+    dst: Option<&Path>,
+    json: bool,
+    quiet: bool,
+    cancel: &Cancel,
+) -> io::Result<()> {
+    let opts = Options {
+        offset: args.offset,
+        length: args.length,
+        threads: args.threads,
+        chunk_size: args.chunk_size,
+        max_file_size: args.max_file_size,
+        max_files: args.max_files,
+        max_output_bytes: args.max_output_bytes,
+        formats: args.formats,
+        embedded: args.embedded,
+        partial: args.partial,
+        extended: args.extended,
+        ai_model: args.ai_model,
+        signature_file: args.signature_file,
+    };
+    let bar = if quiet || json {
+        ProgressBar::hidden()
+    } else {
+        ProgressBar::new(0).with_style(
+            ProgressStyle::with_template("{bytes}/{total_bytes} {bytes_per_sec} {msg}").unwrap(),
+        )
+    };
+    let mut written = Ok(());
+    let result = rescue::run(&args.image, dst, &opts, cancel, |event| {
+        if written.is_err() {
+            return;
+        }
+        written = match &event {
+            Event::Progress(_) if quiet => Ok(()),
+            _ if json => line(out, &event),
+            Event::Progress(s) => {
+                bar.set_length(s.total);
+                bar.set_position(s.scanned);
+                bar.set_message(format!(
+                    "{} files, {} bytes found, {} bytes in flight",
+                    s.files, s.bytes, s.in_flight_bytes
+                ));
+                Ok(())
+            }
+            Event::Found(f) => bar.suspend(|| {
+                writeln!(
+                    out,
+                    "{}\t{} bytes\t{}\t{:?}\t{}\t{}\t{}",
+                    f.offset,
+                    f.size,
+                    f.extension,
+                    f.integrity,
+                    f.filename.as_deref().unwrap_or("-"),
+                    f.sha256.as_deref().unwrap_or("-"),
+                    f.prediction
+                        .as_ref()
+                        .map(|p| format!("{:?} ({:.3})", p.label, p.similarity))
+                        .unwrap_or_default()
+                )
+            }),
+        };
+        if written.is_err() {
+            cancel.cancel();
+        }
+    });
+    bar.finish_and_clear();
+    written?;
+    let s = result?;
+    if json {
+        line(out, &json!({"event":"summary","data":s}))
+    } else {
+        writeln!(
+            out,
+            "Scanned {}/{} bytes in {} ms, {} candidates, {} rejected, {} files ({} bytes){}",
+            s.scanned,
+            s.total,
+            s.elapsed_ms,
+            s.candidates,
+            s.rejected,
+            s.files,
+            s.bytes,
+            if s.cancelled { " [cancelled]" } else { "" }
+        )
+    }
+}
+
+fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
+    use Command::*;
+    let Cli {
+        command,
+        json,
+        quiet,
+    } = cli;
+    match command {
+        Scan(args) => search(out, args, None, json, quiet, cancel)?,
+        Recover { search: args, dst } => search(out, args, Some(&dst.output), json, quiet, cancel)?,
+        Verify { dir } => {
+            let v = rescue::verify(&dir)?;
+            if json {
+                line(out, &v)?;
+            } else {
+                writeln!(
+                    out,
+                    "{} checked, {} failed, {} extra, completed = {}",
+                    v.checked, v.failed, v.extra, v.completed
+                )?;
+                for e in &v.examples {
+                    writeln!(out, "{e:?}")?;
+                }
+            }
+            if !v.ok() {
+                return Err(io::Error::other("verification failed"));
+            }
+        }
+        Formats { extended } => {
+            let list = rescue::supported_formats(extended);
+            if json {
+                line(out, &list)?;
+            } else {
+                for f in list {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}",
+                        f.extension,
+                        if f.structured {
+                            "structured"
+                        } else {
+                            "estimated"
+                        },
+                        f.description
+                    )?;
+                }
+            }
+        }
+        Train { samples, dst } => {
+            let classes = ai::train(&samples, &dst.output)?;
+            if json {
+                line(out, &json!({"classes":classes}))?;
+            } else {
+                writeln!(out, "Trained {classes} classes")?;
+            }
+        }
+        Inspect {
+            image,
+            sector_size,
+            deep,
+        } => {
+            let l = disk::inspect(&image, sector_size, deep, cancel)?;
+            if json {
+                line(out, &l)?;
+            } else {
+                writeln!(
+                    out,
+                    "{}  {} bytes  {} bytes/sector",
+                    l.scheme, l.size, l.sector_size
+                )?;
+                writeln!(out, "Offset\tBytes\tKind\tFilesystem\tSource\tName")?;
+                for p in l.partitions {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}\t{}\t{}\t{:?}",
+                        p.offset,
+                        p.size,
+                        p.kind,
+                        p.filesystem.as_deref().unwrap_or("-"),
+                        p.source,
+                        p.name
+                    )?;
+                }
+                for w in l.warnings {
+                    writeln!(out, "Warning: {w}")?;
+                }
+            }
+        }
+        RepairGpt {
+            image,
+            dst,
+            sector_size,
+        } => {
+            disk::repair_gpt(&image, &dst.output, sector_size, cancel)?;
+            if json {
+                line(out, &json!({"repaired":true}))?;
+            } else {
+                writeln!(out, "Wrote repaired copy")?;
+            }
+        }
+        Deleted(v) => {
+            if !json {
+                writeln!(
+                    out,
+                    "Entry\tOffset\tBytes\tContiguous free (advisory)\tName"
+                )?;
+            }
+            let mut written = Ok(());
+            let result = fat::deleted(&v.image, v.offset, cancel, |d| {
+                if written.is_err() {
+                    return;
+                }
+                written = if json {
+                    line(out, &d)
+                } else {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}\t{}\t{:?}",
+                        d.entry, d.offset, d.size, d.contiguous_free, d.name
+                    )
+                };
+                if written.is_err() {
+                    cancel.cancel();
+                }
+            });
+            written?;
+            result?;
+        }
+        Export {
+            image,
+            dst,
+            offset,
+            length,
+        } => digest(
+            out,
+            json,
+            disk::export(&image, &dst.output, offset, length, cancel)?,
+        )?,
+        Undelete {
+            volume: v,
+            entry,
+            dst,
+        } => digest(
+            out,
+            json,
+            fat::undelete(&v.image, v.offset, entry, &dst.output, cancel)?,
+        )?,
+    }
+    Ok(())
+}
+
+fn digest(out: &mut impl Write, json: bool, hash: String) -> io::Result<()> {
+    if json {
+        line(out, &json!({"sha256":hash}))
+    } else {
+        writeln!(out, "SHA-256 {hash}")
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let cancel = Cancel::default();
+    let signal = cancel.clone();
+    if matches!(
+        cli.command,
+        Command::Scan(_)
+            | Command::Recover { .. }
+            | Command::Deleted(_)
+            | Command::Undelete { .. }
+            | Command::Inspect { .. }
+            | Command::RepairGpt { .. }
+            | Command::Export { .. }
+    ) && let Err(e) = ctrlc::set_handler(move || signal.cancel())
+    {
+        eprintln!("Cannot install interrupt handler: {e}");
+        return ExitCode::FAILURE;
+    }
+    let mut out = io::stdout().lock();
+    match execute(cli, &cancel, &mut out).and_then(|_| out.flush()) {
+        Err(e) if !cancel.cancelled() || e.kind() == io::ErrorKind::BrokenPipe => {
+            eprintln!("rescue: {e}");
+            ExitCode::FAILURE
+        }
+        _ if cancel.cancelled() => {
+            eprintln!("Cancelled");
+            ExitCode::from(130)
+        }
+        _ => ExitCode::SUCCESS,
+    }
+}
