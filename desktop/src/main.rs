@@ -57,6 +57,7 @@ struct Session {
     parent: Option<PathBuf>,
     model: Option<PathBuf>,
     layout: Option<disk::Layout>,
+    scopes: Vec<disk::ScanScope>,
     browser: Option<browse::Browser>,
     copy_output: Option<PathBuf>,
     running: Option<Cancel>,
@@ -77,6 +78,7 @@ impl Session {
     fn select_image(&mut self, path: PathBuf) {
         self.image = Some(path);
         self.layout = None;
+        self.scopes.clear();
         self.browser = None;
         self.copy_output = None;
         self.report = Report::default();
@@ -123,11 +125,15 @@ impl Workspace {
         let image = {
             let mut s = self.lock();
             s.layout = None;
+            s.scopes.clear();
             s.browser = None;
             s.image.clone().ok_or("Choose an image first.")?
         };
-        let layout = disk::inspect(&image, sector, deep, &cancel).map_err(|e| e.to_string())?;
-        self.lock().layout = Some(layout.clone());
+        let (layout, scopes) =
+            disk::inspect_scoped(&image, sector, deep, &cancel).map_err(|e| e.to_string())?;
+        let mut state = self.lock();
+        state.layout = Some(layout.clone());
+        state.scopes = scopes;
         Ok(layout)
     }
 
@@ -185,6 +191,15 @@ impl Settings {
         Ok(Options {
             offset,
             length,
+            scope: self
+                .partition
+                .map(|index| {
+                    s.scopes
+                        .get(index)
+                        .cloned()
+                        .ok_or("Inspect the source and select a partition again.")
+                })
+                .transpose()?,
             formats: self.formats.clone(),
             fragments: self.fragments,
             fragment_block_size: self.fragment_block_size,
@@ -501,30 +516,21 @@ mod tests {
         let image = root.path().join("fixture.img");
         let gif =
             b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
-        let data = gif.repeat(2);
+        let mut data = vec![0; 1024];
+        data[..gif.len()].copy_from_slice(gif);
+        data[512..512 + gif.len()].copy_from_slice(gif);
+        data[510..512].copy_from_slice(&[0x55, 0xaa]);
+        data[450] = 0x83;
+        data[454] = 1;
+        data[458] = 1;
         std::fs::write(&image, &data).unwrap();
         let ws = Workspace::default();
         {
             let mut s = ws.lock();
             s.image = Some(image.clone());
             s.parent = Some(root.path().into());
-            s.layout = Some(disk::Layout {
-                geometry: None,
-                scheme: "test".into(),
-                size: data.len() as u64,
-                sector_size: 512,
-                warnings: vec![],
-                partitions: vec![disk::Partition {
-                    order: None,
-                    offset: gif.len() as u64,
-                    size: gif.len() as u64,
-                    filesystem: None,
-                    name: String::new(),
-                    kind: String::new(),
-                    source: String::new(),
-                }],
-            });
         }
+        ws.inspect(512, false, Cancel::default()).unwrap();
         let mut config = settings();
         config.partition = Some(1);
         assert!(config.options(&ws.lock()).is_err());
@@ -532,7 +538,7 @@ mod tests {
         let result = ws.recover(config, Cancel::default()).unwrap();
         assert_eq!(result.error, None);
         assert_eq!(result.stats.files, 1);
-        assert_eq!(result.recent[0].offset, gif.len() as u64);
+        assert_eq!(result.recent[0].offset, 512);
         let output = result.output.unwrap();
         assert!(rescue::verify(&output).unwrap().ok());
         std::fs::write(

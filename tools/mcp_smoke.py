@@ -45,6 +45,15 @@ async def test(executable, source, out, write):
         select = "partition_none,fileopt,everything,disable,png,enable,search"
         scan = await call("scan", image="original.dd", photorec_cmd=select)
         assert scan["total_records"] == 1 and scan["records"][0]["extension"] == "png"
+        session = source / "saved.ses"
+        session.write_bytes(("#1\n../ignored path.img partition_none,255,blocksize,512,fileopt,everything,"
+                             "disable,png,enable,options,paranoid,keep_corrupted_file_no,"
+                             "wholespace,search,status=ext2_off,inter\n0-32767\n").encode() + bytes(40960))
+        request = dict(image="original.dd", photorec_session=session.name, sector_size=512)
+        resumed = await call("scan", **request)
+        assert resumed["records"] == scan["records"]
+        await call("scan", expected=False, image="original.dd", photorec_session="../outside")
+        await call("scan", expected=False, **request, photorec_cmd=select)
         await call("scan", expected=False, image="../original.dd")
         await call("scan", expected=False, image="original.dd", output="ignored")
         if not write:
@@ -57,6 +66,9 @@ async def test(executable, source, out, write):
             assert not list(out.iterdir())
         else:
             await call("recover", expected=False, image="original.dd", output="../outside")
+            imported = await call("recover", **request, output="imported")
+            assert imported["total_records"] == 1
+            assert (await call("verify", dir="@output/imported"))["records"][0]["completed"]
             script = "partition_none,advanced,copy"
             await call("testdisk_copy", expected=False, image="original.dd", script=script,
                        output="slot.dd", max_output_bytes=7)

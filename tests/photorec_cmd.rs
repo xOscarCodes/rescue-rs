@@ -789,6 +789,11 @@ fn compare_paranoid_no(reference: bool) {
     let mut ogg = b"OggS\0\x02".to_vec();
     ogg.resize(26, 0);
     ogg.extend([1, 202]);
+    cases.push((ogg.clone(), 230 + 283));
+    // PhotoRec also accepts a standalone page without Beginning Of Stream.
+    // A preceding non-Ogg file ensures this is a separate candidate.
+    cases.push((png.into(), 65));
+    ogg[5] = 0;
     cases.push((ogg, 230 + 283));
     let mut zip = b"PK\x03\x04\x14".to_vec();
     zip.resize(26, 0);

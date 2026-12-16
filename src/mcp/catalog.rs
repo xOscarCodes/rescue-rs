@@ -70,9 +70,8 @@ fn classify(arg: &clap::Arg) -> Kind {
         return Kind::Flag;
     }
     match arg.get_id().as_str() {
-        "backup" | "image" | "source" | "ai_model" | "signature_file" | "external_journal" => {
-            Kind::Input
-        }
+        "backup" | "image" | "source" | "ai_model" | "signature_file" | "external_journal"
+        | "photorec_session" => Kind::Input,
         "disk" => Kind::Disk,
         "dir" | "samples" | "continue_from" => Kind::Dir,
         "output" => Kind::Output,

@@ -53,6 +53,9 @@ impl Header {
         if opts.photorec_compat {
             serde_json::to_writer(&mut strategy, &"photorec_compat")?;
         }
+        if let Some(scope) = &opts.scope {
+            serde_json::to_writer(&mut strategy, &("scope", scope.offset, scope.size))?;
+        }
         if let Some(blocks) = opts.tar_blocking_factor {
             serde_json::to_writer(&mut strategy, &("tar_blocking_factor", blocks))?;
         }

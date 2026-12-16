@@ -108,8 +108,10 @@ impl Scanner {
         } else {
             opts.extended as usize
         }];
-        let standard =
-            opts.formats.is_empty() && opts.signature_file.is_none() && opts.alignment.is_none();
+        let standard = !opts.paranoid_no
+            && opts.formats.is_empty()
+            && opts.signature_file.is_none()
+            && opts.alignment.is_none();
         if standard && let Some(scanner) = cache.get() {
             Self::validate_options(opts, scanner.overlap)?;
             return Ok(scanner.clone());
@@ -939,6 +941,17 @@ pub(crate) fn recover(
         return Err(invalid("requested range exceeds image size"));
     }
     let end = opts.offset + total;
+    if let Some(scope) = &opts.scope {
+        scope.check(&snapshot, opts.offset, end, opts.unallocated)?;
+        if (matches!(selection, Selection::Ext(groups, inodes) if !groups.is_empty() || !inodes.is_empty())
+            || opts.ext_selection.is_some())
+            && opts.offset != scope.offset
+        {
+            return Err(invalid(
+                "ext targets must use the start of the selected volume",
+            ));
+        }
+    }
     let (groups, inodes, session) = match selection {
         Selection::Ext(groups, inodes) => (groups, inodes, None),
         Selection::PhotoRec(ranges) => {
@@ -962,7 +975,12 @@ pub(crate) fn recover(
         let (groups, inodes) = selection.targets();
         (groups, inodes, opts.length)
     } else {
-        (groups, inodes, None)
+        let bounded = opts
+            .scope
+            .as_ref()
+            .filter(|_| !groups.is_empty() || !inodes.is_empty())
+            .map(|scope| scope.size);
+        (groups, inodes, bounded)
     };
     let imported = session.is_some();
     let targets = if let Some(ranges) = session {
@@ -1008,6 +1026,8 @@ pub(crate) fn recover(
             snapshot.within(opts.offset, total)?,
             targets.iter().map(|r| r.size).sum(),
         )
+    } else if let Some(scope) = &opts.scope {
+        (snapshot.within(scope.offset, scope.size)?, total)
     } else {
         (snapshot, total)
     };

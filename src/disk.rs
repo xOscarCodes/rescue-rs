@@ -661,6 +661,71 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
     inspect_as(image, sector, deep, Architecture::Auto, cancel)
 }
 
+/// One selected volume and the image identity observed during inspection.
+/// A metadata identity helps detect accidental substitutions. It cannot
+/// establish that the bytes of the image or its filesystem stayed intact.
+#[derive(Debug, Clone)]
+pub struct ScanScope {
+    pub(crate) offset: u64,
+    pub(crate) size: u64,
+    source: String,
+}
+
+impl ScanScope {
+    pub(crate) fn from_snapshot(image: &Snapshot, p: &Partition) -> io::Result<Self> {
+        Ok(Self {
+            offset: p.offset,
+            size: p.size,
+            source: image.identity()?,
+        })
+    }
+    pub(crate) fn check(
+        &self,
+        image: &Snapshot,
+        start: u64,
+        end: u64,
+        unallocated: bool,
+    ) -> io::Result<()> {
+        let limit = self
+            .offset
+            .checked_add(self.size)
+            .filter(|n| *n <= image.size);
+        if start < self.offset
+            || limit.is_none_or(|n| end > n)
+            || (unallocated && self.offset != start)
+            || self.source != image.identity()?
+        {
+            return Err(invalid("image or selected volume changed since inspection"));
+        }
+        Ok(())
+    }
+}
+
+/// Inspect a disk and return one scan scope per partition, in the same order.
+/// Set `Options::scope` when scanning the corresponding offset and length
+/// to also constrain filesystem allocation reads to the selected partition.
+pub fn inspect_scoped(
+    image: &Path,
+    sector: u32,
+    deep: bool,
+    cancel: &Cancel,
+) -> io::Result<(Layout, Vec<ScanScope>)> {
+    let snapshot = Snapshot::open(image)?;
+    let layout = inspect_in(&snapshot, sector, deep, Architecture::Auto, cancel)?;
+    let source = snapshot.identity()?;
+    let scopes = layout
+        .partitions
+        .iter()
+        .map(|p| ScanScope {
+            offset: p.offset,
+            size: p.size,
+            source: source.clone(),
+        })
+        .collect();
+    snapshot.check()?;
+    Ok((layout, scopes))
+}
+
 /// Inspect with a specific partition architecture. A missing or invalid forced
 /// table yields an unknown scheme and a warning. Deep search remains available
 /// even when the selected table is lost. No other table is substituted.

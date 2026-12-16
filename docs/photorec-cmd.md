@@ -119,6 +119,10 @@ independent of `photorec_compat` and `keep_corrupted_file`. It does not
 affect identification or `fidentify`. A resumed recovery must use the
 original setting.
 
+Use [`--photorec-session FILE`](photorec-session.md) to import remaining search ranges from a supported saved session. Supply the image separately. A script and a session are mutually exclusive.
+
+Recovery checks the selected volume bounds and image identity again before scanning. Free-space scans read allocation metadata only from within the selected partition, even if the boot record describes a larger filesystem. A shortened native `--length` alone controls how much data to search.
+
 ## Geometry and starting sector
 
 Use `geometry` once with one or more field and decimal value pairs. For
@@ -249,7 +253,7 @@ double-indirect patterns and direct pass selection. A sixth uses `mke2fs`
 to allocate a PNG large enough to require both tables. Eleven more scripts
 exercise low-memory and expert settings, geometry, original MBR slot
 boundaries and absolute search sectors. Three `paranoid_no` scripts compare
-26 candidate starts across 14 families on 512-, 1024- and 4096-byte grids.
+28 candidate starts across 14 families on 512-, 1024- and 4096-byte grids.
 They include a damaged PNG checksum, invalid headers, streaming errors
 and missing ends. One more script restores `paranoid` before searching.
 

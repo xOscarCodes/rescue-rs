@@ -223,6 +223,8 @@ pub fn run(
         || policy.extended
         || policy.fragments
         || policy.mode_ext2
+        || policy.scope.is_some()
+        || policy.paranoid_no
     {
         return Err(invalid(
             "cannot combine PhotoRec session and manual search selections",
@@ -254,6 +256,7 @@ pub fn run(
         max_output_bytes: policy.max_output_bytes,
         embedded: policy.embedded,
         photorec_compat: policy.photorec_compat,
+        tar_blocking_factor: policy.tar_blocking_factor,
         ai_model: policy.ai_model.clone(),
         ..cmd.options
     };

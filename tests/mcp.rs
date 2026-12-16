@@ -619,3 +619,48 @@ fn external_journal_is_scoped_as_a_file_before_replay() {
     }
     assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 0);
 }
+
+#[test]
+fn import_uses_only_authorized_source_and_remaining_session_intervals() {
+    let tmp = dirs();
+    let root = tmp.path();
+    let mut disk = vec![0; 18 * 512];
+    for sector in [1, 4, 7, 10] {
+        disk[sector * 512..sector * 512 + 198].copy_from_slice(&ext_cmd::bmp());
+    }
+    fs::write(root.join("src/disk.img"), &disk).unwrap();
+    let session = "#1\n../other disk.img partition_none,255,blocksize,512,fileopt,everything,disable,bmp,enable,options,paranoid,keep_corrupted_file_no,wholespace,search,status=ext2_off,3,inter\n0-5\n9-17\n";
+    fs::write(root.join("src/selected.ses"), session).unwrap();
+    fs::write(root.join("outside.ses"), session).unwrap();
+    let mut ro = Client::start(root, false);
+    let args = json!({"image":"disk.img","photorec_session":"selected.ses","sector_size":512});
+    let selected = ro.call("scan", args.clone(), false);
+    assert_eq!(selected["total_records"], 2);
+    assert_eq!(selected["records"][0]["offset"], 4 * 512);
+    assert_eq!(selected["records"][1]["offset"], 10 * 512);
+    let mut rw = Client::start(root, true);
+    for (field, value) in [
+        ("photorec_session", json!("../outside.ses")),
+        ("photorec_cmd", json!("partition_none,search")),
+        ("continue_from", json!("@source")),
+        ("offset", json!(1)),
+        ("formats", json!(["bmp"])),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        bad["output"] = "rejected".into();
+        rw.call("recover", bad, true);
+        assert!(!root.join("out/rejected").exists());
+    }
+    let mut args = args;
+    args["output"] = "saved-session".into();
+    let saved = rw.call("recover", args, false);
+    assert_eq!(saved["total_records"], 2);
+    let checked = ro.call("verify", json!({"dir":"@output/saved-session"}), false);
+    assert_eq!(checked["records"][0]["completed"], true);
+    assert_eq!(fs::read(root.join("src/disk.img")).unwrap(), disk);
+    assert_eq!(
+        fs::read_to_string(root.join("src/selected.ses")).unwrap(),
+        session
+    );
+}

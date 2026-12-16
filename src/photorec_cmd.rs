@@ -68,7 +68,7 @@ impl Command {
         self.options.fragment_block_size = size;
     }
 
-    fn search_end(&self, image: &Path, sector: u64, end: u64) -> io::Result<u64> {
+    fn search_end(&self, image: &Snapshot, sector: u64, end: u64) -> io::Result<u64> {
         let geometry = self.geometry;
         if geometry == Geometry::default() {
             return Ok(end);
@@ -86,7 +86,7 @@ impl Command {
             // geometry.c rounds the number of complete sectors up to whole
             // cylinders. Only a partial last sector could get clipped here.
             None if end.is_multiple_of(sector) => return Ok(end),
-            None => (Snapshot::open(image)?.size / sector).div_ceil(cylinder),
+            None => (image.size / sector).div_ceil(cylinder),
         };
         let capacity = cylinders
             .checked_mul(cylinder * sector)
@@ -103,15 +103,14 @@ impl Command {
         cancel: &crate::Cancel,
     ) -> io::Result<Options> {
         let scheme = crate::disk::Architecture::from_name(self.scheme.as_deref())?;
-        let p = match self.partition {
-            Some(n) => crate::disk::select_partition(image, sector, scheme, n, cancel)?,
-            None => crate::disk::default_partition(image, sector, scheme, cancel)?,
-        };
+        let snapshot = Snapshot::open(image)?;
+        let p = crate::disk::choose_in(&snapshot, sector, scheme, self.partition, cancel)?;
+        self.options.scope = Some(crate::disk::ScanScope::from_snapshot(&snapshot, &p)?);
         // phcli.c changes geometry after init_list_part. Sector numbers from
         // the script use the new units, but the partition retains its original
         // byte coordinates. init_search_space also clips to the real disk.
         let sector = u64::from(self.geometry.sector_size.unwrap_or(sector));
-        let end = self.search_end(image, sector, p.offset + p.size)?;
+        let end = self.search_end(&snapshot, sector, p.offset + p.size)?;
         let start = match self.start_sector {
             Some(n) => n
                 .checked_mul(sector)
@@ -136,7 +135,7 @@ impl Command {
                 .as_ref()
                 .map_or((&[0u64][..], &[][..]), ExtSelection::targets);
             let ranges = crate::ext::target_ranges_in(
-                &Snapshot::open(image)?,
+                &snapshot,
                 p.offset,
                 Some(end - p.offset),
                 groups,
@@ -154,6 +153,7 @@ impl Command {
         {
             self.grid(sector);
         }
+        snapshot.check()?;
         Ok(self.options)
     }
 }

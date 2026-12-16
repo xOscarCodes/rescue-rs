@@ -72,6 +72,8 @@ pub use remaining::{RemainingReport, remaining};
 pub struct Options {
     pub offset: u64,
     pub length: Option<u64>,
+    /// Optional partition selected by [disk::inspect_scoped] or PhotoRec script.
+    pub scope: Option<disk::ScanScope>,
     /// Restrict file starts to this allocation grid relative to `offset`.
     /// Use a power of two from 512 through 65,536, or None for normal search.
     pub alignment: Option<u32>,
@@ -116,6 +118,7 @@ impl Default for Options {
             length: None,
             alignment: None,
             ext_selection: None,
+            scope: None,
             threads: std::thread::available_parallelism()
                 .map_or(1, usize::from)
                 .min(8),

@@ -153,7 +153,9 @@ pub(crate) fn list(extended: bool) -> Vec<Format> {
 }
 pub(crate) fn signatures(opts: &Options) -> io::Result<Vec<Signature>> {
     let mut signatures = select(opts, registry(opts.extended || opts.photorec_compat))?;
-    if opts.photorec_compat && signatures.iter().any(|s| s.structured && s.key == "ogg") {
+    if (opts.photorec_compat || opts.paranoid_no)
+        && signatures.iter().any(|s| s.structured && s.key == "ogg")
+    {
         // The compatibility reader can also recover streams missing the BOS page.
         signatures.push(Signature {
             key: "ogg".into(),

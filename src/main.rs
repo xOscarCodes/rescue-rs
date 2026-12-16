@@ -99,7 +99,7 @@ enum Command {
     /// Save files and their manifest to a new directory.
     Recover {
         /// Replay and verify an interrupted run into a fresh output directory.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "photorec_session")]
         continue_from: Option<PathBuf>,
         #[command(flatten)]
         search: Search,
@@ -589,10 +589,13 @@ struct Search {
     #[arg(long)]
     length: Option<u64>,
     /// Interpret a supported PhotoRec /cmd search script.
-    #[arg(long,conflicts_with_all=["formats","offset","length","unallocated","fragments","alignment","extended","partial","ext_group","ext_inode"])]
+    #[arg(long,group="photorec_selection",conflicts_with_all=["formats","offset","length","unallocated","fragments","alignment","extended","partial","ext_group","ext_inode"])]
     photorec_cmd: Option<String>,
-    /// Logical sector size for the table reader selected by --photorec-cmd.
-    #[arg(long, requires = "photorec_cmd")]
+    /// Load remaining PhotoRec ranges from a session. Always use the explicitly chosen image.
+    #[arg(long,group="photorec_selection",conflicts_with_all=["formats","offset","length","unallocated","fragments","alignment","extended","partial","ext_group","ext_inode"])]
+    photorec_session: Option<PathBuf>,
+    /// Logical sector size for PhotoRec command or session selection (default 512).
+    #[arg(long, requires = "photorec_selection")]
     sector_size: Option<u32>,
     /// Only examine file starts on this byte grid relative to --offset (512 to 65536).
     #[arg(long)]
@@ -666,6 +669,7 @@ fn search(
         length: args.length,
         alignment: args.alignment,
         ext_selection: None,
+        scope: None,
         mode_ext2: false,
         paranoid_no: false,
         unallocated: args.unallocated,
@@ -754,8 +758,18 @@ fn search(
     };
     let groups = &args.selection.ext_group;
     let inodes = &args.selection.ext_inode;
-    let result = match (previous, dst) {
-        (Some(prior), Some(output)) => rescue::resume_targeted(
+    let result = match (args.photorec_session.as_ref(), previous, dst) {
+        (Some(session), None, _) => rescue::photorec_session::run(
+            &args.image,
+            session,
+            args.sector_size.unwrap_or(512),
+            dst,
+            &opts,
+            cancel,
+            event,
+        ),
+        (Some(_), Some(_), _) => return Err(io::Error::other("choose one continuation source")),
+        (None, Some(prior), Some(output)) => rescue::resume_targeted(
             &args.image,
             prior,
             output,

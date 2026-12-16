@@ -129,7 +129,17 @@ with tempfile.TemporaryDirectory() as directory:
     assert selected[0]["data"]["sha256"] == png_hit["sha256"]
     assert run("verify", "selected")[0]["completed"]
     assert (root / "demo.dd").read_bytes() == packed
-    print("TestDisk analysis and PhotoRec scripted selection passed.")
+    stamp = ("#1\nignored device.dd partition_none,255,blocksize,512,fileopt,everything,"
+             "disable,png,enable,options,paranoid,keep_corrupted_file_no,"
+             "wholespace,search,status=ext2_off,inter\n0-32767\n").encode()
+    (root / "saved.ses").write_bytes(stamp + bytes(40960))
+    session = run("recover", "demo.dd", "--photorec-session", "saved.ses",
+                  "--sector-size", "512", "-o", "remaining-session")
+    assert session[-1]["data"]["files"] == 1
+    assert session[0]["data"]["sha256"] == png_hit["sha256"]
+    assert run("verify", "remaining-session")[0]["completed"]
+    assert (root / "saved.ses").read_bytes() == stamp + bytes(40960)
+    print("TestDisk analysis, scripted selection and PhotoRec session import passed.")
     copy = run("/d", "slot.dd", "/cmd", "demo.dd", "partition_none,advanced,copy")
     assert copy[-1]["event"] == "summary"
     assert copy[-1]["data"]["sha256"] == hashlib.sha256(packed).hexdigest()
