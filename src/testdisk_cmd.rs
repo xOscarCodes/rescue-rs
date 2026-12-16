@@ -55,14 +55,14 @@ pub enum Operation {
 
 fn decimal(token: &str) -> io::Result<u32> {
     if !token.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(invalid("expected an unsigned decimal TestDisk argument"));
+        return Err(invalid("expected an unsigned decimal command argument"));
     }
     token
         .parse()
-        .map_err(|_| invalid("invalid or oversized TestDisk number"))
+        .map_err(|_| invalid("invalid or oversized command number"))
 }
 
-fn geometry(words: &mut &[&str]) -> io::Result<Geometry> {
+pub(crate) fn geometry(words: &mut &[&str]) -> io::Result<Geometry> {
     let mut result = Geometry::default();
     while let [key @ ("C" | "H" | "S" | "N"), value, rest @ ..] = *words {
         let n = decimal(value)?;
@@ -71,10 +71,10 @@ fn geometry(words: &mut &[&str]) -> io::Result<Geometry> {
             "H" if (1..=255).contains(&n) => &mut result.heads,
             "S" if n > 0 => &mut result.sectors,
             "N" if matches!(n, 512 | 1024 | 2048 | 4096) => &mut result.sector_size,
-            _ => return Err(invalid("unsupported TestDisk geometry value")),
+            _ => return Err(invalid("unsupported geometry value")),
         };
         if field.replace(n).is_some() {
-            return Err(invalid("duplicate TestDisk geometry field"));
+            return Err(invalid("duplicate geometry field"));
         }
         *words = rest;
     }
