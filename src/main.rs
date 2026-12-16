@@ -49,6 +49,27 @@ enum Command {
         #[arg(long, default_value_t = 512)]
         sector_size: u32,
     },
+    /// Assemble arbitrary physical runs listed as a JSON array of {offset,size}.
+    Assemble {
+        image: PathBuf,
+        /// JSON file of absolute byte ranges in copy order.
+        #[arg(long)]
+        map: PathBuf,
+        /// Require an exact structural or checksum boundary for this format key.
+        #[arg(long)]
+        format: Option<String>,
+        /// Require this independently known SHA-256 of the complete file.
+        #[arg(long)]
+        sha256: Option<String>,
+        /// Try all orders of at most eight runs, rejecting ambiguous results.
+        #[arg(long)]
+        reorder: bool,
+        /// Allow an ordered export without format or digest evidence.
+        #[arg(long, conflicts_with_all=["format","sha256","reorder"])]
+        raw: bool,
+        #[command(flatten)]
+        dst: Destination,
+    },
     /// Find files without writing them.
     Scan(Search),
     /// Save files and their manifest to a new directory.
@@ -94,7 +115,14 @@ enum Command {
         #[arg(long)]
         length: u64,
     },
-    /// Restore primary GPT from a validated backup in a new image copy.
+    /// Replay a supported ext3/4 or HFS+/HFSX journal into a new whole-image copy.
+    ReplayJournal {
+        #[command(flatten)]
+        volume: Volume,
+        #[command(flatten)]
+        dst: Destination,
+    },
+    /// Restore a damaged GPT from its validated counterpart in a new image copy.
     RepairGpt {
         image: PathBuf,
         #[command(flatten)]
@@ -424,6 +452,59 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 }
             }
         }
+        Assemble {
+            image,
+            map,
+            format,
+            sha256,
+            reorder,
+            raw,
+            dst,
+        } => {
+            use std::io::Read;
+            if !raw && format.is_none() && sha256.is_none() {
+                return Err(io::Error::other(
+                    "supply --format, --sha256 or --raw for an unverified export",
+                ));
+            }
+            const LIMIT: u64 = 8 << 20;
+            if !map.metadata()?.is_file() {
+                return Err(io::Error::other("expected a regular map file"));
+            }
+            let mut buf = Vec::new();
+            std::fs::File::open(map)?
+                .take(LIMIT + 1)
+                .read_to_end(&mut buf)?;
+            if buf.len() as u64 > LIMIT {
+                return Err(io::Error::other("fragment map exceeds 8 MiB"));
+            }
+            let fragments: Vec<rescue::Fragment> = serde_json::from_slice(&buf)?;
+            let checks = rescue::assembly::Checks {
+                format: format.as_deref(),
+                sha256: sha256.as_deref(),
+                reorder,
+            };
+            let report =
+                rescue::assembly::assemble(&image, &dst.output, &fragments, checks, cancel)?;
+            if json {
+                line(out, &report)?;
+            } else {
+                writeln!(
+                    out,
+                    "{} bytes from {} fragments, {} orders checked, SHA-256 {}",
+                    report.bytes,
+                    report.fragments.len(),
+                    report.orders_checked,
+                    report.sha256
+                )?;
+                if raw {
+                    writeln!(
+                        out,
+                        "Unverified export. No expected digest or format was supplied."
+                    )?;
+                }
+            }
+        }
         Scan(args) => search(out, args, None, json, quiet, cancel)?,
         Recover { search: args, dst } => search(out, args, Some(&dst.output), json, quiet, cancel)?,
         Verify { dir } => {
@@ -501,6 +582,32 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 }
                 for w in l.warnings {
                     writeln!(out, "Warning: {w}")?;
+                }
+            }
+        }
+        ReplayJournal { volume: v, dst } => {
+            let report = filesystem::replay_journal(&v.image, &dst.output, v.offset, cancel)?;
+            if json {
+                line(out, &report)?;
+            } else {
+                match report {
+                    filesystem::JournalReport::Ext(r) => {
+                        writeln!(
+                            out,
+                            "ext journal replayed on copy, {} committed transactions, {} blocks, {} revokes",
+                            r.transactions, r.blocks, r.revokes
+                        )?;
+                        if r.incomplete_tail {
+                            writeln!(out, "Skipped incomplete transaction at the end of the log.")?;
+                        }
+                    }
+                    filesystem::JournalReport::Hfs(r) => {
+                        writeln!(
+                            out,
+                            "HFS journal replayed on copy, {} transactions, {} blocks, {} without payload checksums",
+                            r.transactions, r.blocks, r.unchecked_blocks
+                        )?;
+                    }
                 }
             }
         }
@@ -662,6 +769,7 @@ fn main() -> ExitCode {
     if matches!(
         cli.command,
         Command::Acquire { .. }
+            | Command::Assemble { .. }
             | Command::Scan(_)
             | Command::Recover { .. }
             | Command::FsList { .. }
@@ -672,6 +780,7 @@ fn main() -> ExitCode {
             | Command::Inspect { .. }
             | Command::RepairGpt { .. }
             | Command::RepairBoot { .. }
+            | Command::ReplayJournal { .. }
             | Command::Export { .. }
     ) && let Err(e) = ctrlc::set_handler(move || {
         signal.cancel();

@@ -35,7 +35,14 @@ pub fn replay_journal(
     cancel: &Cancel,
 ) -> io::Result<JournalReport> {
     check_cancel(cancel)?;
-    let snapshot = Snapshot::open(image)?;
+    replay_in(&Snapshot::open(image)?, dest, base, cancel)
+}
+pub(crate) fn replay_in(
+    snapshot: &Snapshot,
+    dest: &Path,
+    base: u64,
+    cancel: &Cancel,
+) -> io::Result<JournalReport> {
     let source = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
     let volume = source.suffix(base)?;
     let journal = Journal::open(&volume)?;
@@ -70,7 +77,7 @@ pub fn replay_journal(
         file.seek(SeekFrom::Start(base + journal.log.start))?;
         file.write_all(&journal.empty_header())?;
     }
-    filesystem::publish(tmp, dest, &snapshot, cancel)?;
+    filesystem::publish(tmp, dest, snapshot, cancel)?;
     Ok(report)
 }
 

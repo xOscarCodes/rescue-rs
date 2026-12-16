@@ -18,6 +18,7 @@ mod tests;
 mod tree;
 
 use allocation::Bitmap;
+pub(crate) use journal::replay_in;
 pub use journal::{JournalReport, replay_journal};
 
 #[derive(Debug, Clone, Serialize)]

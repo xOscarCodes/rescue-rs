@@ -419,3 +419,17 @@ fn native_journals_match_e2fsck() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn automatic_dispatch_to_ext_replay() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("original.img");
+    let dst = dir.path().join("applied.img");
+    let b = fixture(true);
+    fs::write(&image, &b)?;
+    let report = rescue::filesystem::replay_journal(&image, &dst, BASE as u64, &Cancel::default())?;
+    assert_eq!(serde_json::to_value(report)?["filesystem"], "ext");
+    assert_eq!(fs::read(&image)?, b);
+    assert_eq!(fs::read(dst)?, result(b, true));
+    Ok(())
+}

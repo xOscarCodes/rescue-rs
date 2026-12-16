@@ -58,6 +58,30 @@ fn detect_in(s: &Snapshot, base: u64, cancel: &Cancel) -> io::Result<Filesystem>
     }
 }
 
+/// Format-specific evidence from replay on a new raw image.
+#[derive(Debug, Serialize)]
+#[serde(tag = "filesystem", rename_all = "lowercase")]
+pub enum JournalReport {
+    Ext(ext::JournalReport),
+    Hfs(hfs::JournalReport),
+}
+
+/// Detect the journal type on one pinned snapshot. Replay committed transactions
+/// onto a new whole-image copy on separate storage. Never update the source.
+pub fn replay_journal(
+    image: &Path,
+    dest: &Path,
+    base: u64,
+    cancel: &Cancel,
+) -> io::Result<JournalReport> {
+    let snapshot = Snapshot::open(image)?;
+    match detect_in(&snapshot, base, cancel)? {
+        Filesystem::Ext => ext::replay_in(&snapshot, dest, base, cancel).map(JournalReport::Ext),
+        Filesystem::Hfs => hfs::replay_in(&snapshot, dest, base, cancel).map(JournalReport::Hfs),
+        _ => Err(invalid("journal replay requires ext3, ext4, HFS+ or HFSX")),
+    }
+}
+
 /// Stream records to the visitor. Use the ID, never the display path, to recover.
 pub fn list(
     image: &Path,

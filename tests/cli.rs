@@ -265,3 +265,24 @@ fn scan_free_clusters_only() {
     assert_eq!(events[0]["data"]["offset"], 32768 + 2560);
     assert_eq!(events[1]["data"]["skipped_allocated"], 2560);
 }
+
+#[test]
+fn assemble_mapped_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("src"), b"world   hello ").unwrap();
+    fs::write(
+        d.join("map.json"),
+        br#"[{"offset":8,"size":6},{"offset":0,"size":5}]"#,
+    )
+    .unwrap();
+    let args = ["assemble", "src", "--map", "map.json", "-o", "out"];
+    run(d, &args, 1);
+    let mut checked = args.to_vec();
+    checked.extend([
+        "--sha256",
+        "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+    ]);
+    assert_eq!(run(d, &checked, 0)[0]["bytes"], 11);
+    assert_eq!(fs::read(d.join("out")).unwrap(), b"hello world");
+}

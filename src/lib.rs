@@ -14,6 +14,7 @@ pub use source::{ImageSource, View};
 pub mod acquire;
 pub mod ai;
 mod archive;
+pub mod assembly;
 pub mod boot;
 mod catalog;
 mod custom;

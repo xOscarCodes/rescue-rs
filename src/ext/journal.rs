@@ -230,8 +230,15 @@ pub fn replay_journal(
     base: u64,
     cancel: &Cancel,
 ) -> io::Result<JournalReport> {
-    let source = Snapshot::open(image)?;
-    Journal::open(&Volume::open(&source, base, cancel)?)?;
+    replay_in(&Snapshot::open(image)?, dest, base, cancel)
+}
+pub(crate) fn replay_in(
+    source: &Snapshot,
+    dest: &Path,
+    base: u64,
+    cancel: &Cancel,
+) -> io::Result<JournalReport> {
+    Journal::open(&Volume::open(source, base, cancel)?)?;
     let mut tmp = filesystem::stage(dest)?;
     let input = View::new(&source.file, 0, source.size, cancel)?;
     let mut input = io::BufReader::with_capacity(256 * 1024, input);
@@ -246,6 +253,6 @@ pub fn replay_journal(
     let journal = Journal::open(&volume)?;
     let report = journal.replay(file, base, &volume)?;
     journal.finish(file, base, &volume, &report, cancel)?;
-    filesystem::publish(tmp, dest, &source, cancel)?;
+    filesystem::publish(tmp, dest, source, cancel)?;
     Ok(report)
 }

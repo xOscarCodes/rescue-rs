@@ -16,6 +16,7 @@ mod map;
 mod tests;
 mod volume;
 
+pub(crate) use journal::replay_in;
 pub use journal::{JournalReport, replay_journal};
 use map::Data;
 use volume::Volume;
