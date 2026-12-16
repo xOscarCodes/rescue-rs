@@ -1,5 +1,7 @@
 # Check the NTFS master file table and repair a copy
 
+Supply `--length BYTES` to `check-mft` and `repair-mft` to bound metadata reads and repairs to the selected partition. A repair still copies the entire image so surrounding partitions remain intact.
+
 NTFS stores the beginning of its master file table (`$MFT`) in a second location called `$MFTMirr`. This mirror normally covers only four records. It can help restore access to the filesystem after damage to those records. It cannot restore the rest of a lost table. Try [read-only file recovery](ntfs.md) first. The listing engine can sometimes use the mirror directly.
 
 ## Inspect the source

@@ -205,9 +205,18 @@ enum Command {
     /// Restore lost NTFS boot records using the MFTs and root index on a copy.
     RebuildNtfs(CopyVolume),
     /// Check the mirrored prefix of the NTFS master file table.
-    CheckMft(Volume),
+    CheckMft {
+        #[command(flatten)]
+        volume: Volume,
+        /// Limit metadata checks to this many bytes from the volume start.
+        #[arg(long)]
+        length: Option<u64>,
+    },
     /// Restore one damaged NTFS MFT mirror from a validated donor on a copy.
     RepairMft {
+        /// Limit metadata checks and changes to this many bytes from the volume start.
+        #[arg(long)]
+        length: Option<u64>,
         #[command(flatten)]
         volume: Volume,
         #[command(flatten)]
@@ -864,15 +873,25 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 cancel,
             )?,
         )?,
-        CheckMft(v) => report(
+        CheckMft { volume: v, length } => report(
             out,
             json,
-            &rescue::ntfs::check_mft(&v.image, v.offset, cancel)?,
+            &match length {
+                None => rescue::ntfs::check_mft(&v.image, v.offset, cancel),
+                Some(n) => rescue::ntfs::check_mft_in(&v.image, v.offset, n, cancel),
+            }?,
         )?,
-        RepairMft { volume: v, dst } => report(
+        RepairMft {
+            volume: v,
+            length,
+            dst,
+        } => report(
             out,
             json,
-            &rescue::ntfs::repair_mft(&v.image, &dst.output, v.offset, cancel)?,
+            &match length {
+                None => rescue::ntfs::repair_mft(&v.image, &dst.output, v.offset, cancel),
+                Some(n) => rescue::ntfs::repair_mft_in(&v.image, &dst.output, v.offset, n, cancel),
+            }?,
         )?,
         CompareFat(Bounds {
             volume: v,

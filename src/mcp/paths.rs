@@ -132,6 +132,7 @@ impl Roots {
         let entries = fs::read_dir(parent).map_err(|e| e.to_string())?;
         let mut rows = Vec::new();
         let mut next = None;
+        let mut encoded = 0;
         for (index, entry) in entries.enumerate().skip(skip) {
             if rows.len() == limit {
                 next = Some(index);
@@ -150,9 +151,14 @@ impl Roots {
             if linked(&m) || (!m.is_dir() && !m.is_file()) {
                 continue;
             }
-            rows.push(
-                json!({"name":label,"directory":m.is_dir(),"size":m.is_file().then_some(m.len())}),
-            );
+            let row =
+                json!({"name":label,"directory":m.is_dir(),"size":m.is_file().then_some(m.len())});
+            encoded += row.to_string().len() + 1;
+            if encoded > 32 << 10 {
+                next = Some(index);
+                break;
+            }
+            rows.push(row);
         }
         Ok(
             json!({"entries":rows,"next_offset":next,"writes":self.writes,"output_configured":self.output.is_some()}),
