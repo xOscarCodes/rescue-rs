@@ -1,8 +1,14 @@
-# Rescue 0.2
+# Rescue
+
+[![Native builds and tests](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml/badge.svg)](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) · [Download releases](https://github.com/xOscarCodes/rescue-rs/releases) · [Format coverage](docs/formats.md) · [Recovery guide](docs/guide.md)
 
 Rescue is an independent Rust port of selected [TestDisk and PhotoRec](https://github.com/cgsecurity/testdisk) workflows. Inspect a raw disk image or E01, Ex01 or S01 evidence set, recover named files from filesystem records or find files by their contents when names and directories are gone. The CLI and optional desktop app use the same recovery library.
 
 **Work from a stable image.** Stop writing to the affected drive. Preserve the original. The [acquire command](docs/acquire.md) copies regular files and supported Unix block devices. Analysis and recovery open seekable image files read-only. Choose a private destination on a different drive with enough free space. Use new output paths. Only `acquire --resume` continues a compatible incomplete copy.
+
+![Rescue desktop at 100% after recovering 13 sample files, with size and integrity details](docs/desktop.png)
+
+*The sample scan recovered 13 files from a 16 MiB image. Select **Verify files** to check the saved bytes against the manifest.*
 
 ## First recovery
 
@@ -49,6 +55,10 @@ cargo build --release --locked --manifest-path desktop/Cargo.toml
 
 Choose an image and use **Inspect partitions** to select a volume. Open **Browse files** for individual records. For carving, select an existing destination parent and start recovery. Verify the new child folder when finished. See the [desktop guide](desktop/README.md) for filters and settings.
 
+![Filesystem browser showing a live file and a deleted file inside a FAT directory](docs/browser.png)
+
+*Filter by deleted or recoverable entries, then use **Save as…** to export one record to a new file.*
+
 ## Builds and checks
 
 Both the CLI and desktop are standalone build targets. The Rust library can also be used with CLI features disabled. The executable builds assume the platform runtime dependencies are installed. They do not create installers.
@@ -56,8 +66,8 @@ Both the CLI and desktop are standalone build targets. The Rust library can also
 | Target | Validation scope |
 | --- | --- |
 | Linux x86-64 | Native builds and tests |
-| Windows x86-64 | Cross-builds and tests under Wine 10. Native Windows behavior still needs checking. |
-| macOS Apple silicon and Intel | Cross-compiled and linked only. No macOS runtime testing. |
+| Windows x86-64 | Native Windows build, Rust tests and release CLI smoke test |
+| macOS Apple silicon and Intel | Native builds, Rust tests and release CLI smoke test on both architectures |
 
 Run the root tests from the repository root. The last command requires the desktop frontend build above.
 

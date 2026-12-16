@@ -14,6 +14,7 @@ const checked = () => available().filter(f => selected.has(f.extension));
 export async function loadFormats() {
   [standard, full] = await Promise.all([false, true].map(extended =>
     invoke<Format[]>("catalog", { extended })));
+  if (!standard.length || full.length < standard.length) throw new Error("Missing format catalog");
   selected = new Set(full.map(f => f.extension));
   showCount();
 }

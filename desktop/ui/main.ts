@@ -277,4 +277,5 @@ void action(async () => {
   input("threads").value = String(await invoke<number>("default_threads"));
   await loadFormats();
   summary();
+  await invoke("ui_ready");
 });

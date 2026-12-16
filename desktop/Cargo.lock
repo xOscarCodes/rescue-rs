@@ -2514,7 +2514,7 @@ dependencies = [
 
 [[package]]
 name = "rescue-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rescue-rs",
  "serde",
@@ -2526,7 +2526,7 @@ dependencies = [
 
 [[package]]
 name = "rescue-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aho-corasick",
  "crc32fast",

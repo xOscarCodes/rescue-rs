@@ -312,11 +312,21 @@ async fn verify(
         .await
 }
 
+// The release check exercises a real webview and both catalog IPC calls.
+// A distinct exit status distinguishes readiness from a closed window.
+#[tauri::command]
+fn ui_ready(app: AppHandle) {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-ui")) {
+        app.exit(42);
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Workspace::default())
         .invoke_handler(tauri::generate_handler![
+            ui_ready,
             choose,
             clear_model,
             inspect,
