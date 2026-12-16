@@ -7,6 +7,7 @@ pub(super) fn jpeg(v: &View<'_>) -> Probe {
     input.seek(SeekFrom::Start(2))?;
     let mut r = BufReader::new(input);
     let (mut frame, mut scans, mut entropy) = (false, false, false);
+    let mut scan_data = false;
     let mut markers = 0;
     loop {
         if entropy {
@@ -15,8 +16,10 @@ pub(super) fn jpeg(v: &View<'_>) -> Probe {
                 return truncated();
             }
             if let Some(n) = memchr::memchr(0xff, buf) {
+                scan_data |= n != 0;
                 r.consume(n + 1);
             } else {
+                scan_data = true;
                 let n = buf.len();
                 r.consume(n);
                 continue;
@@ -28,8 +31,15 @@ pub(super) fn jpeg(v: &View<'_>) -> Probe {
         while marker == 0xff {
             marker = take::<1>(&mut r)?[0]
         }
-        if entropy && matches!(marker, 0 | 0xd0..=0xd7) {
-            continue;
+        if entropy {
+            match marker {
+                0 => {
+                    scan_data = true;
+                    continue;
+                }
+                0xd0..=0xd7 => continue,
+                _ => require!(scan_data),
+            }
         }
         markers += 1;
         require!(markers <= MAX_RECORDS);
@@ -66,6 +76,7 @@ pub(super) fn jpeg(v: &View<'_>) -> Probe {
                 skip -= 1;
                 scans = true;
                 entropy = true;
+                scan_data = false;
             }
             _ => {}
         }

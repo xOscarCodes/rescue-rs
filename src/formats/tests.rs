@@ -39,6 +39,18 @@ fn exact(key: &str, ext: &str, data: &[u8]) {
 fn jpeg_skips_thumbnail_and_stuffed_bytes() {
     let data=b"\xff\xd8\xff\xe1\0\x06\xff\xd8\xff\xd9\xff\xc2\0\x0b\x08\0\x01\0\x01\x01\x01\x11\0\xff\xda\0\x08\x01\x01\0\0\x3f\0\x32\xff\0\xd9\xff\xd0\x12\xff\xd9";
     exact("jpg", "jpg", data);
+    let header = &data[..33]; // through the SOS header
+    for tail in [b"\xff\xd9".as_slice(), b"\xff\xd0\xff\xd9"] {
+        assert!(
+            test_probe("jpg", &[header, tail].concat())
+                .unwrap()
+                .is_none()
+        );
+    }
+    exact("jpg", "jpg", &[header, b"\xff\0\xff\xd9"].concat());
+    // A valid first scan must not mask an empty second scan.
+    let second = [&data[..data.len() - 2], &header[23..], b"\xff\xd9"].concat();
+    assert!(test_probe("jpg", &second).unwrap().is_none());
     assert!(test_probe("jpg", b"\xff\xd8\xff\xd9").unwrap().is_none());
 }
 
@@ -166,8 +178,7 @@ fn incremental_pdf_stops_before_next_pdf() {
     assert_eq!(test_probe("pdf", &data).unwrap().unwrap().size, end as u64);
 }
 
-#[test]
-fn ooxml_descriptor_and_comment() {
+fn ooxml(duplicate: bool) -> Vec<u8> {
     let mut data = Vec::new();
     let mut dir = Vec::new();
     for name in ["[Content_Types].xml", "word/document.xml"] {
@@ -193,12 +204,60 @@ fn ooxml_descriptor_and_comment() {
         dir.extend(name.as_bytes());
     }
     let start = data.len() as u32;
+    let count = if duplicate {
+        dir.extend_from_within(..46 + "[Content_Types].xml".len());
+        3u16
+    } else {
+        2
+    };
     data.extend(&dir);
-    data.extend(b"PK\x05\x06\0\0\0\0\x02\0\x02\0");
+    data.extend(b"PK\x05\x06\0\0\0\0");
+    data.extend(count.to_le_bytes());
+    data.extend(count.to_le_bytes());
     data.extend((dir.len() as u32).to_le_bytes());
     data.extend(start.to_le_bytes());
     data.extend(b"\x02\0ok");
+    data
+}
+
+#[test]
+fn zip_rejects_repeated_local_payload() {
+    assert!(test_probe("zip", &ooxml(true)).unwrap().is_none());
+}
+
+#[test]
+fn ooxml_descriptor_and_comment() {
+    let mut data = ooxml(false);
     exact("zip", "docx", &data);
     data[49] ^= 1;
     assert!(test_probe("zip", &data).unwrap().is_none());
+}
+
+const PCM: &[u8] = b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0";
+
+fn riff_bytes(body: &[u8]) -> Vec<u8> {
+    [b"RIFF".as_slice(), &(body.len() as u32).to_le_bytes(), body].concat()
+}
+
+#[test]
+fn wave_unpadded_final_pcm_only() {
+    for payload in [b"abc".as_slice(), b"abc\0"] {
+        let body = [PCM, b"data\x03\0\0\0", payload].concat();
+        exact("riff", "wav", &riff_bytes(&body));
+    }
+    let body = [PCM, b"data\x03\0\0\0abcJUNK\0\0\0\0"].concat();
+    assert!(test_probe("riff", &riff_bytes(&body)).unwrap().is_none());
+}
+
+#[test]
+fn riff_requires_media_lists() {
+    for (prefix, kind, valid, metadata) in [
+        (PCM, "wav", b"wavl", b"INFO"),
+        (b"AVI ".as_slice(), "avi", b"movi", b"hdrl"),
+    ] {
+        let body = [prefix, b"LIST\x04\0\0\0", metadata].concat();
+        assert!(test_probe("riff", &riff_bytes(&body)).unwrap().is_none());
+        let body = [prefix, b"LIST\x04\0\0\0", valid].concat();
+        exact("riff", kind, &riff_bytes(&body));
+    }
 }

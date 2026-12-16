@@ -212,6 +212,9 @@ fn directory(v: &View<'_>, start: u64, end: u64, count: u16) -> io::Result<Optio
     let mut ext = "zip";
     let mut remaining = MAX_EXPANDED;
     let mut first = false;
+    // The central directory may list members out of order. There is at
+    // most one interval per record, bounded by the classic ZIP u16 count.
+    let mut ranges = std::collections::BTreeMap::new();
     for _ in 0..count {
         require!(pos + 46 <= end);
         let h = read::<46>(v, pos)?;
@@ -245,12 +248,15 @@ fn directory(v: &View<'_>, start: u64, end: u64, count: u16) -> io::Result<Optio
             b"ppt/presentation.xml" => ext = "pptx",
             _ => {}
         }
+        let mut local_end = stop;
         if flags & 8 == 0 {
             require!(local[14..26] == h[16..28]);
         } else {
             require!(stop + 12 <= start);
             let descriptor = read::<12>(v, stop)?;
+            local_end += 12;
             if descriptor != h[16..28] {
+                local_end += 4;
                 require!(
                     &descriptor[..4] == b"PK\x07\x08"
                         && stop + 16 <= start
@@ -258,6 +264,12 @@ fn directory(v: &View<'_>, start: u64, end: u64, count: u16) -> io::Result<Optio
                 );
             }
         }
+        // Existing ranges are disjoint. Of the ranges starting before
+        // local_end, the last one also has the greatest end offset.
+        if let Some((_, &previous_end)) = ranges.range(..local_end).next_back() {
+            require!(previous_end <= off);
+        }
+        ranges.insert(off, local_end);
         if flags & 1 == 0 {
             match method {
                 0 => {

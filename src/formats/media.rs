@@ -20,15 +20,22 @@ pub(super) fn riff(v: &View<'_>) -> Probe {
         let chunk = read::<8>(v, pos)?;
         let len = u64::from(le32(&chunk[4..]));
         let kind = &chunk[..4];
-        pos += 8 + len + (len & 1);
+        let payload = pos + 8;
+        pos = payload + len;
+        // Some WAVE writers omit the last data chunk's pad byte and
+        // declare the corresponding odd RIFF length.
+        if !(extension == "wav" && kind == b"data" && pos == end) {
+            pos += len & 1;
+        }
         require!(pos <= end);
+        let list = kind == b"LIST" && len >= 4;
         match extension {
             "wav" => {
                 metadata |= kind == b"fmt " && len >= 16;
-                media |= matches!(kind, b"data" | b"LIST");
+                media |= kind == b"data" || (list && read::<4>(v, payload)? == *b"wavl");
             }
             "webp" => media |= matches!(kind, b"VP8 " | b"VP8L" | b"ANMF") && len > 0,
-            "avi" => media |= kind == b"LIST" && len >= 4,
+            "avi" => media |= list && read::<4>(v, payload)? == *b"movi",
             _ => media = true,
         }
         if pos == end {
