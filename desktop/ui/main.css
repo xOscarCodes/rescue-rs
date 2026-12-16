@@ -149,10 +149,10 @@ dialog .row h2, .row label { margin: 0 }
 
 #replaySource { background: #edf7f4; border-radius: 8px; padding: 11px }
 #replayWarning { color: #855103; background: #fdf1d9; border-radius: 8px; padding: 11px }
-#replayProgress, #toolProgress { background: linear-gradient(90deg, #dbede8, var(--teal), #dbede8) 0 0 / 200% 100%; animation: replay 1.7s linear infinite }
-#replayProgress::-webkit-progress-bar, #toolProgress::-webkit-progress-bar { background: transparent }
+#treeProgress, #replayProgress, #toolProgress { background: linear-gradient(90deg, #dbede8, var(--teal), #dbede8) 0 0 / 200% 100%; animation: replay 1.7s linear infinite }
+#treeProgress::-webkit-progress-bar, #replayProgress::-webkit-progress-bar, #toolProgress::-webkit-progress-bar { background: transparent }
 @keyframes replay { to { background-position: -200% 0 } }
-@media (prefers-reduced-motion: reduce) { #replayProgress, #toolProgress { animation: none } }
+@media (prefers-reduced-motion: reduce) { #treeProgress, #replayProgress, #toolProgress { animation: none } }
 
 #volumeTools { width: min(610px, 95vw); max-height: 92vh; overflow: auto }
 #volumeTools .protection { margin: 0 }
@@ -195,3 +195,19 @@ dialog .row h2, .row label { margin: 0 }
   #toolOptions .row { padding-top: 8px }
   #blockScroll :is(td, th) { padding: 5px 10px }
 }
+
+#browserBar button { flex: none }
+#browserSource { margin-right: auto }
+#browserBar + .filter { margin-top: 4px }
+#browser .primary, #bootSettings .primary, #tree .primary { width: auto; font-size: 14px }
+#copyVolume svg { width: 17px; height: 17px }
+#tree, #bootSettings { width: min(550px, 95vw) }
+#tree .inputs, #bootSettings .inputs { margin: 14px 0 0 }
+#bootSettings .inputs label:last-child { flex: 0 0 106px }
+#bootSector { height: 40px; padding-block: 6px }
+#resetBoot { margin-right: auto }
+#treeScope { padding: 12px; border-radius: 8px; background: #edf7f4; white-space: pre-wrap; color: #245c53 }
+#treeForm > label { margin: 15px 0 }
+#tree .notice { white-space: pre-line }
+#treeStatus { font-variant-numeric: tabular-nums }
+#treeStatus:empty { display: none }

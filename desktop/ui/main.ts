@@ -3,6 +3,7 @@ import "./main.css";
 import { get, text, input, button, dialog, range, partition, size, state, start, error, action, display } from "./common";
 import { loadFormats, selectedFormats, validSettings, showTypes } from "./formats";
 import "./browse";
+import { verify } from "./verify";
 import "./journal";
 import "./volume";
 
@@ -25,10 +26,6 @@ type Layout = {
   scheme: string; size: number; warnings: string[];
   partitions: { size: number; offset: number; filesystem: string | null; name: string; kind: string }[];
 };
-type Verification = {
-  checked: number; failed: number; extra: number; completed: boolean; examples: string[];
-};
-
 const settings = () => ({
   threads: input("threads").valueAsNumber,
   limit_mib: input("limit").valueAsNumber,
@@ -255,26 +252,8 @@ start.onclick = () => {
   invoke("cancel").catch(error);
 };
 
-function verify(last: boolean) {
-  return action(async () => {
-    text("#verify span", "Verifying…");
-    try {
-      const response = await invoke<[string, Verification] | null>("verify", { last });
-      if (!response) return;
-      const [path, result] = response;
-      const ok = result.completed && !result.failed && !result.extra;
-      text("#verified-title", ok ? "SHA-256 verification passed" : "Verification needs attention");
-      text("#verified", [
-        path, "", result.checked + " checked · " + result.failed + " failed · " + result.extra + " extra",
-        result.completed ? "Recovery completed." : "The recovery was incomplete.",
-        ...result.examples
-      ].join("\n"));
-      dialog("verification").showModal();
-    } finally { text("#verify span", "Verify folder…"); }
-  });
-}
-button("verify").onclick = () => verify(false);
-button("verifyLast").onclick = () => verify(true);
+button("verify").onclick = () => verify("folder");
+button("verifyLast").onclick = () => verify("scan");
 void action(async () => {
   input("threads").value = String(await invoke<number>("default_threads"));
   await loadFormats();

@@ -1,11 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { action, button, dialog, display, error, get, input, partition, range, size, state, text } from "./common";
+import { copyFiles } from "./tree";
+
+type Boot = { offset: string; length: string; sector: number };
+let backup: Boot | null = null;
 
 type Entry = {
   id: string; path: string; size: string;
   directory: boolean; deleted: boolean; recoverable: boolean;
 };
-type Page = { filesystem: string; base: string; rows: Entry[]; total: number; has_more: boolean };
+type Page = { filesystem: string | null; base: string; rows: Entry[]; total: number; has_more: boolean };
 type Saved = { destination: string; sha256: string };
 
 const entries = get<HTMLTableSectionElement>("#entries");
@@ -14,7 +18,7 @@ const previous = button("prev");
 const next = button("nextPage");
 const cancel = button("cancelBrowse");
 const filters = () => ({
-  partition: partition(), search: search.value,
+  backup, partition: partition(), search: search.value,
   deleted: input("deleted").checked, recoverable: input("recoverable").checked
 });
 let query = filters();
@@ -49,7 +53,7 @@ function extract(id: string) {
   });
 }
 
-function add(entry: Entry) {
+function add(entry: Entry, index: number) {
   const row = entries.insertRow();
   const file = row.insertCell();
   const label = document.createElement("bdi");
@@ -65,16 +69,16 @@ function add(entry: Entry) {
   if (entry.deleted) badge.className = "estimated";
   row.insertCell().append(badge);
   const save = row.insertCell();
-  if (entry.recoverable) {
+  if (entry.recoverable || entry.directory) {
     const link = document.createElement("button");
     link.className = "link lock";
-    link.textContent = "Save as…";
-    link.setAttribute("aria-label", "Save file ID " + entry.id + " as…");
-    link.onclick = () => extract(entry.id);
+    link.textContent = entry.directory ? "Copy folder…" : "Save as…";
+    link.setAttribute("aria-label", (entry.directory ? "Copy folder ID " : "Save file ID ") + entry.id);
+    link.onclick = () => entry.directory ? copyFiles({ row: index, id: entry.id, path: entry.path }) : extract(entry.id);
     save.append(link);
   } else {
     const status = document.createElement("small");
-    status.textContent = entry.directory ? "—" : "Unavailable";
+    status.textContent = "Unavailable";
     save.append(status);
   }
 }
@@ -87,14 +91,21 @@ function list(page = 0) {
     matches = "";
     hasMore = false;
     entries.replaceChildren();
-    text("#volume", "");
+    text("#volume", backup ? "Boot backup" : "");
+    button("copyVolume").hidden = true;
+    button("primaryBoot").hidden = !backup;
+    text("#backupBoot", backup ? "Edit boot backup…" : "Use boot backup…");
     get("#listEmpty").hidden = true;
     const data = await invoke<Page>("browse", { query: { ...query, page } });
     current = page;
     hasMore = data.has_more;
     matches = data.total.toLocaleString() + (data.total === 1 ? " entry" : " entries");
     if (current || hasMore) matches += " · Page " + (current + 1);
-    text("#volume", (data.filesystem === "reiserfs" ? "ReiserFS" : data.filesystem.toUpperCase()) + " · Byte offset " + data.base);
+    const kind = data.filesystem === "reiserfs" ? "ReiserFS" : data.filesystem?.toUpperCase();
+    text("#volume", [kind, "Byte offset " + data.base,
+      backup && "Boot backup · " + backup.length + " B · " + backup.sector + " B sectors"
+    ].filter(Boolean).join(" · "));
+    button("copyVolume").hidden = false;
     data.rows.forEach(add);
     get("#fileList").scrollTop = 0;
     get("#listEmpty").hidden = !!data.rows.length;
@@ -102,7 +113,31 @@ function list(page = 0) {
   });
 }
 
+button("copyVolume").onclick = () => copyFiles();
+button("primaryBoot").onclick = () => { backup = null; void list(); };
+button("backupBoot").onclick = () => work("Reading volume bounds…", async () => {
+  const bounds = await invoke<Boot>("volume_bounds", { partition: partition() });
+  const sector = get<HTMLSelectElement>("#bootSector");
+  function fill(b: Boot) {
+    input("bootOffset").value = b.offset;
+    input("bootLength").value = b.length;
+    sector.value = String(b.sector);
+  }
+  fill(backup ?? bounds);
+  button("resetBoot").onclick = () => fill(bounds);
+  dialog("bootSettings").showModal();
+});
+get("#backupForm").onsubmit = e => {
+  e.preventDefault();
+  backup = {
+    offset: input("bootOffset").value, length: input("bootLength").value,
+    sector: Number(get<HTMLSelectElement>("#bootSector").value)
+  };
+  dialog("bootSettings").close();
+  void list();
+};
 button("browse").onclick = () => {
+  backup = null;
   get<HTMLFormElement>("#searchForm").reset();
   text("#browserSource", [display(state.image), range.selectedOptions[0]?.text || "Whole image"].join(" · "));
   dialog("browser").showModal();

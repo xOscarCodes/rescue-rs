@@ -26,15 +26,28 @@ For a known name or path, [browse the volume](#browse-an-existing-filesystem) fi
 4. Start recovery. The table shows the latest 100 files. Hover over a filename for its SHA-256. The full list is in `manifest.jsonl`. Cancellation preserves committed files and records an incomplete run. Closing the window during recovery requests cancellation. Close again after the worker stops.
 5. Use **Verify files** for the last output, or **Verify folder** to select another run. Verification checks the saved bytes against the local manifest. It cannot prove authenticity or that the original file was intact. Handle recovered files as untrusted data.
 
-Only native picker selections supply file paths. The app uses no shell, external scripts or general filesystem permission in the webview. Verification can take time and runs to completion.
+Only native picker selections supply file paths. The app uses no shell, external scripts or general filesystem permission in the webview. Use **Cancel verification** to stop a long check.
 
 ## Browse an existing filesystem
 
-Choose an image containing one volume, or inspect a partitioned image and select the desired partition in the range menu. Choose **Browse files** to list FAT12/16/32, exFAT, NTFS, ext2/3/4, HFS+/HFSX or ReiserFS 3.5/3.6 records. Whole image starts at byte zero. Choose the destination when saving each record. See the reader notes for [FAT and exFAT](../docs/fatvol.md), [NTFS](../docs/ntfs.md), [ext](../docs/ext.md), [HFS](../docs/hfs.md) and [ReiserFS](../docs/reiser.md). HFS and ReiserFS list live records only. ReiserFS requires a clean unmount.
+Choose an image containing one volume, or inspect a partitioned image and select the desired partition in the range menu. Choose **Browse files** to list FAT12/16/32, exFAT, NTFS, ext2/3/4, HFS+/HFSX or ReiserFS 3.5/3.6 records. Whole image starts at byte zero. Choose the destination when saving a record or copying a folder. See the reader notes for [FAT and exFAT](../docs/fatvol.md), [NTFS](../docs/ntfs.md), [ext](../docs/ext.md), [HFS](../docs/hfs.md) and [ReiserFS](../docs/reiser.md). HFS and ReiserFS list live records only. ReiserFS requires a clean unmount.
 
 - Search for a case-insensitive substring of a path. **Deleted only** and **Recoverable only** can be combined. The browser lists up to 100 entries per page. Listings over the 32 MiB cache budget require a new metadata scan for each search or page.
-- **Save as…** rechecks the file by its exact ID. Choose a fresh filename on a separate drive. The dialog suggests a neutral filename derived from the record ID. Names stored inside the image are only display labels. Existing paths cannot be overwritten.
+- **Save as…** rechecks the file by its exact ID. Choose a fresh filename on a separate drive. The dialog suggests a neutral filename derived from the record ID. The picker never uses an image label as a suggested filename. Existing paths cannot be overwritten.
 - Copy the displayed SHA-256 digest to keep a record of the exported bytes. Single-file exports have no scan manifest. Allocation checks cannot guarantee that deleted contents survived intact. Keep the image stable throughout browsing and extraction.
+
+### Copy a folder or volume
+
+1. Choose **Copy folder…** on a directory row, or **Copy volume files…** for the entire filesystem. Clear **Recoverable only** to see directories. The folder includes all matching descendants of that exact, case-sensitive path. Records sharing the same display path are grouped together.
+2. Review the scope. The copy spans all pages even when a search is active. **Copy deleted files only** starts with the current **Deleted only** setting and can be changed independently. The default maximum is 100,000 files. Leave the size limit blank for no total byte cap. Sparse holes count toward the limit. Files that cannot be recovered or do not fit are skipped.
+3. Choose a trusted parent folder on a separate drive. Rescue creates a new `Rescue-files-<Unix milliseconds>` folder. The `files/` tree uses portable names. See `manifest.jsonl` for original labels, record IDs, output paths and SHA-256 hashes. **Cancel copy** keeps completed files. An interrupted copy has no successful `summary.json`.
+4. Check the saved and skipped counts. **Verify copy** checks the saved tree, manifest and completion summary. To check it later, use **Verify folder…** and select the folder containing the manifest. A copy that reached its limits can verify successfully. Verification covers the saved files only.
+
+### Browse with a boot backup
+
+If the primary boot record is damaged on a FAT32, exFAT or NTFS volume, open **Browse files** and choose **Use boot backup…** even if the initial listing failed. Confirm the absolute byte offset, exact length and logical sector size. You can narrow the range inside your current selection. Exclude padding and include the final backup sector for NTFS.
+
+**Browse with backup** requires a single validated backup and an invalid primary. The engine reads the backup in memory and revalidates it for both single-file and recursive recovery. No repaired image is created. Choose **Use primary** to return to normal browsing, or close and reopen the browser. See the [boot record guide](../docs/boot.md) for limitations.
 
 ## Check and repair volume metadata
 

@@ -63,6 +63,10 @@ impl Selection {
     }
 
     fn narrow(&self, req: &Request) -> Reply<(u64, u64)> {
+        self.validate(&req.offset, &req.length, req.sector, req.tool)
+    }
+
+    fn validate(&self, offset: &str, length: &str, sector: u32, tool: Tool) -> Reply<(u64, u64)> {
         fn bytes(value: &str) -> Reply<u64> {
             if value.len() <= 20
                 && value.bytes().all(|b| b.is_ascii_digit())
@@ -72,20 +76,20 @@ impl Selection {
             }
             Err("Enter byte values as whole decimal numbers.".into())
         }
-        let start = bytes(&req.offset)?;
-        let len = bytes(&req.length)?;
+        let start = bytes(offset)?;
+        let len = bytes(length)?;
         let outside = "The volume must fit inside the selected range.";
         let delta = start.checked_sub(self.offset).ok_or(outside)?;
         if len == 0 || delta > self.length || len > self.length - delta {
             return Err(outside.into());
         }
-        if !matches!(req.sector, 512 | 1024 | 2048 | 4096) {
+        if !matches!(sector, 512 | 1024 | 2048 | 4096) {
             return Err("Unsupported sector size.".into());
         }
-        let alignment = match req.tool {
+        let alignment = match tool {
             Tool::Ext | Tool::Mft => 1, // geometry comes from the selected volume
             Tool::Hfs => 512,
-            _ => u64::from(req.sector),
+            _ => u64::from(sector),
         };
         if !start.is_multiple_of(alignment) || !len.is_multiple_of(alignment) {
             return Err(format!(
@@ -282,6 +286,18 @@ impl Workspace {
             sector,
             filesystem,
         })
+    }
+
+    pub(super) fn backup_bounds(
+        &self,
+        partition: Option<usize>,
+        offset: &str,
+        length: &str,
+        sector: u32,
+        cancel: &Cancel,
+    ) -> Reply<(u64, u64)> {
+        self.selection(partition, cancel)?
+            .validate(offset, length, sector, Tool::Boot)
     }
 
     fn run_volume(

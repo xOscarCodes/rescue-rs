@@ -27,7 +27,8 @@ function lock(busy: boolean) {
   }
 }
 function error(reason: unknown) {
-  const notice = document.querySelector<HTMLElement>("dialog[open] .notice") ?? get<HTMLElement>("#error");
+  const modals = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+  const notice = modals[modals.length - 1]?.querySelector<HTMLElement>(".notice") ?? get<HTMLElement>("#error");
   notice.hidden = !reason;
   notice.textContent = reason ? String(reason) : "";
 }

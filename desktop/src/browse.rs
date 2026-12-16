@@ -1,5 +1,7 @@
 //! Native-only paths and exact per-volume identifiers for metadata recovery.
 use super::{Reply, Workspace};
+
+pub(super) mod copy;
 use rescue::{
     Cancel,
     filesystem::{self, Entry, Filesystem},
@@ -42,14 +44,41 @@ impl Stamp {
 pub(super) struct Browser {
     stamp: Stamp,
     base: u64,
-    filesystem: Filesystem,
+    backup: Option<Boot>,
+    filesystem: Option<Filesystem>,
     cache: Option<Vec<Entry>>,
     // Only offer IDs from the last successful page of this volume.
     available: Vec<u64>,
+    directories: Vec<(usize, String, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Boot {
+    length: u64,
+    sector: u32,
+}
+
+impl From<Boot> for filesystem::Backup {
+    fn from(b: Boot) -> Self {
+        Self {
+            length: b.length,
+            sector: b.sector,
+        }
+    }
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupRequest {
+    offset: String,
+    length: String,
+    sector: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Query {
+    backup: Option<BackupRequest>,
     partition: Option<usize>,
     search: String,
     deleted: bool,
@@ -59,7 +88,7 @@ pub(super) struct Query {
 
 #[derive(Serialize)]
 pub(super) struct Page {
-    filesystem: Filesystem,
+    filesystem: Option<Filesystem>,
     base: String,
     total: u64,
     rows: Vec<Row>,
@@ -106,26 +135,40 @@ impl Page {
 
 impl Workspace {
     fn list_page(&self, mut q: Query, cancel: Cancel) -> Reply<Page> {
-        let (image, base, last) = {
+        let (image, mut base, last) = {
             let mut s = self.lock();
+            let last = s.browser.take();
             let base = s.range(q.partition)?.0;
-            (
-                s.image.clone().ok_or("Choose an image first.")?,
-                base,
-                s.browser.take(),
-            )
+            (s.image.clone().ok_or("Choose an image first.")?, base, last)
         };
         let stamp = Stamp::read(&image)?;
+        let backup = if let Some(req) = &q.backup {
+            let (start, length) =
+                self.backup_bounds(q.partition, &req.offset, &req.length, req.sector, &cancel)?;
+            base = start;
+            Some(Boot {
+                length,
+                sector: req.sector,
+            })
+        } else {
+            None
+        };
         let mut browser = match last {
-            Some(b) if b.stamp == stamp && b.base == base => b,
+            Some(b) if b.stamp == stamp && b.base == base && b.backup == backup => b,
             _ => Browser {
                 stamp,
                 base,
-                filesystem: filesystem::detect(&image, base, &cancel).map_err(|e| {
-                    format!(
-                        "{e}. Select a FAT, exFAT, NTFS, HFS+, ext or ReiserFS volume under Inspect partitions."
-                    )
-                })?,
+                backup,
+                // A valid backup can be the only readable boot record. Its
+                // filesystem type comes from the validated listing below.
+                filesystem: if backup.is_some() {
+                    None
+                } else {
+                    Some(filesystem::detect(&image, base, &cancel).map_err(|e| {
+                        format!("{e}. Select a supported volume under Inspect partitions or try a boot backup.")
+                    })?)
+                },
+                directories: vec![],
                 cache: None,
                 available: vec![],
             },
@@ -150,7 +193,8 @@ impl Workspace {
             // while streaming again, so even the last entry stays searchable.
             let mut remaining = CACHE_BYTES;
             let mut entries = Some(Vec::new());
-            filesystem::list(&image, base, &cancel, |entry| {
+            let visit = |entry: Entry| {
+                page.filesystem = Some(entry.filesystem);
                 page.add(&q, &entry);
                 if let Some(rows) = &mut entries {
                     let cost = std::mem::size_of::<Entry>() + entry.path.capacity();
@@ -161,8 +205,13 @@ impl Workspace {
                         rows.push(entry);
                     }
                 }
-            })
+            };
+            match backup {
+                Some(b) => filesystem::list_with_backup(&image, base, b.into(), &cancel, visit),
+                None => filesystem::list(&image, base, &cancel, visit),
+            }
             .map_err(|e| e.to_string())?;
+            browser.filesystem = page.filesystem;
             browser.cache = entries;
         }
         if Stamp::read(&image)? != browser.stamp {
@@ -173,6 +222,13 @@ impl Workspace {
             .iter()
             .filter(|r| r.recoverable)
             .filter_map(|r| r.id.parse().ok())
+            .collect();
+        browser.directories = page
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.directory)
+            .map(|(index, row)| (index, row.id.clone(), row.path.clone()))
             .collect();
         self.lock().browser = Some(browser);
         Ok(page)
@@ -185,14 +241,18 @@ impl Workspace {
         cancel: Cancel,
     ) -> Reply<Option<Saved>> {
         let id: u64 = id.parse().map_err(|_| "Invalid file ID.")?;
-        let (image, base) = {
+        let (image, base, backup) = {
             let s = self.lock();
             let b = s
                 .browser
                 .as_ref()
                 .filter(|b| b.available.contains(&id))
                 .ok_or("Select a recoverable file from the current list.")?;
-            (s.image.clone().ok_or("Choose an image first.")?, b.base)
+            (
+                s.image.clone().ok_or("Choose an image first.")?,
+                b.base,
+                b.backup,
+            )
         };
         let Some(destination) = pick(id)? else {
             return Ok(None);
@@ -212,8 +272,13 @@ impl Workspace {
         {
             return Err(CHANGED.into());
         }
-        let sha256 = filesystem::recover(&image, base, id, &destination, &cancel)
-            .map_err(|e| e.to_string())?;
+        let sha256 = match backup {
+            Some(b) => {
+                filesystem::recover_with_backup(&image, base, b.into(), id, &destination, &cancel)
+            }
+            None => filesystem::recover(&image, base, id, &destination, &cancel),
+        }
+        .map_err(|e| e.to_string())?;
         Ok(Some(Saved {
             destination,
             sha256,
@@ -283,6 +348,7 @@ mod tests {
 
     fn deleted() -> Query {
         Query {
+            backup: None,
             partition: None,
             search: "Ld.TxT".into(),
             deleted: true,
@@ -345,7 +411,7 @@ mod tests {
     #[test]
     fn pages_keep_exact_ids_and_sizes() {
         let mut page = Page {
-            filesystem: Filesystem::Ntfs,
+            filesystem: Some(Filesystem::Ntfs),
             base: "0".into(),
             rows: vec![],
             total: 0,

@@ -55,6 +55,7 @@ struct Session {
     model: Option<PathBuf>,
     layout: Option<disk::Layout>,
     browser: Option<browse::Browser>,
+    copy_output: Option<PathBuf>,
     running: Option<Cancel>,
     report: Report,
 }
@@ -74,6 +75,7 @@ impl Session {
         self.image = Some(path);
         self.layout = None;
         self.browser = None;
+        self.copy_output = None;
         self.report = Report::default();
     }
 }
@@ -283,32 +285,57 @@ fn default_threads() -> usize {
     Options::default().threads
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum VerifyTarget {
+    Scan,
+    Copy,
+    Folder,
+}
+
 #[tauri::command]
 async fn verify(
     app: AppHandle,
     state: State<'_, Workspace>,
-    last: bool,
+    target: VerifyTarget,
 ) -> Reply<Option<(PathBuf, Verification)>> {
     state
-        .worker(move |ws, _| {
-            let path = if last {
-                ws.lock()
+        .worker(move |ws, cancel| {
+            let path = match target {
+                VerifyTarget::Copy => ws
+                    .lock()
+                    .copy_output
+                    .clone()
+                    .ok_or("No filesystem copy yet.")?,
+                VerifyTarget::Scan => ws
+                    .lock()
                     .report
                     .output
                     .clone()
-                    .ok_or("No recovery folder yet.")?
-            } else {
-                let Some(p) = app
-                    .dialog()
-                    .file()
-                    .set_title("Choose a recovery folder with manifest.jsonl")
-                    .blocking_pick_folder()
-                else {
-                    return Ok(None);
-                };
-                p.into_path().map_err(|e| e.to_string())?
+                    .ok_or("No recovery folder yet.")?,
+                VerifyTarget::Folder => {
+                    let Some(p) = app
+                        .dialog()
+                        .file()
+                        .set_title("Choose a recovery folder with manifest.jsonl")
+                        .blocking_pick_folder()
+                    else {
+                        return Ok(None);
+                    };
+                    p.into_path().map_err(|e| e.to_string())?
+                }
             };
-            let result = rescue::verify(&path).map_err(|e| e.to_string())?;
+            let result = match target {
+                VerifyTarget::Copy => rescue::filesystem::verify_copy(&path, &cancel),
+                _ => rescue::verify_with_cancel(&path, &cancel),
+            }
+            .map_err(|e| {
+                if cancel.cancelled() {
+                    "Verification cancelled.".into()
+                } else {
+                    e.to_string()
+                }
+            })?;
             Ok(Some((path, result)))
         })
         .await
@@ -334,6 +361,7 @@ fn main() {
             inspect,
             browse::browse,
             browse::extract,
+            browse::copy::copy_tree,
             journal::replay_journal,
             volume::volume_bounds,
             volume::volume_tool,
