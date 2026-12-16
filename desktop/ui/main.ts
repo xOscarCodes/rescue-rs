@@ -1,13 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import "./main.css";
+import { get, text, input, button, dialog, range, partition, size, state, start, error, action, display } from "./common";
+import { loadFormats, selectedFormats, validSettings, showTypes } from "./formats";
+import "./browse";
 
 type Finding = {
   offset: number; size: number; filename: string; sha256: string;
   integrity: "partial" | "estimated" | "checksum" | "structural";
+  fragments?: { offset: number; size: number }[];
   prediction: { label: string } | null;
 };
 type Snapshot = {
   stats: {
+    skipped_allocated: number; fragmented: number; fragment_ambiguous: number;
+    fragment_limited: number; fragment_block_size: number;
     total: number; scanned: number; elapsed_ms: number; files: number;
     bytes: number; in_flight_bytes: number; cancelled: boolean; candidates: number; rejected: number;
   };
@@ -21,29 +27,19 @@ type Verification = {
   checked: number; failed: number; extra: number; completed: boolean; examples: string[];
 };
 
-const get = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
-const text = (selector: string, value: string) => { get(selector).textContent = value; };
-const input = (id: string) => get<HTMLInputElement>("#" + id);
-const button = (id: string) => get<HTMLButtonElement>("#" + id);
-const dialog = (id: string) => get<HTMLDialogElement>("#" + id);
-const range = get<HTMLSelectElement>("#range");
-const start = button("start");
-const state = { image: "", destination: "", model: "", busy: false, hasReport: false };
 const settings = () => ({
   threads: input("threads").valueAsNumber,
   limit_mib: input("limit").valueAsNumber,
   partial: input("partial").checked,
   embedded: input("embedded").checked,
   extended: input("extended").checked,
-  partition: range.value === "" ? null : Number(range.value)
+  formats: selectedFormats(),
+  fragments: input("fragments").checked,
+  fragment_block_size: Number(get<HTMLSelectElement>("#block").value),
+  unallocated: input("unallocated").checked,
+  partition: partition()
 });
 
-function size(n: number): string {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return Number(n.toFixed(i && n < 100 ? 1 : 0)) + " " + units[i];
-}
 function time(ms: number) {
   const s = Math.floor(ms / 1000);
   const parts = [Math.floor(s / 60) % 60, s % 60];
@@ -56,32 +52,11 @@ function summary() {
   text("#summary", [
     s.threads + (s.threads === 1 ? " thread" : " threads"),
     size(s.limit_mib * 1048576) + " per file",
-    s.extended ? "Extended signatures" : "Standard signatures",
+    s.formats.length ? s.formats.length + (s.formats.length === 1 ? " file type" : " file types")
+      : s.extended ? "Extended signatures" : "Standard signatures",
+    s.unallocated && "Free space only", s.fragments && "Fragments (" + size(s.fragment_block_size) + ")",
     s.partial && "Partial files", s.embedded && "Embedded files", state.model && "AI labels"
   ].filter(Boolean).join(" · "));
-}
-function lock(busy: boolean) {
-  state.busy = busy;
-  document.querySelectorAll<HTMLButtonElement>(".lock").forEach(el => { el.disabled = busy; });
-  button("inspect").disabled = busy || !state.image;
-  start.disabled = busy || !state.destination || !state.image;
-  if (!state.hasReport) {
-    text("#state", !state.image ? "Waiting for source" : !state.destination ? "Choose a destination" : "Ready to recover");
-    text("#scanned", state.image ? "Scan has not started" : "No image selected");
-  }
-}
-function error(reason: unknown) {
-  const notice = document.querySelector<HTMLElement>("dialog[open] .notice") ?? get<HTMLElement>("#error");
-  notice.hidden = !reason;
-  notice.textContent = reason ? String(reason) : "";
-}
-async function action(work: () => Promise<void>) {
-  if (state.busy) return;
-  error("");
-  lock(true);
-  try { await work(); }
-  catch (err) { error(err); }
-  finally { lock(false); }
 }
 function clearRange() {
   range.replaceChildren();
@@ -90,6 +65,7 @@ function clearRange() {
 }
 function clearReport() {
   state.hasReport = false;
+  get("#fragmentStats").hidden = true;
   results([], null);
   get<HTMLProgressElement>("progress").value = 0;
   text("#percent", "0%");
@@ -120,15 +96,21 @@ button("clearModel").onclick = () => action(async () => {
   text("#model span", "Choose local AI model…");
   button("clearModel").hidden = true;
 });
-button("options").onclick = () => dialog("settings").showModal();
-get("#settingsForm").onsubmit = e => { e.preventDefault(); dialog("settings").close(); };
+button("options").onclick = () => {
+  showTypes(false);
+  dialog("settings").showModal();
+};
+input("fragments").onchange = () => {
+  get<HTMLSelectElement>("#block").disabled = !input("fragments").checked;
+};
+get("#settingsForm").onsubmit = e => { e.preventDefault(); if (validSettings()) dialog("settings").close(); };
 dialog("settings").onclose = summary;
 document.querySelectorAll(".dismiss").forEach(el => {
   el.addEventListener("click", () => el.closest("dialog")!.close());
 });
 document.querySelectorAll("dialog").forEach(el => {
   el.oncancel = e => {
-    if (state.busy || (el.id === "settings" && !get<HTMLFormElement>("#settingsForm").reportValidity())) {
+    if (state.busy || (el.id === "settings" && !validSettings())) {
       e.preventDefault();
     }
   };
@@ -144,7 +126,7 @@ function inspect() {
     const list = layout.partitions;
     range.replaceChildren(new Option("Whole image · " + size(layout.size), ""));
     list.forEach((p, i) => {
-      const description = [i + 1, size(p.size), p.filesystem || p.kind, p.name, "Offset " + p.offset].filter(Boolean).join(" · ");
+      const description = [i + 1, size(p.size), p.filesystem || p.kind, display(p.name), "Offset " + p.offset].filter(Boolean).join(" · ");
       range.add(new Option(description, String(i)));
     });
     range.hidden = false;
@@ -174,6 +156,12 @@ function results(recent: Finding[], output: string | null) {
     const name = row.insertCell();
     name.textContent = f.filename;
     name.title = "SHA-256: " + f.sha256;
+    if (f.fragments?.length) {
+      const runs = document.createElement("small");
+      runs.textContent = "Reassembled · " + f.fragments.length + " fragments";
+      runs.title = f.fragments.map(r => "Offset " + r.offset + " · " + size(r.size)).join("\n");
+      name.append(runs);
+    }
     if (f.prediction) {
       const label = document.createElement("small");
       label.textContent = "AI · " + f.prediction.label;
@@ -191,11 +179,17 @@ function render(report: Snapshot, done: boolean) {
   const pct = s.total ? (s.scanned / s.total) * 100 : 0;
   get<HTMLProgressElement>("progress").value = pct;
   text("#percent", Math.floor(pct) + "%");
-  text("#scanned", size(s.scanned) + " of " + size(s.total) + " scanned" +
+  get("#fragmentStats").hidden = !s.fragment_block_size;
+  text("#fragmentStats", [
+    "Fragments · " + size(s.fragment_block_size) + " blocks", s.fragmented + " joined",
+    s.fragment_ambiguous + " ambiguous", s.fragment_limited + " hit search limits"
+  ].join(" · "));
+  text("#scanned", size(s.scanned) + " of " + size(s.total) +
+    (s.skipped_allocated ? " covered · " + size(s.skipped_allocated) + " skipped" : " scanned") +
     (!done && s.in_flight_bytes ? " · Copying " + size(s.in_flight_bytes) : ""));
   text("#files", s.files.toLocaleString());
   text("#bytes", size(s.bytes));
-  text("#speed", s.elapsed_ms ? size(s.scanned * 1000 / s.elapsed_ms) + "/s" : "—");
+  text("#speed", s.elapsed_ms ? size((s.scanned - s.skipped_allocated) * 1000 / s.elapsed_ms) + "/s" : "—");
   text("#elapsed", time(s.elapsed_ms));
   results(report.recent, report.output);
   if (!done) return;
@@ -207,6 +201,7 @@ function render(report: Snapshot, done: boolean) {
 
 let recovering = false;
 async function run() {
+  clearReport();
   state.hasReport = recovering = true;
   get(".status").classList.add("active");
   text("#state", "Recovering files");
@@ -216,7 +211,6 @@ async function run() {
   get("#start use").setAttribute("href", "#stop");
   start.classList.add("stop");
   start.disabled = false;
-  results([], null);
   // One outstanding poll, scoped to this run. A late response must never
   // overwrite the final snapshot or a subsequent run.
   let finished = false;
@@ -277,5 +271,6 @@ button("verify").onclick = () => verify(false);
 button("verifyLast").onclick = () => verify(true);
 void action(async () => {
   input("threads").value = String(await invoke<number>("default_threads"));
+  await loadFormats();
   summary();
 });

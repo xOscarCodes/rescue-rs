@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod browse;
+
 use rescue::{Cancel, Event, Finding, Options, Stats, Verification, disk};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -30,6 +32,7 @@ impl Report {
             Event::Found(f) => {
                 // A later I/O failure may prevent a final progress event.
                 self.stats.files += 1;
+                self.stats.fragmented += u64::from(!f.fragments.is_empty());
                 self.stats.bytes += f.size;
                 self.stats.in_flight_bytes = 0;
                 if self.recent.len() == RECENT {
@@ -49,14 +52,26 @@ struct Session {
     parent: Option<PathBuf>,
     model: Option<PathBuf>,
     layout: Option<disk::Layout>,
+    browser: Option<browse::Browser>,
     running: Option<Cancel>,
     report: Report,
 }
 
 impl Session {
+    fn range(&self, index: Option<usize>) -> Reply<(u64, Option<u64>)> {
+        let Some(i) = index else { return Ok((0, None)) };
+        let p = self
+            .layout
+            .as_ref()
+            .and_then(|l| l.partitions.get(i))
+            .ok_or("Inspect the source and select a partition again.")?;
+        Ok((p.offset, Some(p.size)))
+    }
+
     fn select_image(&mut self, path: PathBuf) {
         self.image = Some(path);
         self.layout = None;
+        self.browser = None;
         self.report = Report::default();
     }
 }
@@ -101,6 +116,7 @@ impl Workspace {
         let image = {
             let mut s = self.lock();
             s.layout = None;
+            s.browser = None;
             s.image.clone().ok_or("Choose an image first.")?
         };
         let layout = disk::inspect(&image, sector, false, &cancel).map_err(|e| e.to_string())?;
@@ -144,6 +160,10 @@ struct Settings {
     partial: bool,
     embedded: bool,
     extended: bool,
+    formats: Vec<String>,
+    fragments: bool,
+    fragment_block_size: u64,
+    unallocated: bool,
     partition: Option<usize>,
 }
 
@@ -152,7 +172,14 @@ impl Settings {
         if !(1..=32).contains(&self.threads) || self.limit_mib == 0 {
             return Err("Use 1–32 threads and a positive file size limit.".into());
         }
-        let mut opts = Options {
+        let (offset, length) = s.range(self.partition)?;
+        Ok(Options {
+            offset,
+            length,
+            formats: self.formats.clone(),
+            fragments: self.fragments,
+            fragment_block_size: self.fragment_block_size,
+            unallocated: self.unallocated,
             threads: self.threads,
             max_file_size: u64::from(self.limit_mib) << 20,
             partial: self.partial,
@@ -160,17 +187,7 @@ impl Settings {
             extended: self.extended,
             ai_model: s.model.clone(),
             ..Options::default()
-        };
-        if let Some(i) = self.partition {
-            let p = s
-                .layout
-                .as_ref()
-                .and_then(|l| l.partitions.get(i))
-                .ok_or("Inspect the source and select a partition again.")?;
-            opts.offset = p.offset;
-            opts.length = Some(p.size);
-        }
-        Ok(opts)
+        })
     }
 }
 
@@ -255,6 +272,11 @@ fn cancel(state: State<'_, Workspace>) {
 }
 
 #[tauri::command]
+fn catalog(extended: bool) -> Vec<rescue::Format> {
+    rescue::supported_formats(extended)
+}
+
+#[tauri::command]
 fn default_threads() -> usize {
     Options::default().threads
 }
@@ -298,6 +320,9 @@ fn main() {
             choose,
             clear_model,
             inspect,
+            browse::browse,
+            browse::extract,
+            catalog,
             recover,
             progress,
             cancel,
@@ -328,6 +353,10 @@ mod tests {
             partial: false,
             embedded: false,
             extended: true,
+            formats: vec![],
+            fragments: false,
+            fragment_block_size: 512,
+            unallocated: false,
             partition: None,
         }
     }
@@ -351,6 +380,7 @@ mod tests {
                 filename: None,
                 sha256: None,
                 prediction: None,
+                fragments: vec![],
             }));
         }
         assert_eq!(report.recent.len(), RECENT);
@@ -383,8 +413,10 @@ mod tests {
     fn recover_and_verify_a_partition_without_touching_input() {
         let root = tempfile::tempdir().unwrap();
         let image = root.path().join("fixture.img");
-        let data = b"BLENDER123BLENDER4567";
-        std::fs::write(&image, data).unwrap();
+        let gif =
+            b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+        let data = gif.repeat(2);
+        std::fs::write(&image, &data).unwrap();
         let ws = Workspace::default();
         {
             let mut s = ws.lock();
@@ -396,8 +428,8 @@ mod tests {
                 sector_size: 512,
                 warnings: vec![],
                 partitions: vec![disk::Partition {
-                    offset: 10,
-                    size: 11,
+                    offset: gif.len() as u64,
+                    size: gif.len() as u64,
                     filesystem: None,
                     name: String::new(),
                     kind: String::new(),
@@ -412,7 +444,7 @@ mod tests {
         let result = ws.recover(config, Cancel::default()).unwrap();
         assert_eq!(result.error, None);
         assert_eq!(result.stats.files, 1);
-        assert_eq!(result.recent[0].offset, 10);
+        assert_eq!(result.recent[0].offset, gif.len() as u64);
         let output = result.output.unwrap();
         assert!(rescue::verify(&output).unwrap().ok());
         std::fs::write(

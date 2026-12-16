@@ -32,7 +32,7 @@ p { line-height: 1.55; overflow-wrap: anywhere }
 main { display: grid; grid-template-columns: clamp(278px, 33%, 382px) minmax(0, 1fr); min-height: 0 }
 aside { display: flex; flex-direction: column; padding: var(--pad); background: white; border-right: 1px solid var(--line); gap: clamp(20px, 4vh, 38px); overflow: auto }
 aside h2 { font-size: 14px; font-weight: 620; margin-bottom: 10px }
-aside p, #inspect, #range { margin-top: 10px }
+aside p, .source-actions, #range { margin-top: 10px }
 .picker { width: 100%; padding: 15px 13px; justify-content: flex-start; gap: 11px; border-radius: 10px; font-weight: 500 }
 .picker svg:first-child, #options svg:first-child { color: var(--teal) }
 .picker svg:last-child, #options svg:last-child { width: 17px; margin-left: auto; color: #697f82 }
@@ -90,7 +90,7 @@ input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(-
   body { grid-template-rows: 58px minmax(0, 1fr) }
   aside, article { gap: 16px }
   .picker { padding: 10px }
-  aside p, #inspect, #range { margin-top: 6px }
+  aside p, .source-actions, #range { margin-top: 6px }
   .setup { padding-top: 15px }
   .status { padding: 16px 18px }
   progress { margin-top: 9px }
@@ -101,4 +101,46 @@ input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(-
   th, td { padding: 8px 6px }
   th:first-child, td:first-child { padding-left: 14px }
   .illustration { height: 80px }
+}
+
+#fragmentStats { color: #b7e6da; font-size: 12px; margin-top: 14px }
+#settings { width: min(575px, 95vw) }
+dialog .row h2, .row label { margin: 0 }
+.switch { display: flex; padding: 3px; background: #eef4f3; border-radius: 9px }
+.switch button { padding: 6px 14px; border: none; background: transparent; font-size: 13px; color: var(--muted) }
+.switch [aria-pressed=true] { color: var(--teal); background: white; box-shadow: 0 1px 4px #10333320 }
+#scanOptions, #fileTypes { padding-top: 20px }
+.option-group, .footer { border-top: 1px solid var(--line); padding-top: 15px; margin-top: 16px }
+.option-group p { margin: 6px 0 0 }
+.option-group label, .option-group .model { margin: 0 }
+#block { font-size: 13px; padding: 6px }
+.footer .primary { margin: 0; width: 112px; padding: 10px 14px }
+.filter { margin: 14px 0; gap: 16px; font-size: 13px }
+.filter input[type=search] { flex: 1 }
+#formatList, #fileList { overflow-y: auto; border: 1px solid var(--line); border-radius: 9px }
+#formatList { height: clamp(222px, 39vh, 310px) }
+#formatList label { margin: 0; padding: 9px 12px; font-size: 13px; gap: 13px; cursor: pointer }
+#formatList label:hover, #entries tr:hover { background: #eff8f6 }
+#formatList input { flex: none }
+#formatList strong { width: 80px; flex: none; overflow-wrap: anywhere }
+#formatList small { overflow-wrap: anywhere }
+#formatList p, #listEmpty { padding: 20px; text-align: center }
+#browser { width: min(900px, 94vw) }
+#browserSource { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+#browser .notice { margin-bottom: 12px }
+#fileList { height: 48vh; min-height: 190px }
+#entries td:first-child { width: 49%; font: 13px/1.5 system-ui, sans-serif }
+#entries td:not(:first-child) { white-space: nowrap }
+#entries small { margin-top: 3px }
+#entries bdi { display: block; white-space: pre-wrap }
+#browser .footer { border: none; padding-top: 0 }
+#browser p:last-child { margin-bottom: 0; font-size: 12px }
+#matches { margin-right: auto }
+#digest { font: 13px/1.6 ui-monospace, monospace; background: #edf7f4; border-radius: 8px; padding: 11px; user-select: all }
+@media (max-height: 680px) {
+  #browser, #settings { padding: 16px 20px }
+  #scanOptions, #fileTypes { padding-top: 12px }
+  .option-group, .footer { padding-top: 10px; margin-top: 12px }
+  .inputs { margin-bottom: 10px }
+  #fileList { height: 45vh }
 }

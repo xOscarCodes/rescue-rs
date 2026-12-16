@@ -33,7 +33,10 @@
       <button class="picker lock" id="image">
         <svg><use href="#disk"/></svg><span>Choose disk image…</span><svg><use href="#next"/></svg>
       </button>
-      <button class="link lock" id="inspect" disabled>Inspect partitions</button>
+      <div class="row source-actions">
+        <button class="link lock" id="inspect" disabled>Inspect partitions</button>
+        <button class="link lock" id="browse" disabled>Browse files</button>
+      </div>
       <select class="lock" id="range" aria-label="Scan range" hidden></select>
     </section>
     <section>
@@ -63,6 +66,7 @@
         <div><dt>Avg. speed</dt><dd id="speed">—</dd></div>
         <div><dt>Elapsed</dt><dd id="elapsed">00:00</dd></div>
       </dl>
+      <div id="fragmentStats" hidden></div>
     </section>
     <div id="error" role="alert" hidden></div>
     <section class="results">
@@ -96,24 +100,97 @@
   </article>
 </main>
 <dialog id="settings" aria-labelledby="settings-title">
-  <h2 id="settings-title">Scan settings</h2>
   <form id="settingsForm">
-    <div class="inputs">
-      <label>Worker threads<input id="threads" type="number" min="1" max="32" required></label>
-      <label>Max file size (MiB)<input id="limit" type="number" min="1" max="4294967295" value="1024" required></label>
+    <div class="row">
+      <h2 id="settings-title">Scan settings</h2>
+      <div class="switch">
+        <button type="button" class="lock" id="optionsTab" aria-pressed="true">Options</button>
+        <button type="button" class="lock" id="formatsTab" aria-pressed="false">File types</button>
+      </div>
     </div>
-    <label><input type="checkbox" id="partial">Keep partial files</label>
-    <label><input type="checkbox" id="embedded">Look for embedded files</label>
-    <label><input type="checkbox" id="extended">Include extended signatures</label>
-    <p>Extended matches have estimated boundaries and may include unrelated data.</p>
-    <div class="model">
-      <button type="button" id="model" class="outline lock"><span>Choose local AI model…</span></button>
-      <button type="button" id="clearModel" class="link lock" hidden>Remove</button>
+    <div id="scanOptions">
+      <div class="inputs">
+        <label>Worker threads<input id="threads" type="number" min="1" max="32" required></label>
+        <label>Max file size (MiB)<input id="limit" type="number" min="1" max="4294967295" value="1024" required></label>
+      </div>
+      <label><input type="checkbox" id="partial">Keep partial files</label>
+      <label><input type="checkbox" id="embedded">Look for embedded files</label>
+      <div class="option-group">
+        <label><input type="checkbox" id="unallocated">Scan unallocated space only</label>
+        <p>Select a FAT, exFAT, NTFS or ext volume. Only clusters marked free are scanned.</p>
+      </div>
+      <div class="option-group">
+        <div class="row">
+          <label><input type="checkbox" id="fragments">Reassemble fragmented files</label>
+          <label>Block size<select id="block" disabled>
+            <option value="512">512 B</option><option value="1024">1 KiB</option>
+            <option value="2048">2 KiB</option><option value="4096">4 KiB</option>
+            <option value="8192">8 KiB</option><option value="16384">16 KiB</option>
+            <option value="32768">32 KiB</option><option value="65536">64 KiB</option>
+          </select></label>
+        </div>
+        <p>Slower. Tries one forward gap of up to 64 blocks in PNG, JPEG, GZ, ZIP and Ogg files.</p>
+      </div>
+      <div class="option-group">
+        <div class="model">
+          <button type="button" id="model" class="outline lock"><span>Choose local AI model…</span></button>
+          <button type="button" id="clearModel" class="link lock" hidden>Remove</button>
+        </div>
+        <p>Optional. Adds predicted labels to the saved file list.</p>
+      </div>
     </div>
-    <p>Optional. Adds predicted labels to the saved file list.</p>
+    <div id="fileTypes" hidden>
+      <label><input type="checkbox" id="extended">Include extended signatures</label>
+      <p>Extended matches may have estimated boundaries and include unrelated data.</p>
+      <div class="row filter">
+        <input type="search" id="formatSearch" aria-label="Find file types" placeholder="Search by extension or description">
+        <button type="button" id="allFormats" class="link">Select all</button>
+        <button type="button" id="noFormats" class="link">Clear all</button>
+      </div>
+      <div id="formatList"></div>
+    </div>
     <div class="notice" role="alert"></div>
-    <button type="submit" class="primary lock">Done</button>
+    <div class="row footer">
+      <button type="button" id="selection" class="link lock"></button>
+      <button type="submit" class="primary lock">Done</button>
+    </div>
   </form>
+</dialog>
+<dialog id="browser" aria-labelledby="browser-title">
+  <div class="row">
+    <h2 id="browser-title">Browse files</h2>
+    <small id="volume"></small>
+  </div>
+  <p id="browserSource"></p>
+  <form class="row filter" id="searchForm">
+    <input class="lock" type="search" id="search" maxlength="512" aria-label="Search paths" placeholder="Search paths">
+    <label><input type="checkbox" id="deleted" class="lock">Deleted only</label>
+    <label><input type="checkbox" id="recoverable" class="lock">Recoverable only</label>
+    <button class="outline lock">Search</button>
+  </form>
+  <div class="notice" role="alert"></div>
+  <div id="fileList">
+    <table>
+      <thead><tr><th>Path in image</th><th>Size</th><th>State</th><th>Export</th></tr></thead>
+      <tbody id="entries"></tbody>
+    </table>
+    <p id="listEmpty"></p>
+  </div>
+  <div class="row footer">
+    <small id="matches" role="status"></small>
+    <button class="outline" id="prev">Previous</button>
+    <button class="outline" id="nextPage">Next</button>
+    <button class="outline" id="cancelBrowse" hidden>Cancel</button>
+    <button class="primary lock dismiss">Close</button>
+  </div>
+  <p>Save to a separate drive. Deleted files may contain overwritten or unrelated data.</p>
+</dialog>
+<dialog id="saved" aria-labelledby="saved-title">
+  <h2 id="saved-title">File saved</h2>
+  <p id="savedPath"></p>
+  <strong>SHA-256</strong>
+  <p id="digest"></p>
+  <button class="primary dismiss">Close</button>
 </dialog>
 <dialog id="partitions" aria-labelledby="parts-title">
   <h2 id="parts-title">Inspect partitions</h2>

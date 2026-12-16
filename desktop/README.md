@@ -23,3 +23,19 @@ Use `rescue-desktop.exe` on Windows. A custom `CARGO_TARGET_DIR` changes the out
 5. Use **Verify files** for the last output, or **Verify folder** to select another run. Verification checks the saved bytes against the local manifest. It cannot prove authenticity or that the original file was intact. Handle recovered files as untrusted data.
 
 Only native picker selections supply file paths. The app uses no shell, external scripts or general filesystem permission in the webview. Verification can take time and runs to completion.
+
+## Browse an existing filesystem
+
+Choose an image containing one volume, or inspect a partitioned image and select the desired partition in the range menu. Choose **Browse files** to list FAT12/16/32, exFAT, NTFS or ext2/3/4 records. Whole image starts at byte zero. A separate destination folder is unnecessary for this workflow.
+
+- Search for a case-insensitive substring of a path. **Deleted only** and **Recoverable only** can be combined. The browser lists up to 100 entries per page. Listings over the 32 MiB cache budget require a new metadata scan for each search or page.
+- **Save as…** rechecks the file by its exact ID. Choose a fresh filename on a separate drive. The dialog suggests a neutral filename derived from the record ID. Names stored inside the image are only display labels. Existing paths cannot be overwritten.
+- Copy the displayed SHA-256 digest to keep a record of the exported bytes. Single-file exports have no scan manifest. Allocation checks cannot guarantee that deleted contents survived intact. Keep the image stable throughout browsing and extraction.
+
+## Narrow a scan
+
+In **Scan settings**, choose **File types** to filter the native signature catalog by extension or description. **Clear all** clears the whole selection, then check the desired families. For example, choose ZIP for ZIP-based documents. Extended signatures are optional and may produce estimated files.
+
+**Scan unallocated space only** uses the selected volume’s allocation metadata. Progress includes skipped areas. Average speed counts only scanned bytes. Files cannot span separate free runs.
+
+**Reassemble fragmented files** attempts one forward gap of up to 64 blocks for supported PNG, JPEG, gzip, ZIP and Ogg candidates. Choose a block size from 512 B to 64 KiB. This can be much slower. The status panel reports joined files, ambiguous candidates and searches that hit work limits. Hover over a reassembled entry's fragment count for its source runs. The scan manifest contains exact byte offsets.
