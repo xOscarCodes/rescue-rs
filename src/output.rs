@@ -7,13 +7,14 @@ use std::{
     path::Path,
 };
 
-fn name(offset: u64, ext: &str, integrity: Integrity) -> io::Result<String> {
+fn name(offset: u64, ext: &str, integrity: Integrity, fragmented: bool) -> io::Result<String> {
     if !(1..=16).contains(&ext.len()) || !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
         return Err(invalid("invalid file extension"));
     }
     let suffix = match integrity {
         Integrity::Partial => ".partial",
         Integrity::Estimated => ".estimated",
+        _ if fragmented => ".fragmented",
         _ => "",
     };
     Ok(format!("f{offset:016x}{suffix}.{ext}"))
@@ -88,6 +89,23 @@ impl Output {
             size: extent.size,
             extension: extent.extension.clone(),
             integrity: extent.integrity,
+            fragments: if let Some(gap) = v.gap() {
+                if gap.split >= extent.size {
+                    return Err(invalid("unused second fragment"));
+                }
+                vec![
+                    Fragment {
+                        offset,
+                        size: gap.split,
+                    },
+                    Fragment {
+                        offset: offset + gap.split + gap.skip,
+                        size: extent.size - gap.split,
+                    },
+                ]
+            } else {
+                Vec::new()
+            },
             sha256: None,
             filename: None,
             prediction: self
@@ -97,7 +115,12 @@ impl Output {
                 .transpose()?,
         };
         if let Some((dir, manifest)) = &mut self.dest {
-            let filename = name(offset, &extent.extension, extent.integrity)?;
+            let filename = name(
+                offset,
+                &extent.extension,
+                extent.integrity,
+                v.gap().is_some(),
+            )?;
             let mut tmp = tempfile::NamedTempFile::new_in(&*dir)?;
             let (hash, size) = copy_reporting(v.clone().take(extent.size), &mut tmp, progress)?;
             if size != extent.size {
@@ -168,6 +191,10 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
     let mut max_end = 0u64;
     let mut bytes = 0u64;
     let mut seen = 0u64;
+    let mut fragmented = 0u64;
+    let mut largest_gap = 0u64;
+    // Power-of-two alignment can be checked on the union of all low bits.
+    let mut alignment = 0u64;
     loop {
         line.clear();
         let len = lines.by_ref().take(16385).read_until(b'\n', &mut line)?;
@@ -178,7 +205,7 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
             return Err(invalid("oversized or unfinished manifest entry"));
         }
         let f: Finding = serde_json::from_slice(&line)?;
-        let expected = name(f.offset, &f.extension, f.integrity)?;
+        let expected = name(f.offset, &f.extension, f.integrity, !f.fragments.is_empty())?;
         if f.filename.as_deref() != Some(&expected)
             || last.is_some_and(|o| f.offset <= o)
             || f.size == 0
@@ -186,11 +213,33 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
             return Err(invalid("inconsistent manifest entry"));
         }
         first.get_or_insert(f.offset);
-        max_end = max_end.max(
-            f.offset
-                .checked_add(f.size)
-                .ok_or_else(|| invalid("manifest extent overflow"))?,
-        );
+        let end = |offset: u64, size: u64| {
+            offset
+                .checked_add(size)
+                .ok_or_else(|| invalid("manifest extent overflow"))
+        };
+        let physical_end = match f.fragments.as_slice() {
+            [] => end(f.offset, f.size)?,
+            [a, b]
+                if a.offset == f.offset
+                    && a.size > 0
+                    && b.size > 0
+                    && a.size.checked_add(b.size) == Some(f.size)
+                    && matches!(f.integrity, Integrity::Checksum | Integrity::Structural) =>
+            {
+                let gap = b
+                    .offset
+                    .checked_sub(end(a.offset, a.size)?)
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| invalid("invalid fragment order"))?;
+                alignment |= a.size | gap;
+                largest_gap = largest_gap.max(gap);
+                fragmented += 1;
+                end(b.offset, b.size)?
+            }
+            _ => return Err(invalid("inconsistent manifest fragments")),
+        };
+        max_end = max_end.max(physical_end);
         last = Some(f.offset);
         result.checked += 1;
         bytes = bytes
@@ -234,6 +283,15 @@ pub fn verify(dir: &Path) -> io::Result<Verification> {
             result.completed = !s.cancelled
                 && s.scanned == s.total
                 && s.files == result.checked
+                && s.fragmented == fragmented
+                && match s.fragment_block_size {
+                    0 => fragmented == 0 && s.fragment_limited == 0 && s.fragment_ambiguous == 0,
+                    block => {
+                        fragments::valid_block(block)
+                            && alignment.is_multiple_of(block)
+                            && largest_gap <= fragments::MAX_GAP_BLOCKS * block
+                    }
+                }
                 && s.bytes == bytes
                 && s.files.checked_add(s.rejected) == Some(s.candidates)
                 && s.in_flight_bytes == 0

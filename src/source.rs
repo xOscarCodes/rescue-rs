@@ -1,4 +1,4 @@
-use crate::{Cancel, invalid};
+use crate::{Cancel, fragments::Gap, invalid};
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
@@ -12,6 +12,7 @@ pub struct View<'a> {
     len: u64,
     pos: u64,
     cancel: &'a Cancel,
+    gap: Option<Gap>,
     // Only format probes have a budget. A cloned reader keeps sharing it.
     probe_bytes_left: Option<&'a AtomicU64>,
 }
@@ -29,12 +30,37 @@ impl<'a> View<'a> {
             len,
             pos: 0,
             cancel,
+            gap: None,
             probe_bytes_left: None,
         })
     }
     pub(crate) fn with_probe_budget(mut self, remaining: &'a AtomicU64) -> Self {
         self.probe_bytes_left = Some(remaining);
         self
+    }
+    /// Map a logical file onto two runs of this physical slice. Position
+    /// zero and the read budget are preserved, including across reader clones.
+    pub(crate) fn skipping(&self, gap: Gap, limit: u64) -> io::Result<Self> {
+        if self.gap.is_some()
+            || gap.split == 0
+            || gap.skip == 0
+            || gap.split >= limit
+            || gap
+                .split
+                .checked_add(gap.skip)
+                .is_none_or(|p| p >= self.len)
+        {
+            return Err(invalid("invalid fragment mapping"));
+        }
+        Ok(Self {
+            gap: Some(gap),
+            len: limit.min(self.len - gap.skip),
+            pos: 0,
+            ..self.clone()
+        })
+    }
+    pub(crate) fn gap(&self) -> Option<Gap> {
+        self.gap
     }
     pub fn len(&self) -> u64 {
         self.len
@@ -52,22 +78,22 @@ impl<'a> View<'a> {
         if let Some(bytes) = self.probe_bytes_left {
             // Charge a logical read once, even if the OS retries it. Never
             // allow a rejected request to wrap the counter back to u64::MAX.
-            bytes
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                    left.checked_sub(buf.len() as u64)
-                })
-                .map_err(|_| {
-                    io::Error::other(
-                        "format probe read budget exceeded, narrow the range or filter formats",
-                    )
-                })?;
+            charge(bytes, buf.len() as u64)?;
         }
-        let mut off = self.start + pos;
+        let mut logical = pos;
         while !buf.is_empty() {
             if self.cancel.cancelled() {
                 return Err(io::Error::other("cancelled"));
             }
-            let get = buf.len().min(256 * 1024);
+            let mut get = buf.len().min(256 * 1024);
+            let mut off = self.start + logical;
+            if let Some(gap) = self.gap {
+                if logical < gap.split {
+                    get = (get as u64).min(gap.split - logical) as usize;
+                } else {
+                    off += gap.skip;
+                }
+            }
             #[cfg(unix)]
             let read = std::os::unix::fs::FileExt::read_at(self.file, &mut buf[..get], off);
             #[cfg(windows)]
@@ -77,12 +103,30 @@ impl<'a> View<'a> {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 v => v?,
             };
-            off += count as u64;
+            logical += count as u64;
             buf = &mut buf[count..];
         }
         Ok(())
     }
 }
+#[derive(Debug)]
+pub(crate) struct BudgetExceeded;
+impl std::fmt::Display for BudgetExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("format probe read budget exceeded, narrow the range or filter formats")
+    }
+}
+impl std::error::Error for BudgetExceeded {}
+
+pub(crate) fn charge(bytes: &AtomicU64, count: u64) -> io::Result<()> {
+    bytes
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            left.checked_sub(count)
+        })
+        .map(|_| ())
+        .map_err(|_| io::Error::other(BudgetExceeded))
+}
+
 impl Read for View<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = (buf.len() as u64).min(self.len - self.pos) as usize;

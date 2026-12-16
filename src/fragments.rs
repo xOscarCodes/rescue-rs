@@ -1,0 +1,273 @@
+//! Single-gap carving. Every hypothesis reads the original image through a
+//! logical View. Only fully validated, unique mappings reach the copy path.
+use crate::{
+    Extent, Options, View, extra,
+    source::{BudgetExceeded, charge},
+};
+use std::{
+    io,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+mod archives;
+mod jpeg;
+mod pages;
+
+pub(crate) const MAX_GAP_BLOCKS: u64 = 64;
+const CANDIDATE_WORK: u64 = 128 << 20;
+
+pub(crate) fn valid_block(n: u64) -> bool {
+    (512..=65536).contains(&n) && n.is_power_of_two()
+}
+
+pub(crate) fn run_budget(total: u64) -> u64 {
+    total.saturating_mul(32).saturating_add(CANDIDATE_WORK)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Gap {
+    pub split: u64,
+    pub skip: u64,
+}
+
+pub(crate) enum Outcome {
+    Keep,
+    Reject,
+    Joined(Extent, Gap),
+    Ambiguous,
+    Limited { keep_original: bool },
+}
+
+pub(crate) fn eligible(key: &str, complete: bool) -> bool {
+    // A marker walk can accept sectors inserted into JPEG entropy data.
+    key == "jpg" || (!complete && matches!(key, "png" | "gz" | "zip" | "ogg"))
+}
+
+struct Search<'a> {
+    key: &'a str,
+    image: View<'a>,
+    max: u64,
+    block: u64,
+    budget: &'a AtomicU64,
+    found: Option<(Extent, Gap)>,
+    ambiguous: bool,
+    keep_original: bool,
+}
+
+fn read<const N: usize>(v: &View<'_>, pos: u64) -> io::Result<[u8; N]> {
+    let mut b = [0; N];
+    v.read_at(pos, &mut b)?;
+    Ok(b)
+}
+
+// Only logical end-of-view is evidence against a hypothesis. Source
+// errors (including a shortened image) must terminate the recovery.
+fn optional<T>(result: io::Result<Option<T>>) -> io::Result<Option<T>> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        r => r,
+    }
+}
+
+fn limited<T>() -> io::Result<T> {
+    Err(io::Error::other(BudgetExceeded))
+}
+
+impl<'a> Search<'a> {
+    fn spend(&self, cost: u64) -> io::Result<()> {
+        if self.image.cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
+        charge(self.budget, cost)
+    }
+
+    fn skips(&self, split: u64) -> impl Iterator<Item = u64> + use<> {
+        let limit = (self.image.len().saturating_sub(split + 1) / self.block).min(MAX_GAP_BLOCKS);
+        let block = self.block;
+        (1..=limit).map(move |n| n * block)
+    }
+
+    fn mapped(&self, gap: Gap) -> io::Result<View<'a>> {
+        self.spend(1024)?;
+        self.image.skipping(gap, self.max)
+    }
+
+    /// Cross-check the specialized search against the ordinary format probe.
+    /// Never prefer the first of two plausible sets of source addresses.
+    fn validate(&mut self, view: &View<'_>, expected: Option<u64>) -> io::Result<()> {
+        let gap = view.gap().expect("mapped candidate");
+        let Some(e) = optional(extra::probe(self.key, view))? else {
+            return Ok(());
+        };
+        if e.size <= gap.split || e.size > view.len() || expected.is_some_and(|n| n != e.size) {
+            return Ok(());
+        }
+        if self.key == "png" && !pages::pixels(self, view, e.size)? {
+            return Ok(());
+        }
+        if let Some((_, other)) = self.found {
+            self.ambiguous |= gap != other;
+        } else {
+            self.found = Some((e, gap));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn search(
+    key: &str,
+    image: &View<'_>,
+    opts: &Options,
+    remaining: &mut u64,
+) -> io::Result<Outcome> {
+    let block = opts.fragment_block_size;
+    let max = image.len().min(opts.max_file_size).min(CANDIDATE_WORK);
+    if max <= block || image.len() <= 2 * block {
+        return Ok(Outcome::Keep);
+    }
+    let allowance = (*remaining).min(CANDIDATE_WORK);
+    let budget = AtomicU64::new(allowance);
+    let mut s = Search {
+        key,
+        image: image.clone().with_probe_budget(&budget),
+        budget: &budget,
+        block,
+        max,
+        found: None,
+        ambiguous: false,
+        keep_original: true,
+    };
+    let result = s.spend(1024).and_then(|()| match key {
+        "jpg" => jpeg::search(&mut s),
+        "png" => pages::png(&mut s),
+        "ogg" => pages::ogg(&mut s),
+        "gz" => archives::gzip(&mut s),
+        "zip" => archives::zip(&mut s),
+        _ => Ok(()),
+    });
+    *remaining -= allowance - budget.load(Ordering::Relaxed);
+    match result {
+        Err(err)
+            if err
+                .get_ref()
+                .is_some_and(|cause| cause.is::<BudgetExceeded>()) =>
+        {
+            return Ok(Outcome::Limited {
+                keep_original: s.keep_original,
+            });
+        }
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(Outcome::Reject),
+        Err(err) => return Err(err),
+        Ok(()) => (),
+    }
+    Ok(if s.ambiguous {
+        Outcome::Ambiguous
+    } else if let Some((e, gap)) = s.found {
+        Outcome::Joined(e, gap)
+    } else if s.keep_original {
+        Outcome::Keep
+    } else {
+        Outcome::Reject
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cancel, Integrity, output::Output};
+    use std::{
+        fs,
+        io::{Read, Seek, SeekFrom, Write},
+    };
+
+    #[test]
+    fn seek_and_read_across_join_share_one_budget() -> io::Result<()> {
+        let mut f = tempfile::tempfile()?;
+        f.write_all(b"--abc1234def++")?;
+        let cancel = Cancel::default();
+        let bytes = AtomicU64::new(6);
+        let raw = View::new(&f, 2, 12, &cancel)?.with_probe_budget(&bytes);
+        let gap = Gap { split: 3, skip: 4 };
+        let mut v = raw.skipping(gap, 6)?;
+        assert_eq!(v.seek(SeekFrom::End(-5))?, 1);
+        let mut b = [0; 4];
+        v.read_exact(&mut b)?;
+        assert_eq!(&b, b"bcde");
+        assert_eq!(read::<2>(&v.clone(), 2)?, *b"cd");
+        assert!(read::<1>(&raw, 0).is_err());
+        assert!(v.skipping(gap, 6).is_err());
+        assert!(
+            raw.skipping(
+                Gap {
+                    split: 3,
+                    skip: u64::MAX
+                },
+                6
+            )
+            .is_err()
+        );
+        assert!(raw.skipping(Gap { split: 3, skip: 9 }, 6).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn work_limit_is_distinct_from_cancellation_and_actual_io_error() -> io::Result<()> {
+        let f = tempfile::tempfile()?;
+        f.set_len(4096)?;
+        let cancel = Cancel::default();
+        let raw = View::new(&f, 0, 4096, &cancel)?;
+        let opts = Options {
+            fragments: true,
+            ..Options::default()
+        };
+        let mut remaining = 1024;
+        assert!(matches!(
+            search("png", &raw, &opts, &mut remaining)?,
+            Outcome::Limited { .. }
+        ));
+        assert_eq!(remaining, 0);
+        f.set_len(1)?;
+        remaining = run_budget(4096);
+        assert!(
+            search("png", &raw, &opts, &mut remaining)
+                .is_err_and(|e| e.to_string().contains("shortened"))
+        );
+        cancel.cancel();
+        assert!(
+            search("jpg", &raw, &opts, &mut remaining).is_err_and(|e| e.to_string() == "cancelled")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_during_copy_cleans_up_both_runs() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dst = dir.path().join("out");
+        let mut out = Output::new(Some(&dst), &Options::default())?;
+        let f = tempfile::tempfile()?;
+        f.set_len(300_000)?;
+        let cancel = Cancel::default();
+        let v = View::new(&f, 0, 300_000, &cancel)?.skipping(
+            Gap {
+                split: 512,
+                skip: 1024,
+            },
+            256_000,
+        )?;
+        let e = Extent {
+            size: v.len(),
+            extension: "png".into(),
+            integrity: Integrity::Checksum,
+        };
+        let err = out
+            .publish(&v, 0, &e, |n| {
+                assert!(n > 512 && n < e.size);
+                cancel.cancel()
+            })
+            .unwrap_err();
+        assert_eq!(err.to_string(), "cancelled");
+        assert_eq!(fs::read_dir(&dst)?.count(), 1);
+        assert_eq!(fs::metadata(dst.join("manifest.jsonl"))?.len(), 0);
+        Ok(())
+    }
+}

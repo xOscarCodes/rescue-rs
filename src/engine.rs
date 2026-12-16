@@ -4,6 +4,7 @@ use aho_corasick::AhoCorasick;
 use rayon::prelude::*;
 use std::{
     cmp::Reverse,
+    collections::BTreeMap,
     fs::File,
     path::Path,
     sync::atomic::AtomicU64,
@@ -37,6 +38,11 @@ impl Scanner {
         if !(1..=32).contains(&opts.threads) || opts.chunk_size == 0 || opts.max_file_size == 0 {
             return Err(invalid(
                 "use 1..=32 threads and positive chunk and file sizes",
+            ));
+        }
+        if opts.fragments && !fragments::valid_block(opts.fragment_block_size) {
+            return Err(invalid(
+                "fragment block size must be a power of two from 512 to 65536",
             ));
         }
         if signatures.is_empty() || signatures.iter().any(|s| s.magic.is_empty()) {
@@ -143,6 +149,38 @@ struct Candidate {
     offset: u64,
     minimum: u64,
     extent: Extent,
+    gap: Option<fragments::Gap>,
+}
+
+// Only retain future runs. Hits arrive in ascending order and forward
+// gaps are bounded. A file in the gap remains eligible for recovery.
+#[derive(Default)]
+struct Coverage {
+    until: u64,
+    future: BTreeMap<u64, u64>,
+}
+impl Coverage {
+    fn advance(&mut self, pos: u64) {
+        while let Some((&start, &end)) = self.future.first_key_value() {
+            if start > pos.max(self.until) {
+                break;
+            }
+            self.until = self.until.max(end);
+            self.future.pop_first();
+        }
+    }
+
+    fn insert(&mut self, offset: u64, size: u64, gap: Option<fragments::Gap>) {
+        if let Some(g) = gap {
+            self.until = self.until.max(offset + g.split);
+            let stop = offset + g.skip + size;
+            let next = self.future.entry(offset + g.split + g.skip).or_insert(stop);
+            *next = (*next).max(stop);
+        } else {
+            self.until = self.until.max(offset + size);
+        }
+        self.advance(offset);
+    }
 }
 
 struct Recovery<'a, F> {
@@ -155,7 +193,8 @@ struct Recovery<'a, F> {
     stats: Stats,
     start: Instant,
     last_progress: Instant,
-    covered_until: u64,
+    covered: Coverage,
+    fragment_budget: u64,
     probe_bytes_left: AtomicU64,
     // A partial or estimated tail waits for the next accepted start or its cap.
     pending: Option<Candidate>,
@@ -170,7 +209,12 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         }
     }
 
-    fn publish(&mut self, offset: u64, extent: Extent) -> io::Result<()> {
+    fn publish(
+        &mut self,
+        offset: u64,
+        extent: Extent,
+        gap: Option<fragments::Gap>,
+    ) -> io::Result<()> {
         if self.cancel.cancelled() {
             return Ok(());
         }
@@ -180,7 +224,11 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         if extent.size > self.opts.max_output_bytes - self.stats.bytes {
             return Err(invalid("max_output_bytes exceeded"));
         }
-        let view = View::new(self.image, offset, extent.size, self.cancel)?;
+        let view = match gap {
+            None => View::new(self.image, offset, extent.size, self.cancel)?,
+            Some(g) => View::new(self.image, offset, self.end - offset, self.cancel)?
+                .skipping(g, extent.size)?,
+        };
         let finding = self.output.publish(&view, offset, &extent, |done| {
             if self.last_progress.elapsed() >= Duration::from_millis(200) {
                 self.last_progress = Instant::now();
@@ -190,12 +238,15 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 (self.event)(Event::Progress(snapshot));
             }
         })?;
-        if matches!(
-            extent.integrity,
-            Integrity::Checksum | Integrity::Structural
-        ) {
-            self.covered_until = self.covered_until.max(offset + extent.size);
+        if !self.opts.embedded
+            && matches!(
+                extent.integrity,
+                Integrity::Checksum | Integrity::Structural
+            )
+        {
+            self.covered.insert(offset, extent.size, gap);
         }
+        self.stats.fragmented += u64::from(gap.is_some());
         self.stats.files += 1;
         self.stats.bytes += extent.size;
         (self.event)(Event::Found(finding));
@@ -208,7 +259,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
             if tail.extent.size < tail.minimum {
                 self.stats.rejected += 1;
             } else {
-                self.publish(tail.offset, tail.extent)?;
+                self.publish(tail.offset, tail.extent, None)?;
             }
         }
         Ok(())
@@ -225,8 +276,14 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
         Ok(())
     }
 
-    fn probe(&self, offset: u64, hits: &[Hit], scanner: &Scanner) -> io::Result<Option<Candidate>> {
-        if !self.opts.embedded && offset < self.covered_until {
+    fn probe(
+        &mut self,
+        offset: u64,
+        hits: &[Hit],
+        scanner: &Scanner,
+    ) -> io::Result<Option<Candidate>> {
+        self.covered.advance(offset);
+        if offset < self.covered.until {
             return Ok(None);
         }
         let mut fallback = None;
@@ -247,35 +304,69 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 continue;
             }
             let integrity = if sig.structured {
-                match extra::probe(&sig.key, &view) {
-                    Ok(Some(extent)) if (minimum..=limit).contains(&extent.size) => {
-                        return Ok(Some(Candidate {
-                            offset,
-                            minimum,
-                            extent,
-                        }));
-                    }
-                    Ok(_) => continue,
-                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                        if !self.opts.partial {
-                            continue;
-                        }
-                        Integrity::Partial
-                    }
+                let (mut extent, truncated) = match extra::probe(&sig.key, &view) {
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => (None, true),
                     Err(e) => return Err(e),
+                    Ok(v) => (v.filter(|e| (minimum..=limit).contains(&e.size)), false),
+                };
+                let mut gap = None;
+                if self.opts.fragments && fragments::eligible(&sig.key, extent.is_some()) {
+                    let physical = View::new(self.image, offset, self.end - offset, self.cancel)?;
+                    match fragments::search(
+                        &sig.key,
+                        &physical,
+                        self.opts,
+                        &mut self.fragment_budget,
+                    )? {
+                        fragments::Outcome::Joined(e, g) => {
+                            extent = Some(e);
+                            gap = Some(g);
+                        }
+                        fragments::Outcome::Keep => {}
+                        fragments::Outcome::Reject => extent = None,
+                        fragments::Outcome::Ambiguous => {
+                            self.stats.fragment_ambiguous += 1;
+                            extent = None;
+                        }
+                        fragments::Outcome::Limited { keep_original } => {
+                            self.stats.fragment_limited += 1;
+                            if !keep_original {
+                                extent = None;
+                            }
+                        }
+                    }
                 }
+                if let Some(extent) = extent {
+                    return Ok(Some(Candidate {
+                        offset,
+                        minimum,
+                        extent,
+                        gap,
+                    }));
+                }
+                if !truncated || !self.opts.partial {
+                    continue;
+                }
+                Integrity::Partial
             } else {
                 Integrity::Estimated
             };
             fallback.get_or_insert_with(|| Candidate {
                 offset,
                 minimum,
+                gap: None,
                 extent: Extent {
-                    size: if sig.structured {
-                        limit
-                    } else {
-                        limit.min(ESTIMATE_LIMIT)
-                    },
+                    size: self
+                        .covered
+                        .future
+                        .first_key_value()
+                        .map_or(limit, |(&p, _)| p - offset)
+                        .min(limit)
+                        .min(if sig.structured {
+                            u64::MAX
+                        } else {
+                            ESTIMATE_LIMIT
+                        }),
                     extension: sig.key.clone(),
                     integrity,
                 },
@@ -317,7 +408,7 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
                 Some(c) => match c.extent.integrity {
                     Integrity::Partial | Integrity::Estimated => self.pending = Some(c),
                     Integrity::Checksum | Integrity::Structural => {
-                        self.publish(offset, c.extent)?
+                        self.publish(offset, c.extent, c.gap)?
                     }
                 },
             }
@@ -334,7 +425,8 @@ impl<F: FnMut(Event)> Recovery<'_, F> {
 /// in source order. Progress updates occur between chunks and candidates,
 /// so long probes and copies can delay an update. Cancellation returns the
 /// totals committed so far. Cumulative format reads are limited to 16 times
-/// the selected image length plus 64 MiB. Output copies are separate.
+/// the selected image length plus 64 MiB. Optional fragment search has
+/// its own work budget. Output copies are separate.
 pub fn run(
     image: &Path,
     output: Option<&Path>,
@@ -364,12 +456,18 @@ pub fn run(
         event,
         stats: Stats {
             range_offset: opts.offset,
+            fragment_block_size: if opts.fragments {
+                opts.fragment_block_size
+            } else {
+                0
+            },
             total,
             ..Stats::default()
         },
         start,
         last_progress: start,
-        covered_until: 0,
+        covered: Coverage::default(),
+        fragment_budget: fragments::run_budget(total),
         probe_bytes_left: AtomicU64::new(total.saturating_mul(16).saturating_add(64 << 20)),
         pending: None,
     };

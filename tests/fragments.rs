@@ -1,0 +1,489 @@
+//! Portable fixtures with known original bytes, including real compressed
+//! streams and a baseline JPEG with restart intervals.
+use flate2::{
+    Compression,
+    write::{DeflateEncoder, GzEncoder, ZlibEncoder},
+};
+use rescue::{Cancel, Event, Finding, Fragment, Integrity, Options, Stats, run, verify};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
+
+fn noise(n: usize) -> Vec<u8> {
+    let mut x = 42u32;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .collect()
+}
+
+fn chunk(buf: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
+    buf.extend((payload.len() as u32).to_be_bytes());
+    let i = buf.len();
+    buf.extend(kind);
+    buf.extend(payload);
+    buf.extend(crc32fast::hash(&buf[i..]).to_be_bytes());
+}
+
+fn png(extra: &[u8], width: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend([0, 0, 0, 1, 8, 0, 0, 0, 0]);
+    chunk(&mut b, b"IHDR", &header);
+    if !extra.is_empty() {
+        chunk(&mut b, b"ruSt", extra);
+    }
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+    z.write_all(&[0]).unwrap();
+    z.write_all(&noise(width as usize)).unwrap();
+    let data = z.finish().unwrap();
+    for record in data.chunks(5000) {
+        chunk(&mut b, b"IDAT", record);
+    }
+    chunk(&mut b, b"IEND", &[]);
+    b
+}
+
+fn jpeg() -> Vec<u8> {
+    // A 512×512 uniform gray image. Each of 4096 blocks encodes zero DC
+    // difference and immediate EOB. Every 32 blocks restart the predictor.
+    let mut b = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+    b.extend([1; 64]);
+    b.extend([0xff, 0xc0, 0, 11, 8, 2, 0, 2, 0, 1, 1, 0x11, 0]);
+    b.extend([0xff, 0xc4, 0, 38]);
+    for id in [0, 16] {
+        b.extend([id, 1]);
+        b.extend([0; 16]);
+    }
+    b.extend([0xff, 0xdd, 0, 4, 0, 32, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0]);
+    for i in 0..128 {
+        b.extend([0; 8]);
+        if i < 127 {
+            b.extend([0xff, 0xd0 + (i % 8)]);
+        }
+    }
+    b.extend([0xff, 0xd9]);
+    b
+}
+
+fn ogg() -> Vec<u8> {
+    let mut file = Vec::new();
+    for (seq, flags, n) in [(0, 2, 3072), (1, 4, 32)] {
+        let mut b = vec![0; 27];
+        b[..5].copy_from_slice(b"OggS\x00");
+        b[5] = flags;
+        b[14] = 9;
+        b[18] = seq;
+        b[26] = (n / 255 + 1) as u8;
+        b.extend(vec![255; n / 255]);
+        b.push((n % 255) as u8);
+        b.extend(noise(n));
+        let mut crc = 0u32;
+        for &x in &b {
+            crc ^= u32::from(x) << 24;
+            for _ in 0..8 {
+                crc = (crc << 1) ^ if crc >> 31 == 1 { 0x04c11db7 } else { 0 };
+            }
+        }
+        b[22..26].copy_from_slice(&crc.to_le_bytes());
+        file.extend(b);
+    }
+    file
+}
+
+fn zip(raw: &[u8], deflate: bool) -> Vec<u8> {
+    let data = if deflate {
+        let mut z = DeflateEncoder::new(Vec::new(), Compression::default());
+        z.write_all(raw).unwrap();
+        z.finish().unwrap()
+    } else {
+        raw.to_vec()
+    };
+    let mut b = vec![0; 30];
+    b[..4].copy_from_slice(b"PK\x03\x04");
+    b[4] = 20;
+    b[8] = if deflate { 8 } else { 0 };
+    b[14..18].copy_from_slice(&crc32fast::hash(raw).to_le_bytes());
+    b[18..22].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    b[22..26].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+    b[26] = 1;
+    b.push(b'a');
+    b.extend(data);
+    let start = b.len() as u32;
+    let mut cd = vec![0; 46];
+    cd[..4].copy_from_slice(b"PK\x01\x02");
+    cd[6..32].copy_from_slice(&b[4..30]);
+    b.extend(cd);
+    b.push(b'a');
+    b.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+    b.extend(47u32.to_le_bytes());
+    b.extend(start.to_le_bytes());
+    b.extend([0, 0]);
+    b
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut z = GzEncoder::new(Vec::new(), Compression::default());
+    z.write_all(data).unwrap();
+    z.finish().unwrap()
+}
+fn gap(raw: &[u8], split: usize, foreign: &[u8]) -> Vec<u8> {
+    [&raw[..split], foreign, &raw[split..]].concat()
+}
+
+fn options(key: &str) -> Options {
+    Options {
+        fragments: true,
+        formats: vec![key.into()],
+        threads: 3,
+        chunk_size: 317,
+        ..Options::default()
+    }
+}
+
+fn scan(path: &Path, dst: Option<&Path>, opts: &Options) -> io::Result<(Stats, Vec<Finding>)> {
+    let mut hits = Vec::new();
+    let stats = run(path, dst, opts, &Cancel::default(), |e| {
+        if let Event::Found(f) = e {
+            hits.push(f);
+        }
+    })?;
+    Ok((stats, hits))
+}
+
+#[test]
+fn recover_two_runs_with_exact_logical_limit_and_real_checksums() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let random = noise(9000);
+    let redundant = noise(2000).repeat(6);
+    for (i, (key, raw, split, blocks)) in [
+        ("png", png(&[], 21_000), 8192, 3),
+        ("png", png(&noise(140_000), 8), 131_072, 2),
+        ("ogg", ogg(), 1024, 3),
+        ("gz", gzip(&random), 512, 2),
+        ("gz", gzip(&redundant), 1024, 1),
+        ("zip", zip(&random, false), 512, 2),
+        ("zip", zip(&random, true), 2048, 1),
+        ("zip", zip(&redundant, true), 1024, 2),
+        ("jpg", jpeg(), 512, 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = tmp.path().join(format!("case_{i}"));
+        let mut image = vec![0x55; 201];
+        image.extend(gap(&raw, split, &vec![0; blocks * 512]));
+        fs::write(&path, &image)?;
+        let opts = Options {
+            offset: 201,
+            max_file_size: raw.len() as u64,
+            ..options(key)
+        };
+        let (stats, hits) = scan(&path, Some(&dir), &opts)?;
+        assert_eq!(
+            (stats.files, stats.fragmented),
+            (1, 1),
+            "case {i} {key}: {stats:?} {hits:?}"
+        );
+        assert_eq!(stats.bytes, raw.len() as u64);
+        let f = &hits[0];
+        assert_eq!(
+            f.fragments,
+            [
+                Fragment {
+                    offset: 201,
+                    size: split as u64
+                },
+                Fragment {
+                    offset: (201 + split + blocks * 512) as u64,
+                    size: (raw.len() - split) as u64
+                }
+            ]
+        );
+        assert_eq!(
+            f.integrity,
+            if matches!(key, "jpg" | "zip") {
+                Integrity::Structural
+            } else {
+                Integrity::Checksum
+            }
+        );
+        let name = f.filename.as_ref().unwrap();
+        assert!(name.contains(".fragmented."));
+        assert_eq!(fs::read(dir.join(name))?, raw);
+        assert_eq!(fs::read(&path)?, image);
+        assert!(verify(&dir)?.ok());
+        let (_, dry) = scan(
+            &path,
+            None,
+            &Options {
+                threads: 1,
+                ..opts.clone()
+            },
+        )?;
+        assert_eq!(dry[0].fragments, f.fragments);
+        assert!(dry[0].sha256.is_none() && dry[0].filename.is_none());
+        let short = Options {
+            length: Some((image.len() - 202) as u64),
+            ..opts.clone()
+        };
+        assert_eq!(scan(&path, None, &short)?.0.fragmented, 0);
+        assert_eq!(
+            scan(
+                &path,
+                None,
+                &Options {
+                    max_file_size: raw.len() as u64 - 1,
+                    ..opts
+                }
+            )?
+            .0
+            .fragmented,
+            0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn jpeg_marker_walk_can_absorb_foreign_sectors_but_entropy_cannot() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let raw = jpeg();
+    let mut image = gap(&raw, 1024, &[0; 512]);
+    fs::write(&path, &image)?;
+    let (_, old) = scan(
+        &path,
+        None,
+        &Options {
+            fragments: false,
+            ..options("jpg")
+        },
+    )?;
+    assert_eq!(old[0].size, image.len() as u64);
+    let (_, new) = scan(&path, None, &options("jpg"))?;
+    assert_eq!(new[0].size, raw.len() as u64);
+    assert_eq!(new[0].fragments[0].size, 1024);
+    // Damage the very first restart sequence, before any legal split.
+    let rst = image.windows(2).position(|p| p == [0xff, 0xd0]).unwrap();
+    image[rst + 1] = 0xd4;
+    fs::write(&path, &image)?;
+    assert!(scan(&path, None, &options("jpg"))?.1.is_empty());
+    Ok(())
+}
+
+#[test]
+fn all_physical_runs_suppress_embedded_hits_but_the_gap_is_scanned() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let inner = png(&[], 8);
+    let mut extra = noise(2300);
+    extra[10..10 + inner.len()].copy_from_slice(&inner);
+    extra[1600..1600 + inner.len()].copy_from_slice(&inner);
+    let outer = png(&extra, 12);
+    let mut other = vec![0; 512];
+    other[16..16 + inner.len()].copy_from_slice(&inner);
+    fs::write(&path, gap(&outer, 1024, &other))?;
+    let (stats, hits) = scan(&path, None, &options("png"))?;
+    assert_eq!(stats.files, 2);
+    assert_eq!(hits[0].size, outer.len() as u64);
+    assert_eq!(hits[1].offset, 1040);
+    assert!(hits[1].fragments.is_empty());
+    let (all, _) = scan(
+        &path,
+        None,
+        &Options {
+            embedded: true,
+            ..options("png")
+        },
+    )?;
+    assert_eq!((all.files, all.fragmented), (4, 1));
+    Ok(())
+}
+
+#[test]
+fn ambiguity_and_unchecked_pixel_streams_are_refused() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let raw = png(&noise(640), 8);
+    let mut image = gap(&raw, 512, &[0; 512]);
+    image.resize(1536, 0);
+    image.extend(&raw[512..]);
+    fs::write(&path, &image)?;
+    let (stats, hits) = scan(&path, None, &options("png"))?;
+    assert!(hits.is_empty());
+    assert_eq!(stats.fragment_ambiguous, 1);
+    let mut bad = raw;
+    let at = bad.windows(4).position(|p| p == b"IDAT").unwrap();
+    bad[at + 4] ^= 1;
+    let end = bad.len() - 16;
+    let crc = crc32fast::hash(&bad[at..end]);
+    bad[end..end + 4].copy_from_slice(&crc.to_be_bytes());
+    fs::write(&path, gap(&bad, 512, &[0; 512]))?;
+    assert!(scan(&path, None, &options("png"))?.1.is_empty());
+    Ok(())
+}
+
+#[test]
+fn png_chunk_fields_and_search_boundaries() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    // Split in a chunk CRC, directly before a new header, or inside its length/type.
+    for n in [469, 467, 465, 461] {
+        let raw = png(&noise(n), 32);
+        fs::write(&path, gap(&raw, 512, &vec![0; 512 * 64]))?;
+        assert_eq!(
+            scan(&path, None, &options("png"))?.0.fragmented,
+            1,
+            "payload {n}"
+        );
+        fs::write(&path, gap(&raw, 512, &vec![0; 512 * 65]))?;
+        assert_eq!(scan(&path, None, &options("png"))?.0.fragmented, 0);
+    }
+    let raw = png(&noise(7000), 16);
+    fs::write(&path, gap(&raw, 4096, &[0; 4096]))?;
+    assert_eq!(
+        scan(
+            &path,
+            None,
+            &Options {
+                fragment_block_size: 4096,
+                ..options("png")
+            }
+        )?
+        .0
+        .fragmented,
+        1
+    );
+    for n in [0, 1, 512 + 1, u64::MAX] {
+        let out = tmp.path().join(n.to_string());
+        let opts = Options {
+            fragment_block_size: n,
+            ..options("png")
+        };
+        assert!(scan(&path, Some(&out), &opts).is_err());
+        assert!(!out.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn manifest_checks_order_alignment_bounds_and_hash() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let out = tmp.path().join("folder");
+    fs::write(&path, gap(&png(&[], 2048), 512, &[0; 512]))?;
+    let (_, hits) = scan(&path, Some(&out), &options("png"))?;
+    let original = &hits[0];
+    let manifest = out.join("manifest.jsonl");
+    for field in 0..7 {
+        let mut bad = original.clone();
+        match field {
+            0 => bad.fragments[0].offset += 1,
+            1 => bad.fragments[1].offset = 512,
+            2 => bad.fragments[1].offset = u64::MAX,
+            3 => bad.fragments[1].size += 1,
+            4 => bad.fragments[1].offset += 512,
+            5 => bad.fragments[1].offset -= 1,
+            _ => bad.fragments.clear(),
+        }
+        fs::write(&manifest, format!("{}\n", serde_json::to_string(&bad)?))?;
+        assert!(!verify(&out).is_ok_and(|v| v.ok()));
+    }
+    fs::write(&manifest, format!("{}\n", serde_json::to_string(original)?))?;
+    assert!(verify(&out)?.ok());
+    let file = out.join(original.filename.as_ref().unwrap());
+    let mut data = fs::read(&file)?;
+    data[1024] ^= 1;
+    fs::write(&file, data)?;
+    assert_eq!(verify(&out)?.failed, 1);
+    Ok(())
+}
+
+#[test]
+fn output_limits_and_orderly_cancellation_apply_to_logical_files() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let raw = png(&[], 1547);
+    let image = gap(&raw, 512, &[0; 512]);
+    fs::write(&path, image.repeat(2))?;
+    let opts = Options {
+        max_output_bytes: raw.len() as u64,
+        ..options("png")
+    };
+    let fail = tmp.path().join("limited");
+    assert!(scan(&path, Some(&fail), &opts).is_err());
+    let report = verify(&fail)?;
+    assert_eq!(
+        (report.checked, report.failed, report.completed),
+        (1, 0, false)
+    );
+    let out = tmp.path().join("cancelled");
+    let cancel = Cancel::default();
+    let stats = run(&path, Some(&out), &opts, &cancel, |e| {
+        if matches!(e, Event::Found(_)) {
+            cancel.cancel()
+        }
+    })?;
+    assert!(stats.cancelled);
+    assert_eq!(
+        (stats.files, stats.fragmented, stats.bytes),
+        (1, 1, raw.len() as u64)
+    );
+    assert!(!verify(&out)?.completed);
+    Ok(())
+}
+
+#[test]
+fn an_estimate_in_the_gap_stops_at_the_second_run() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let mut foreign = [0u8; 512];
+    foreign[7..14].copy_from_slice(b"BLENDER");
+    let raw = png(&[], 2048);
+    fs::write(&path, gap(&raw, 512, &foreign))?;
+    let opts = Options {
+        formats: vec!["png".into(), "blend".into()],
+        extended: true,
+        ..options("png")
+    };
+    let (stats, hits) = scan(&path, None, &opts)?;
+    assert_eq!((stats.files, stats.bytes), (2, raw.len() as u64 + 505));
+    assert_eq!(hits[1].integrity, Integrity::Estimated);
+    assert_eq!((hits[1].offset, hits[1].size), (519, 505));
+    assert!(hits[1].fragments.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_oversize_crc_search_does_not_hide_later_files() -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("image");
+    let raw = png(&[], 4);
+    let mut image = fs::File::create(&path)?;
+    image.write_all(&raw[..33])?;
+    image.write_all(&9_000_000u32.to_be_bytes())?;
+    image.write_all(b"ruSt")?;
+    image.seek(SeekFrom::Start(9_001_024))?;
+    image.write_all(&raw)?;
+    drop(image);
+    let opts = Options {
+        chunk_size: 64 << 10,
+        ..options("png")
+    };
+    let (stats, hits) = scan(&path, None, &opts)?;
+    assert_eq!(
+        (stats.fragment_limited, stats.files, stats.fragmented),
+        (1, 1, 0)
+    );
+    assert_eq!(hits[0].offset, 9_001_024);
+    Ok(())
+}

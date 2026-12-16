@@ -23,6 +23,7 @@ pub mod fatvol;
 pub mod filesystem;
 mod formats;
 pub mod ntfs;
+mod fragments;
 mod output;
 pub use engine::run;
 pub use output::{Verification, verify};
@@ -40,6 +41,10 @@ pub struct Options {
     pub embedded: bool,
     pub partial: bool,
     pub extended: bool,
+    /// Try bounded, format-validated recovery across one forward gap.
+    pub fragments: bool,
+    /// Allocation unit for both the initial run and the skipped bytes.
+    pub fragment_block_size: u64,
     pub ai_model: Option<PathBuf>,
     /// Optional PhotoRec-style text file. All custom hits are estimates.
     pub signature_file: Option<PathBuf>,
@@ -60,6 +65,8 @@ impl Default for Options {
             embedded: false,
             partial: false,
             extended: false,
+            fragments: false,
+            fragment_block_size: 512,
             ai_model: None,
             signature_file: None,
         }
@@ -84,6 +91,12 @@ pub enum Integrity {
     Estimated,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Fragment {
+    /// Absolute offset in the source image.
+    pub offset: u64,
+    pub size: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Finding {
     pub offset: u64,
     pub size: u64,
@@ -92,6 +105,9 @@ pub struct Finding {
     pub filename: Option<String>,
     pub sha256: Option<String>,
     pub prediction: Option<ai::Prediction>,
+    /// Physical source runs in copy order. Empty for a contiguous finding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fragments: Vec<Fragment>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stats {
@@ -106,6 +122,18 @@ pub struct Stats {
     pub candidates: u64,
     pub rejected: u64,
     pub files: u64,
+    /// Published findings assembled from multiple source runs.
+    #[serde(default)]
+    pub fragmented: u64,
+    /// Candidates with multiple validated reconstructions, none published.
+    #[serde(default)]
+    pub fragment_ambiguous: u64,
+    /// Candidates for which the bounded search exhausted its work budget.
+    #[serde(default)]
+    pub fragment_limited: u64,
+    /// Search allocation unit in bytes, or zero if disabled.
+    #[serde(default)]
+    pub fragment_block_size: u64,
     pub bytes: u64,
     pub elapsed_ms: u64,
     pub cancelled: bool,
