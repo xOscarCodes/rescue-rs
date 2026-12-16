@@ -36,6 +36,27 @@ struct Destination {
 enum Command {
     /// Serve the recovery tools to a local MCP client over stdio.
     Mcp(mcp::Config),
+    /// List whole disks with OS-reported sizes, without reading file contents.
+    Devices {
+        #[arg(skip)]
+        granted: Option<Vec<rescue::devices::Device>>,
+    },
+    /// Make a read-only acquisition of an offline disk listed by devices.
+    AcquireDisk {
+        /// Exact device path reported by devices. No partition name or symlink.
+        disk: PathBuf,
+        #[arg(skip)]
+        granted: Option<rescue::devices::Device>,
+        /// Destination directory on a separate drive.
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Verify and continue a compatible interrupted whole-disk acquisition.
+        #[arg(long)]
+        resume: bool,
+        /// Substitute zeroes and log sectors that fail repeated reads.
+        #[arg(long)]
+        salvage: bool,
+    },
     /// Copy a regular file or readable Unix block device to a raw image directory.
     Acquire {
         source: PathBuf,
@@ -761,6 +782,62 @@ fn mbr_selection(
         .collect())
 }
 
+fn acquisition(
+    out: &mut impl Write,
+    json: bool,
+    quiet: bool,
+    cancel: &Cancel,
+    run: impl FnOnce(&mut dyn FnMut(u64, u64)) -> io::Result<rescue::acquire::Report>,
+) -> io::Result<()> {
+    let bar = if quiet || json {
+        ProgressBar::hidden()
+    } else {
+        ProgressBar::new(0).with_style(
+            ProgressStyle::with_template("{bytes}/{total_bytes} {bytes_per_sec}").unwrap(),
+        )
+    };
+    let mut written = Ok(());
+    let mut latest = None;
+    let report = run(&mut |done, total| {
+        bar.set_length(total);
+        bar.set_position(done);
+        if json
+            && !quiet
+            && written.is_ok()
+            && (done == total
+                || latest.is_none_or(|t: std::time::Instant| t.elapsed().as_millis() >= 200))
+        {
+            written = line(
+                out,
+                &json!({"event":"progress","data":{"bytes":done,"total":total}}),
+            );
+            latest = Some(std::time::Instant::now());
+            if written.is_err() {
+                cancel.cancel();
+            }
+        }
+    });
+    bar.finish_and_clear();
+    written?;
+    let report = report?;
+    if json {
+        line(out, &json!({"event":"summary","data":report}))?;
+    } else {
+        writeln!(
+            out,
+            "Saved {} bytes, {} unreadable sectors, SHA-256 {}",
+            report.bytes, report.failed_sectors, report.sha256
+        )?;
+        if report.failed_sectors > 0 {
+            writeln!(
+                out,
+                "Warning: some sectors were replaced with zeroes. Review bad-sectors.jsonl."
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
     use Command::*;
     let Cli {
@@ -782,54 +859,47 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 salvage,
                 sector_size,
             };
-            let bar = if quiet || json {
-                ProgressBar::hidden()
-            } else {
-                ProgressBar::new(0).with_style(
-                    ProgressStyle::with_template("{bytes}/{total_bytes} {bytes_per_sec}").unwrap(),
-                )
+            acquisition(out, json, quiet, cancel, |progress| {
+                rescue::acquire::acquire(&source, &output, &options, cancel, progress)
+            })?;
+        }
+        Devices { granted } => {
+            let disks = match granted {
+                Some(list) => list,
+                None => rescue::devices::list(cancel)?,
             };
-            let mut written = Ok(());
-            let mut latest = None;
-            let report =
-                rescue::acquire::acquire(&source, &output, &options, cancel, |done, total| {
-                    bar.set_length(total);
-                    bar.set_position(done);
-                    if json
-                        && !quiet
-                        && written.is_ok()
-                        && (done == total
-                            || latest
-                                .is_none_or(|t: std::time::Instant| t.elapsed().as_millis() >= 200))
-                    {
-                        written = line(
-                            out,
-                            &json!({"event":"progress","data":{"bytes":done,"total":total}}),
-                        );
-                        latest = Some(std::time::Instant::now());
-                        if written.is_err() {
-                            cancel.cancel();
-                        }
-                    }
-                });
-            bar.finish_and_clear();
-            written?;
-            let report = report?;
-            if json {
-                line(out, &json!({"event":"summary","data":report}))?;
-            } else {
-                writeln!(
-                    out,
-                    "Saved {} bytes, {} unreadable sectors, SHA-256 {}",
-                    report.bytes, report.failed_sectors, report.sha256
-                )?;
-                if report.failed_sectors > 0 {
+            if !json {
+                writeln!(out, "Device\tBytes\tLogical sector\tModel")?;
+            }
+            for disk in disks {
+                if json {
+                    line(out, &disk)?;
+                } else {
                     writeln!(
                         out,
-                        "Warning: some sectors were replaced with zeroes. Review bad-sectors.jsonl."
+                        "{}\t{}\t{}\t{:?}",
+                        disk.path.display(),
+                        disk.size,
+                        disk.sector_size,
+                        disk.model
                     )?;
                 }
             }
+        }
+        AcquireDisk {
+            disk,
+            granted,
+            output,
+            resume,
+            salvage,
+        } => {
+            let device = match granted {
+                Some(d) => d,
+                None => rescue::devices::Device::select(&disk, cancel)?,
+            };
+            acquisition(out, json, quiet, cancel, |progress| {
+                rescue::acquire::acquire_disk(&device, &output, resume, salvage, cancel, progress)
+            })?;
         }
         Assemble {
             image,

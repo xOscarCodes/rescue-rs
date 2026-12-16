@@ -31,6 +31,7 @@ pub mod boot;
 mod boundaries;
 mod catalog;
 mod custom;
+pub mod devices;
 mod dfxml;
 pub mod disk;
 mod engine;

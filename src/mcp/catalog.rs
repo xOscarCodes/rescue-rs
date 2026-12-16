@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, ffi::OsString};
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Input,
+    Disk,
     Dir,
     Output,
     Flag,
@@ -67,6 +68,7 @@ fn classify(arg: &clap::Arg) -> Kind {
     }
     match arg.get_id().as_str() {
         "backup" | "image" | "source" | "ai_model" | "signature_file" => Kind::Input,
+        "disk" => Kind::Disk,
         "dir" | "samples" | "continue_from" => Kind::Dir,
         "output" => Kind::Output,
         "map" => Kind::Map,
@@ -90,13 +92,15 @@ fn classify(arg: &clap::Arg) -> Kind {
     }
 }
 
-pub(super) fn build(writes: bool) -> Tools {
+pub(super) fn build(writes: bool, devices: &[rescue::devices::Device]) -> Tools {
     let mut cli = Cli::command();
     cli.build();
     let mut tools = Tools::new();
     for cmd in cli.get_subcommands() {
         let op = cmd.get_name();
-        if matches!(op, "help" | "mcp") {
+        if matches!(op, "help" | "mcp")
+            || (matches!(op, "devices" | "acquire-disk") && devices.is_empty())
+        {
             continue;
         }
         let name = format!("rescue_{}", op.replace('-', "_"));
@@ -114,6 +118,9 @@ pub(super) fn build(writes: bool) -> Tools {
                 classify(arg)
             };
             let mut spec = match kind {
+                Kind::Disk => {
+                    json!({"type":"string","enum":devices.iter().map(|d|&d.path).collect::<Vec<_>>()})
+                }
                 Kind::Flag => json!({"type":"boolean"}),
                 Kind::Number => num(),
                 Kind::Numbers => json!({"type":"array","items":num(),"minItems":1,"maxItems":515}),
@@ -234,6 +241,17 @@ impl Tool {
                 continue;
             }
             let data: OsString = match field.kind {
+                Kind::Disk => {
+                    let path = Path::new(text(v)?);
+                    if !roots
+                        .devices
+                        .iter()
+                        .any(|d| d.path.as_os_str() == path.as_os_str())
+                    {
+                        return Err("device has not been granted".into());
+                    }
+                    path.as_os_str().to_owned()
+                }
                 Kind::Flag => OsString::new(),
                 Kind::Map if v.is_array() => {
                     let mut pieces = Vec::new();
@@ -293,7 +311,19 @@ impl Tool {
                 argv.push(data);
             }
         }
-        let cli = Cli::try_parse_from(argv).map_err(|e| e.to_string())?;
+        let mut cli = Cli::try_parse_from(argv).map_err(|e| e.to_string())?;
+        match &mut cli.command {
+            crate::Command::Devices { granted } => *granted = Some(roots.devices.clone()),
+            crate::Command::AcquireDisk { disk, granted, .. } => {
+                let chosen = roots
+                    .devices
+                    .iter()
+                    .find(|d| d.path.as_os_str() == disk.as_os_str())
+                    .ok_or("device has not been granted")?;
+                *granted = Some(chosen.clone());
+            }
+            _ => {}
+        }
         Ok(Invocation { cli, _map: map })
     }
 }

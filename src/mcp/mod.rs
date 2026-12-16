@@ -24,11 +24,15 @@ pub(super) struct Config {
     /// Enable copy, recovery and model training tools under the output root.
     #[arg(long, requires = "output_root")]
     allow_writes: bool,
+    /// Explicitly allow this exact whole disk reported by devices. Repeat per disk.
+    #[arg(long)]
+    allow_device: Vec<PathBuf>,
 }
 struct Roots {
     source: PathBuf,
     output: Option<PathBuf>,
     writes: bool,
+    devices: Vec<rescue::devices::Device>,
 }
 
 fn send(v: &Value) -> io::Result<()> {
@@ -170,6 +174,7 @@ impl Server {
         self.worker = Some(
             thread::Builder::new()
                 .name("rescue".into())
+                .stack_size(8 * 1024 * 1024)
                 .spawn(move || running.run(invocation))
                 .map_err(|e| e.to_string())?,
         );
@@ -279,7 +284,7 @@ pub(super) fn serve(config: Config) -> io::Result<()> {
     let roots = Roots::new(config)?;
     let mut server = Server {
         phase: Phase::New,
-        tools: catalog::build(roots.writes),
+        tools: catalog::build(roots.writes, &roots.devices),
         roots,
         jobs: VecDeque::new(),
         worker: None,

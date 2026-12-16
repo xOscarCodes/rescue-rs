@@ -4,6 +4,14 @@ Use `rescue acquire` to copy every byte of one explicitly named source into a ne
 
 **Keep the source offline and unchanged.** Put the destination on a different physical drive. On Unix, Rescue rejects a destination whose filesystem device number matches the source block node. It cannot determine whether two partitions share a drive. It does not unmount volumes or freeze writers. For irreplaceable data on visibly failing hardware, get specialist advice before reading it repeatedly. Use a hardware write blocker where preservation requires one.
 
+## Discover and copy a whole disk
+
+`rescue devices` lists OS-reported whole disks and their logical sector sizes. Choose the source independently and make it stable and offline before copying. Run `rescue acquire-disk /dev/sdb -o /mnt/recovery/session` only if `/dev/sdb` is the intended source. On macOS use an exact listed name such as `/dev/disk3`. In Windows PowerShell use a listed name such as `'\\.\PhysicalDrive2'`. Administrative read permission can be required. Rescue never prompts for elevation, unmounts volumes or writes to the input.
+
+The whole-disk command uses the reported logical sector size and supports `--salvage` and `--resume`. It checks the device path and available identity before opening, after opening and after copying, and checks the prior bytes during resume. Device names are reusable. Some adapters expose no unique identifier. Do not swap media or rely on automatic detection to identify a safe target. OS metadata and direct node checks can identify some destinations backed by the source. Layered volumes, network paths and unusual mount arrangements can conceal a shared drive.
+
+Linux discovery uses sysfs for capacity, sector size and disk sequence. It omits partitions, loops, RAID and device-mapper nodes. On Windows a fixed PowerShell query asks the local Storage provider for disk and partition metadata. Windows physical handles are read-only and allow shared access. macOS queries `diskutil` for physical disks and uses buffered block nodes. Only whole disks with a known size and supported sector size appear. Virtual setups may have no entries. Host-protected areas and firmware-hidden sectors are outside the accessible capacity. Discovery tests check OS metadata and simulated records. They cannot verify a physical connection or a failing disk.
+
 ## Copy and inspect
 
 These examples assume a stable regular file and an existing private parent directory on another drive.
@@ -14,7 +22,7 @@ rescue inspect /mnt/recovery/session/image.dd
 ```
 
 * A source must be a nonempty regular file or an accessible Unix block device whose kernel driver reports a positive capacity via a seek to the end. Acquisition copies the physical bytes of a file even if its name ends in `.E01`. It does not decode containers or combine segments.
-* Block support depends on the OS and driver. Linux block nodes commonly support seeking to the end. On macOS even a block node can fail to report its size this way. Character devices, including macOS raw character nodes, and Windows physical drives are unsupported. There is no device discovery, privilege escalation or platform-specific size query.
+* Block support depends on the OS and driver. Linux block nodes commonly support seeking to the end. On macOS even a block node can fail to report its size this way. Character devices, including macOS raw character nodes, are unsupported. Use `acquire-disk` for listed Windows physical drives and macOS whole disks.
 * `--sector-size` takes bytes. The default is 512. Use a power of two from 512 through 65536 matching the source logical sector size. Rescue does not discover this value. A block device's capacity must be a multiple of it. A regular file can end with a partial sector.
 * Plan for the entire source length plus the map and reports. Use direct paths with no symlinks or Windows reparse points in any component. Control the source and destination directories throughout the run. Checks on paths and file types cannot protect against another process swapping directory entries during the operation.
 

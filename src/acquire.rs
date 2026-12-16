@@ -73,6 +73,8 @@ struct Header {
     bytes: u64,
     sector_size: u32,
     block_device: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_identity: Option<String>,
     #[cfg(unix)]
     device: u64,
     #[cfg(unix)]
@@ -118,6 +120,7 @@ impl Header {
             bytes,
             sector_size,
             block_device: block(&meta),
+            media_identity: None,
             #[cfg(unix)]
             device: meta.dev(),
             #[cfg(unix)]
@@ -177,6 +180,95 @@ pub fn acquire(
         &header,
         destination,
         options,
+        cancel,
+        progress,
+        check,
+    )
+}
+
+/// Acquire a whole device chosen with [crate::devices::list]. The caller
+/// must explicitly choose an offline source and a separate destination.
+/// Recheck the OS identity and geometry before starting and after reading.
+pub fn acquire_disk(
+    device: &crate::devices::Device,
+    destination: &Path,
+    resume: bool,
+    salvage: bool,
+    cancel: &Cancel,
+    progress: impl FnMut(u64, u64),
+) -> io::Result<Report> {
+    check_cancel(cancel)?;
+    device.recheck(cancel)?;
+    device.check_destination(destination)?;
+    let mut open = OpenOptions::new();
+    open.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Physical drives require FILE_SHARE_READ | FILE_SHARE_WRITE even
+        // for read-only handles. No write access is requested.
+        open.share_mode(3);
+    }
+    #[cfg(unix)]
+    if !block(&output::checked_metadata(&device.path)?) {
+        return Err(invalid("expected an OS block device"));
+    }
+    let input = open.open(&device.path)?;
+    let identity = || -> io::Result<Header> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(unix)]
+        let meta = input.metadata()?;
+        #[cfg(unix)]
+        if !block(&meta) || meta.rdev() != output::checked_metadata(&device.path)?.rdev() {
+            return Err(invalid("device node changed"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::io::{Seek, SeekFrom};
+            if (&input).seek(SeekFrom::End(0))? != device.size {
+                return Err(invalid("device capacity changed"));
+            }
+        }
+        Ok(Header {
+            version: 2,
+            bytes: device.size,
+            sector_size: device.sector_size,
+            block_device: true,
+            media_identity: Some(device.identity.clone()),
+            #[cfg(unix)]
+            device: meta.dev(),
+            #[cfg(unix)]
+            inode: meta.ino(),
+            #[cfg(unix)]
+            rdev: meta.rdev(),
+            #[cfg(unix)]
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            #[cfg(windows)]
+            created: 0,
+            #[cfg(windows)]
+            modified: 0,
+        })
+    };
+    let header = identity()?;
+    let check = || {
+        device.recheck(cancel)?;
+        if identity()? != header {
+            return Err(invalid("device changed during acquisition"));
+        }
+        Ok(())
+    };
+    check()?;
+    let options = Options {
+        sector_size: device.sector_size,
+        resume,
+        salvage,
+    };
+    capture(
+        &input,
+        &header,
+        destination,
+        &options,
         cancel,
         progress,
         check,

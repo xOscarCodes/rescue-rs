@@ -62,7 +62,23 @@ impl Roots {
                 ));
             }
         }
+        let mut devices = Vec::new();
+        if !args.allow_device.is_empty() {
+            let available = rescue::devices::list(&Cancel::default())?;
+            for path in &args.allow_device {
+                let disk = available
+                    .iter()
+                    .find(|d| d.path.as_os_str() == path.as_os_str())
+                    .ok_or_else(|| {
+                        io::Error::other("device permission requires an exact advertised disk path")
+                    })?;
+                if !devices.contains(disk) {
+                    devices.push(disk.clone());
+                }
+            }
+        }
         Ok(Self {
+            devices,
             source,
             output,
             writes: args.allow_writes,

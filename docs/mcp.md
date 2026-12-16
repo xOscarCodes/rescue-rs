@@ -69,9 +69,15 @@ Run `tools/list` in the client to discover available operations and their schema
 - Each request is limited to 1 MiB. For large assembly maps, supply a relative JSON filename. Maps with over 256 runs return separate paged records and a summary with `fragment_count`. Inspection previews up to 16 warnings. Check `warnings_truncated` and `warning_count`.
 - Pages default to 64 records and allow up to 256, subject to a 32 KiB serialized-record budget. Retention is limited to 32 MiB per job. Check `truncated`, `retained` and `total_records`. Oversize summaries and records can be replaced with a truncation marker. Use the CLI or the saved manifest for a full record. Protocol errors and tool execution errors are distinct. Check `isError` as well as job status.
 
+## Optional whole-disk acquisition
+
+Ordinary sessions can only access image files. Even `--allow-writes` alone grants no physical disk access. If the operator needs a physical copy, first run `rescue devices` outside the client. Grant a specific offline disk by appending `--allow-device` followed by its exact reported path to the launch arguments. Repeat for each disk. This exposes `rescue_devices` with only the selected records. Restart after a device change. The grant is sensitive. Keep media attached and the source offline and write-protected.
+
+With both an output root and `--allow-writes`, the same grant enables `rescue_acquire_disk`. For a disk granted as `/dev/sdb` the call `{"disk":"/dev/sdb","output":"capture","background":true}` creates a full copy under the output root. Ensure this is on independent storage. After success, use `@output/capture/image.dd` for recovery. The copy can contain **all** data visible on the device. See [the acquisition guide](acquire.md) for limits on identity checks and storage topology.
+
 ## Keep the case private
 
-Use trusted directories and parent directories. Never expose a home directory or a live system disk. The client cannot change the configured roots, pass arbitrary shell commands or open raw devices. Path checks reject traversal, symlinks, Windows reparse points and special files. These checks assume stable, dedicated directories. Keep other writers, hard links to unrelated files, mount points and untrusted processes out of the tree. Use OS isolation if the client or local environment is untrusted.
+Use trusted directories and parent directories. Never expose a home directory or a live system disk. The client cannot change the configured roots, pass arbitrary shell commands or select a device outside an explicit grant. Path checks reject traversal, symlinks, Windows reparse points and special files. These checks assume stable, dedicated directories. Keep other writers, hard links to unrelated files, mount points and untrusted processes out of the tree. Use OS isolation if the client or local environment is untrusted.
 
 A remote AI service may receive filenames, metadata, hashes, error text and tool results through your chosen client. A disk image can contain misleading filenames or embedded instructions. Treat every returned value as untrusted data. Review proposed writes and use a local client when evidence cannot leave the machine.
 

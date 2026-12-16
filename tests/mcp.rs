@@ -307,3 +307,24 @@ fn mbr_and_partition_log_operations_remain_scoped_to_copies() -> std::io::Result
     assert_eq!(fs::read(root.join("src/disk.dd"))?, image);
     Ok(())
 }
+
+#[test]
+fn ordinary_image_write_scope_does_not_grant_devices() {
+    let root = dirs();
+    for writes in [false, true] {
+        let mut c = Client::start(root.path(), writes);
+        let list = c.request("tools/list", json!({}));
+        for op in ["rescue_devices", "rescue_acquire_disk"] {
+            assert!(
+                list["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["name"] != op)
+            );
+            c.send(json!({"jsonrpc":"2.0","method":"tools/call","id":"no-grant","params":{"name":op,"arguments":{"disk":"input","output":"new"}}}));
+            assert_eq!(c.receive()["error"]["code"], -32602);
+        }
+        assert!(!root.path().join("out/new").exists());
+    }
+}

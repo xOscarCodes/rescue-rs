@@ -71,6 +71,8 @@ jobs:
           cargo build --locked --release
       - name: Run release CLI on native host
         run: python tools/smoke.py
+      - name: Check OS disk discovery without reading device contents
+        run: python tools/check_devices.py
       - name: Start native webview and check catalog IPC
         run: python tools/check_ui.py
       - name: Collect dependency notices
