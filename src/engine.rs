@@ -20,8 +20,7 @@ struct Scanner {
     skip_zeros: bool,
     overlap: usize,
     aligned: Vec<Vec<usize>>,
-    // Grid and original scan origin survive chunk, group and free-run changes.
-    grid: Option<(u64, u64)>,
+    grid: Option<u64>,
 }
 
 // Relative offsets fit under the scan buffer cap. Aho-Corasick pattern
@@ -169,7 +168,7 @@ impl Scanner {
         // Long patterns disambiguate common prefixes. Preserve registration
         // order for ties and always try a parser before a signature estimate.
         signatures.sort_by_key(|s| (block_only(s), catalog::priority(s)));
-        let grid = opts.alignment.map(|n| (u64::from(n), opts.offset));
+        let grid = opts.alignment.map(u64::from);
         let split = if grid.is_some() {
             0
         } else {
@@ -282,7 +281,7 @@ impl Scanner {
             self.search_bytes(chunk, core, cancel)?;
         }
         if !self.aligned.is_empty() {
-            let step = self.grid.map_or(512, |(n, _)| n);
+            let step = self.grid.unwrap_or(512);
             let first = ((step - base % step) % step) as usize;
             for pos in (first..core).step_by(step as usize) {
                 if cancel.cancelled() {
@@ -321,6 +320,7 @@ impl Scanner {
         &self,
         image: &View<'_>,
         opts: &Options,
+        origin: u64,
         cancel: &Cancel,
         mut consume: impl FnMut(u64, usize, &Chunk) -> io::Result<()>,
     ) -> io::Result<()> {
@@ -341,7 +341,7 @@ impl Scanner {
             let load = |(i, chunk): (usize, &mut Chunk)| {
                 let pos = base + i as u64 * stride;
                 let aligned_pos = match self.grid {
-                    Some((_, origin)) => opts.offset - origin + pos,
+                    Some(_) => opts.offset - origin + pos,
                     None => pos,
                 };
                 let available = image.len() - pos;
@@ -876,7 +876,15 @@ pub fn run_targeted(
     cancel: &Cancel,
     event: impl FnMut(Event),
 ) -> io::Result<Stats> {
-    recover(image, output, None, opts, (groups, inodes), cancel, event)
+    recover(
+        source::Snapshot::open(image)?,
+        output,
+        None,
+        opts,
+        Selection::Ext(groups, inodes),
+        cancel,
+        event,
+    )
 }
 
 /// Continue an incomplete recovery into a **new** directory. The previous
@@ -896,28 +904,32 @@ pub fn resume_targeted(
     event: impl FnMut(Event),
 ) -> io::Result<Stats> {
     recover(
-        image,
+        source::Snapshot::open(image)?,
         Some(output),
         Some(previous),
         opts,
-        (groups, inodes),
+        Selection::Ext(groups, inodes),
         cancel,
         event,
     )
 }
 
-fn recover(
-    image: &Path,
+pub(crate) enum Selection<'a> {
+    Ext(&'a [u64], &'a [u64]),
+    /// Validated absolute, ordered, non-overlapping ranges from sessionp.c.
+    PhotoRec(Vec<Fragment>),
+}
+
+pub(crate) fn recover(
+    snapshot: source::Snapshot,
     output: Option<&Path>,
     previous: Option<&Path>,
     opts: &Options,
-    (groups, inodes): (&[u64], &[u64]),
+    selection: Selection<'_>,
     cancel: &Cancel,
     event: impl FnMut(Event),
 ) -> io::Result<Stats> {
     let start = Instant::now();
-    let snapshot = source::Snapshot::open(image)?;
-    let file = &snapshot.file;
     let size = snapshot.size;
     let available = size
         .checked_sub(opts.offset)
@@ -926,8 +938,16 @@ fn recover(
     if total > available {
         return Err(invalid("requested range exceeds image size"));
     }
-    let selected = View::new(file, opts.offset, total, cancel)?;
     let end = opts.offset + total;
+    let (groups, inodes, session) = match selection {
+        Selection::Ext(groups, inodes) => (groups, inodes, None),
+        Selection::PhotoRec(ranges) => {
+            if ranges.is_empty() || opts.ext_selection.is_some() || previous.is_some() {
+                return Err(invalid("invalid PhotoRec session selection"));
+            }
+            (&[][..], &[][..], Some(ranges))
+        }
+    };
     // Script bounds describe a partition that must contain the full volume.
     // Native --length is a scan window and may intentionally cut a group short.
     let (groups, inodes, volume_length) = if let Some(selection) = &opts.ext_selection {
@@ -944,7 +964,10 @@ fn recover(
     } else {
         (groups, inodes, None)
     };
-    let targets = if volume_length.is_none() && groups.is_empty() && inodes.is_empty() {
+    let imported = session.is_some();
+    let targets = if let Some(ranges) = session {
+        ranges
+    } else if volume_length.is_none() && groups.is_empty() && inodes.is_empty() {
         Vec::new()
     } else {
         ext::target_ranges_in(
@@ -955,25 +978,48 @@ fn recover(
             inodes,
             cancel,
         )?
+        .into_iter()
+        .map(|r| Fragment {
+            offset: r.offset,
+            size: r.length,
+        })
+        .collect()
     };
     let scanner = Scanner::configured(opts)?;
+    let output = Output::for_run(output, previous, opts, cancel, |model| {
+        let header = resume::Header::new(
+            &snapshot,
+            total,
+            opts,
+            groups,
+            inodes,
+            &scanner.signatures,
+            model,
+        )?;
+        Ok(if imported {
+            header.with_session(&targets)
+        } else {
+            header
+        })
+    })?;
+    // Limit allocation metadata reads to the selected partition as well.
+    let (snapshot, budget) = if imported {
+        (
+            snapshot.within(opts.offset, total)?,
+            targets.iter().map(|r| r.size).sum(),
+        )
+    } else {
+        (snapshot, total)
+    };
+    let file = &snapshot.file;
+    let selected = View::new(file, opts.offset, total, cancel)?;
     let mut recovery = Recovery {
         image: file,
         range_start: opts.offset,
         end: opts.offset + total,
         opts,
         cancel,
-        output: Output::for_run(output, previous, opts, cancel, |model| {
-            resume::Header::new(
-                &snapshot,
-                total,
-                opts,
-                groups,
-                inodes,
-                &scanner.signatures,
-                model,
-            )
-        })?,
+        output,
         event,
         stats: Stats {
             range_offset: opts.offset,
@@ -988,8 +1034,8 @@ fn recover(
         start,
         last_progress: start,
         covered: Coverage::default(),
-        fragment_budget: fragments::run_budget(total),
-        probe_bytes_left: AtomicU64::new(total.saturating_mul(16).saturating_add(64 << 20)),
+        fragment_budget: fragments::run_budget(budget),
+        probe_bytes_left: AtomicU64::new(budget.saturating_mul(16).saturating_add(64 << 20)),
         pending: None,
     };
     recovery.progress(true);
@@ -1013,10 +1059,10 @@ fn recover(
                 recovery.stats.skipped_allocated += at - cursor;
             } else {
                 while let Some(range) = remaining.peek() {
-                    if range.offset + range.length > at {
+                    if range.offset + range.size > at {
                         break;
                     }
-                    excluded += range.length;
+                    excluded += range.size;
                     remaining.next();
                 }
                 let seen = excluded + remaining.peek().map_or(0, |r| at.saturating_sub(r.offset));
@@ -1031,7 +1077,10 @@ fn recover(
             recovery.range_start = at;
             recovery.end = at + len;
             let run = View::new(file, at, len, cancel)?;
-            scanner.scan(&run, &sub, cancel, |start, core, chunk| {
+            // PhotoRec jumps to the first byte of each remaining run (pnext.h).
+            // Native free runs and ext selections retain the partition's grid.
+            let origin = if imported { at } else { opts.offset };
+            scanner.scan(&run, &sub, origin, cancel, |start, core, chunk| {
                 recovery.consume(start, core, chunk, &scanner)
             })?;
             if cancel.cancelled() {
@@ -1042,19 +1091,17 @@ fn recover(
             Ok(())
         };
         let result = if !opts.unallocated {
-            targets
-                .iter()
-                .try_for_each(|r| scan_run(r.offset, r.length))
+            targets.iter().try_for_each(|r| scan_run(r.offset, r.size))
         } else {
             filesystem::free_ranges_in(&snapshot, opts.offset, cancel, |at, len| {
                 if targets.is_empty() {
                     return scan_run(at, len);
                 }
                 let stop = at.saturating_add(len).min(end);
-                let first = targets.partition_point(|r| r.offset + r.length <= at);
+                let first = targets.partition_point(|r| r.offset + r.size <= at);
                 for r in targets[first..].iter().take_while(|r| r.offset < stop) {
                     let start = at.max(r.offset);
-                    scan_run(start, stop.min(r.offset + r.length) - start)?;
+                    scan_run(start, stop.min(r.offset + r.size) - start)?;
                 }
                 Ok(())
             })
@@ -1066,7 +1113,7 @@ fn recover(
             if !targets.is_empty() {
                 let included: u64 = targets
                     .iter()
-                    .map(|r| r.length.min(end.saturating_sub(r.offset)))
+                    .map(|r| r.size.min(end.saturating_sub(r.offset)))
                     .sum();
                 recovery.stats.skipped_unselected = total - included;
             }
@@ -1075,9 +1122,13 @@ fn recover(
         }
         result
     } else {
-        scanner.scan(&selected, opts, cancel, |start, core, chunk| {
-            recovery.consume(start, core, chunk, &scanner)
-        })
+        scanner.scan(
+            &selected,
+            opts,
+            opts.offset,
+            cancel,
+            |start, core, chunk| recovery.consume(start, core, chunk, &scanner),
+        )
     };
     if let Err(error) = result
         && !(cancel.cancelled()
@@ -1230,7 +1281,7 @@ mod tests {
                 };
                 let scanner = Scanner::new(vec![signature(2, b"ABC")], &opts)?;
                 let mut starts = vec![];
-                scanner.scan(&view, &opts, &cancel, |base, _, chunk| {
+                scanner.scan(&view, &opts, opts.offset, &cancel, |base, _, chunk| {
                     starts.extend(chunk.hits.iter().map(|(pos, _)| base + *pos as u64));
                     Ok(())
                 })?;

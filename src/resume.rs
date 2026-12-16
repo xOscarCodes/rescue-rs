@@ -77,6 +77,19 @@ impl Header {
         })
     }
 
+    /// A session's sparse scan must never match an unrestricted native replay.
+    pub fn with_session(mut self, ranges: &[Fragment]) -> Self {
+        let mut strategy = Sha256::new();
+        strategy.update(b"photorec.ses");
+        strategy.update(self.strategy.as_bytes());
+        for range in ranges {
+            strategy.update(range.offset.to_le_bytes());
+            strategy.update(range.size.to_le_bytes());
+        }
+        self.strategy = format!("{:x}", strategy.finalize());
+        self
+    }
+
     pub fn write(&self, dir: &Path) -> io::Result<File> {
         // A live run cannot be mistaken for an interrupted run.
         let mut file = File::create_new(dir.join(NAME))?;

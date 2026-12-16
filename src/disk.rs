@@ -19,6 +19,7 @@ mod hfs;
 mod legacy;
 mod md;
 
+pub(crate) use architecture::choose_in;
 pub use architecture::{
     Architecture, Chs, ChsRange, Geometry, default_partition, select_partition,
 };

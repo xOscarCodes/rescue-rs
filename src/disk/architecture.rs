@@ -107,8 +107,23 @@ fn choose(
     number: Option<u32>,
     cancel: &Cancel,
 ) -> io::Result<Partition> {
+    choose_in(
+        &Snapshot::open(image)?,
+        sector,
+        architecture,
+        number,
+        cancel,
+    )
+}
+
+pub(crate) fn choose_in(
+    snapshot: &Snapshot,
+    sector: u32,
+    architecture: Architecture,
+    number: Option<u32>,
+    cancel: &Cancel,
+) -> io::Result<Partition> {
     let ss = sector_size(sector)?;
-    let snapshot = Snapshot::open(image)?;
     let view = View::new(&snapshot.file, 0, snapshot.size, cancel)?;
     if cancel.cancelled() {
         return Err(io::Error::other("cancelled"));
@@ -137,7 +152,7 @@ fn choose(
     super::identify(&view, &mut layout)?;
     let mut p = layout.partitions.remove(0);
     if p.source == super::WHOLE_IMAGE && p.filesystem.is_none() {
-        whole_backup(&snapshot, cancel, &view, ss, &mut p)?;
+        whole_backup(snapshot, cancel, &view, ss, &mut p)?;
     }
     snapshot.check()?;
     Ok(p)

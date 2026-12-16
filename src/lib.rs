@@ -51,6 +51,7 @@ pub mod metadata;
 pub mod ntfs;
 mod output;
 pub mod photorec_cmd;
+pub mod photorec_session;
 pub mod reiser;
 mod remain;
 mod remaining;
@@ -198,7 +199,7 @@ pub struct Stats {
     /// Bytes excluded by filesystem allocation metadata.
     #[serde(default)]
     pub skipped_allocated: u64,
-    /// Bytes outside selected groups. Counted before filtering by allocation.
+    /// Bytes outside selected groups or saved PhotoRec ranges, before allocation filtering.
     #[serde(default)]
     pub skipped_unselected: u64,
     pub candidates: u64,
