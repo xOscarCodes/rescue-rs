@@ -124,6 +124,57 @@ impl<F: Fn(u64, &mut [u8]) -> io::Result<usize> + Sync> ImageSource for Reader<F
 }
 
 #[test]
+fn resume_checks_the_acquisition_directory_as_a_potential_mount() {
+    let folder = Path::new("output/session");
+    assert_eq!(output::container(folder, false), Path::new("output"));
+    assert_eq!(output::container(folder, true), folder);
+    assert_eq!(
+        output::container(Path::new("session"), false),
+        Path::new(".")
+    );
+}
+
+#[test]
+fn physical_reads_and_retries_are_sector_aligned() -> io::Result<()> {
+    const SECTOR: usize = 4096;
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    let source = dir.join("fixture");
+    fs::write(&source, vec![0; CHUNK + SECTOR])?;
+    let header = Header::read(&File::open(source)?, SECTOR as u32)?;
+    let options = Options {
+        sector_size: SECTOR as u32,
+        salvage: true,
+        ..Options::default()
+    };
+    let reader = Reader(|offset: u64, dst: &mut [u8]| {
+        assert!(offset.is_multiple_of(SECTOR as u64));
+        assert!(dst.as_ptr().addr().is_multiple_of(SECTOR));
+        assert!(dst.len().is_multiple_of(SECTOR));
+        if dst.len() == CHUNK {
+            return Err(media_failure());
+        }
+        dst.fill(7);
+        Ok(dst.len())
+    });
+    let result = capture(
+        &reader,
+        &header,
+        &dir.join("saved"),
+        &options,
+        &Cancel::default(),
+        |_, _| {},
+        || Ok(()),
+    )?;
+    assert_eq!(result.failed_sectors, 0);
+    assert_eq!(
+        fs::read(dir.join("saved/image.dd"))?,
+        vec![7; CHUNK + SECTOR]
+    );
+    Ok(())
+}
+
+#[test]
 fn short_reads_are_reassembled_and_non_media_errors_never_become_zeros() -> io::Result<()> {
     let options = Options {
         salvage: true,

@@ -2,7 +2,7 @@
 
 Use `rescue acquire` to copy every byte of one explicitly named source into a new private directory. Work from the resulting `image.dd` for inspection and recovery. Other commands still take images as input.
 
-**Keep the source offline and unchanged.** Put the destination on a different physical drive. On Unix, Rescue rejects a destination whose filesystem device number matches the source block node. It cannot determine whether two partitions share a drive. It does not unmount volumes or freeze writers. For irreplaceable data on visibly failing hardware, get specialist advice before reading it repeatedly. Use a hardware write blocker where preservation requires one.
+**Keep the source offline and unchanged.** Put the destination on a different physical drive. Rescue does not unmount volumes or freeze writers. For irreplaceable data on visibly failing hardware, get specialist advice before reading it repeatedly. Use a hardware write blocker where preservation requires one.
 
 ## Discover and copy a whole disk
 
@@ -11,6 +11,14 @@ Use `rescue acquire` to copy every byte of one explicitly named source into a ne
 The whole-disk command uses the reported logical sector size and supports `--salvage` and `--resume`. It checks the device path and available identity before opening, after opening and after copying, and checks the prior bytes during resume. Device names are reusable. Some adapters expose no unique identifier. Do not swap media or rely on automatic detection to identify a safe target. OS metadata and direct node checks can identify some destinations backed by the source. Layered volumes, network paths and unusual mount arrangements can conceal a shared drive.
 
 Linux discovery uses sysfs for capacity, sector size and disk sequence. It omits partitions, loops, RAID and device-mapper nodes. On Windows a fixed PowerShell query asks the local Storage provider for disk and partition metadata. Windows physical handles are read-only and allow shared access. macOS queries `diskutil` for physical disks and uses buffered block nodes. Only whole disks with a known size and supported sector size appear. Virtual setups may have no entries. Host-protected areas and firmware-hidden sectors are outside the accessible capacity. Discovery tests check OS metadata and simulated records. They cannot verify a physical connection or a failing disk.
+
+### Destination checks
+
+For a new acquisition, Rescue checks the directory that will contain the new folder. For a resume, it checks the acquisition folder itself, which may be a separate mount. You still need to verify the underlying drives independently.
+
+* On Unix, both acquisition commands reject a destination whose filesystem device number matches the source block node. Linux also compares the backing devices that sysfs exposes for both paths, following partition parents, RAID members and device-mapper dependencies. Linux discovery requires the block node's major and minor numbers to match sysfs.
+* On macOS, `acquire-disk` checks the destination volume and its APFS physical stores. If the volume identifies only an APFS container, Rescue queries the container and stops if it cannot identify the backing stores.
+* On Windows, `acquire-disk` compares the destination with access paths reported for the selected disk's partitions. Some storage providers omit mount paths. Keep other writers away from the disk throughout acquisition.
 
 ## Copy and inspect
 
@@ -39,6 +47,8 @@ With `--salvage`, a recognized media I/O error on a 1 MiB read triggers up to th
 ## Resume and verify
 
 Use `--resume` only with your own incomplete acquisition, the same stable source and the same sector size. The destination must contain just the three working files below. Rescue acquires an exclusive lock on the metadata file, checks its contents and re-reads the source from byte zero. It compares the entire existing image prefix and regenerates the corresponding bad-sector map before appending anything. A previously failed sector that now reads successfully will also cause a mismatch. In that case start a new acquisition in a new directory.
+
+Whole-disk identity checks include available identifiers such as a Linux NVMe namespace WWID or a Windows disk GUID or signature. An update that adds identifiers can reject a partial acquisition from an earlier build. Preserve the partial copy and start a fresh acquisition if the identity differs.
 
 A cancellation takes effect between reads, after any blocked operating system call returns. A clean interruption leaves complete chunks for resumption. A crash or output failure can leave a torn write, an incomplete set of files or an extra temporary file. Inconsistent states are refused. Keep the partial files and start in a new directory if verification fails. On Windows, continuing an incomplete prefix requires enough extra room for a private copy of that prefix to prevent writes through hard links. Unix rejects multiply linked working files.
 

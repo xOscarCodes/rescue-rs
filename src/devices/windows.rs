@@ -45,20 +45,22 @@ $ErrorActionPreference='Stop'
 $ns='root/Microsoft/Windows/Storage'
 $parts=@(Get-CimInstance -Namespace $ns -ClassName MSFT_Partition)
 $list=@(foreach ($d in (Get-CimInstance -Namespace $ns -ClassName MSFT_Disk)) {
+    if ($null -eq $d.Number) { continue }
     $paths=@(foreach ($p in $parts) {
-        if ($p.DiskNumber -eq $d.Number) {
+        if ($null -ne $p.DiskNumber -and $p.DiskNumber -eq $d.Number) {
             foreach ($path in $p.AccessPaths) { if ($path) { [string]$path } }
         }
     })
     [PSCustomObject]@{number=[uint32]$d.Number; model=[string]$d.FriendlyName;
         bytes=[uint64]$d.Size; sector=[uint32]$d.LogicalSectorSize;
-        identity=([string]$d.UniqueId + '|' + [string]$d.SerialNumber + '|' + [string]$d.Path);
+        identity=(@($d.UniqueId, $d.SerialNumber, $d.Path, $d.Guid, $d.Signature) -join [char]0);
         mounts=$paths}
 })
 ConvertTo-Json -InputObject $list -Compress -Depth 4
 "#;
-    let root =
-        std::env::var_os("SystemRoot").ok_or_else(|| crate::invalid("cannot locate Windows"))?;
+    let root = std::env::var_os("SystemRoot")
+        .filter(|s| Path::new(s).is_absolute())
+        .ok_or_else(|| crate::invalid("cannot locate Windows"))?;
     let mut command = std::process::Command::new(
         Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
     );
@@ -75,7 +77,10 @@ ConvertTo-Json -InputObject $list -Compress -Depth 4
 
 fn drive_path(path: &Path) -> String {
     let s = path.to_string_lossy().replace('/', r"\").to_lowercase();
-    let plain = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let plain = s
+        .strip_prefix(r"\\?\")
+        .or_else(|| s.strip_prefix(r"\\.\"))
+        .unwrap_or(&s);
     format!(r"{}\", plain.trim_end_matches('\\'))
 }
 pub(super) fn check_destination(disk: &Device, parent: &Path) -> io::Result<()> {
@@ -103,6 +108,7 @@ mod tests {
         assert_eq!((d.size, d.sector_size), (1 << 40, 4096));
         for p in [
             r"\\?\E:\",
+            r"\\.\E:\case",
             r"e:\case",
             r"D:\MNT\work",
             r"\\?\d:\mnt\work\sub",
@@ -112,5 +118,23 @@ mod tests {
         assert!(check_destination(d, Path::new(r"D:\mnt\work2")).is_ok());
         assert!(parse(b"[]").unwrap().is_empty());
         assert!(parse(br#"[{"number":"../../x"}]"#).is_err());
+    }
+
+    #[test]
+    fn storage_identity_and_volume_aliases() -> io::Result<()> {
+        let fixture = |id| {
+            let row = serde_json::json!([{
+                "number":0, "model":"USB", "bytes":8192, "sector":512,
+                "identity":format!("bridge\0serial\0path\0{id}\0"),
+                "mounts":[r"\\?\Volume{ABC}\"]
+            }]);
+            parse(&serde_json::to_vec(&row)?).map(|mut v| v.remove(0))
+        };
+        let disk = fixture("disk-guid-1")?;
+        assert_ne!(disk, fixture("disk-guid-2")?);
+        for path in [r"\\?\volume{abc}\out", r"\\.\Volume{ABC}\session"] {
+            assert!(check_destination(&disk, Path::new(path)).is_err());
+        }
+        check_destination(&disk, Path::new(r"\\?\Volume{DEF}\out"))
     }
 }

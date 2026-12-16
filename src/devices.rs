@@ -17,6 +17,8 @@ mod windows;
 
 #[cfg(target_os = "linux")]
 use linux as host;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::check_block_destination;
 #[cfg(target_os = "macos")]
 use macos as host;
 #[cfg(windows)]
@@ -94,18 +96,15 @@ impl Device {
         Ok(())
     }
 
-    pub(crate) fn check_destination(&self, dir: &Path) -> io::Result<()> {
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn check_destination(&self, container: &Path) -> io::Result<()> {
+        #[cfg(any(windows, target_os = "macos"))]
         {
-            let parent = dir
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            host::check_destination(self, &parent.canonicalize()?)
+            host::check_destination(self, &container.canonicalize()?)
         }
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
-            let _ = dir;
+            let _ = container;
             Err(io::ErrorKind::Unsupported.into())
         }
     }
@@ -132,24 +131,57 @@ pub fn list(cancel: &Cancel) -> io::Result<Vec<Device>> {
 #[cfg(any(windows, target_os = "macos"))]
 fn query(mut command: std::process::Command) -> io::Result<Vec<u8>> {
     use std::process::Stdio;
-    command.stdin(Stdio::null());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let out = command.output()?;
-    if !out.status.success() || out.stdout.len() > 16 << 20 {
+    let mut child = command.spawn()?;
+    let result = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing disk metadata stream"))
+        .and_then(|pipe| read_metadata(pipe, 16 << 20));
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let bytes = result?;
+    if !status.success() {
         return Err(io::Error::other(
             "the operating system could not supply disk metadata",
         ));
     }
-    Ok(out.stdout)
+    Ok(bytes)
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn read_metadata(input: impl io::Read, limit: u64) -> io::Result<Vec<u8>> {
+    use io::Read;
+    let mut bytes = Vec::new();
+    input.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(invalid("disk metadata exceeds the size limit"));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_reads_are_bounded_before_parsing() {
+        assert_eq!(read_metadata(&b"1234"[..], 4).unwrap(), b"1234");
+        let mut input = io::Cursor::new(b"too much data");
+        assert!(read_metadata(&mut input, 4).is_err());
+        assert_eq!(input.position(), 5);
+    }
+
     #[test]
     fn geometry_and_identity() {
         let dev = |size, sector, id| {

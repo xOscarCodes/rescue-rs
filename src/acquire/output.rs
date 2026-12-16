@@ -14,6 +14,18 @@ const IMAGE: &str = "image.dd";
 const MAP: &str = "bad-sectors.jsonl";
 const REPORT: &str = "report.json";
 
+/// A resumed directory may itself be a mount point. In that case its parent
+/// cannot tell us which device would receive the writes.
+pub(super) fn container(dir: &Path, resume: bool) -> &Path {
+    if resume {
+        dir
+    } else {
+        dir.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    }
+}
+
 pub(super) fn checked_metadata(path: &Path) -> io::Result<Metadata> {
     // Check components separately, including a final link followed by '/'.
     let mut part = PathBuf::new();
@@ -90,11 +102,7 @@ pub(super) struct Output<'a> {
 
 impl<'a> Output<'a> {
     pub(super) fn open(dir: &'a Path, header: &'a Header, resume: bool) -> io::Result<Self> {
-        let parent = dir
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let container = checked_metadata(if resume { dir } else { parent })?;
+        let container = checked_metadata(container(dir, resume))?;
         if !container.is_dir() {
             return Err(invalid("expected an acquisition directory"));
         }
@@ -103,6 +111,10 @@ impl<'a> Output<'a> {
             use std::os::unix::fs::MetadataExt;
             if header.block_device && container.dev() == header.rdev {
                 return Err(invalid("output directory is on the source device"));
+            }
+            #[cfg(target_os = "linux")]
+            if header.block_device {
+                crate::devices::check_block_destination(header.rdev, container.dev())?;
             }
         }
         if !resume {

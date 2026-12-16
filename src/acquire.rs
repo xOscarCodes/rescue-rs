@@ -199,7 +199,10 @@ pub fn acquire_disk(
 ) -> io::Result<Report> {
     check_cancel(cancel)?;
     device.recheck(cancel)?;
-    device.check_destination(destination)?;
+    // On Linux Output::open checks the open source's device number for
+    // both the direct block path and whole-disk acquisition commands.
+    #[cfg(not(target_os = "linux"))]
+    device.check_destination(output::container(destination, resume))?;
     let mut open = OpenOptions::new();
     open.read(true);
     #[cfg(windows)]
@@ -286,7 +289,13 @@ fn capture(
 ) -> io::Result<Report> {
     let mut output = Output::open(destination, header, options.resume)?;
     let prefix = output.prefix;
-    let mut buffer = vec![0; CHUNK];
+    // Physical handles can impose stricter alignment than an ordinary file,
+    // especially on Windows. Align the first read to the largest supported
+    // sector size. Subsequent retries start on logical-sector boundaries.
+    const ALIGN: usize = 65536;
+    let mut storage = vec![0u8; CHUNK + ALIGN - 1];
+    let start = storage.as_ptr().align_offset(ALIGN);
+    let buffer = &mut storage[start..start + CHUNK];
     let mut map = Vec::new();
     let mut image_hash = Sha256::new();
     let mut map_hash = Sha256::new();
@@ -332,7 +341,7 @@ fn capture(
         sha256: format!("{:x}", image_hash.finalize()),
         map_sha256: format!("{:x}", map_hash.finalize()),
     };
-    output.verify(&report, &mut buffer, cancel)?;
+    output.verify(&report, buffer, cancel)?;
     check_source()?;
     check_cancel(cancel)?;
     output.finish(&report)?;
