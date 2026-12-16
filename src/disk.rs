@@ -1,1 +1,491 @@
+//! Read-only partition inspection and copy-out recovery. LBAs are converted to
+//! checked, half-open byte ranges. Never opens the source with write access.
+use crate::{Cancel, View, invalid};
+use serde::Serialize;
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{self, Seek, SeekFrom, Write},
+    path::Path,
+};
 
+const MAX_PARTS: usize = 4096;
+fn le16(b: &[u8], p: usize) -> u16 {
+    u16::from_le_bytes(b[p..p + 2].try_into().unwrap())
+}
+fn le32(b: &[u8], p: usize) -> u32 {
+    u32::from_le_bytes(b[p..p + 4].try_into().unwrap())
+}
+fn le64(b: &[u8], p: usize) -> u64 {
+    u64::from_le_bytes(b[p..p + 8].try_into().unwrap())
+}
+fn sector_size(bytes: u32) -> io::Result<u64> {
+    if !matches!(bytes, 512 | 1024 | 2048 | 4096) {
+        return Err(invalid("sector size must be 512, 1024, 2048 or 4096 bytes"));
+    }
+    Ok(bytes as u64)
+}
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct Partition {
+    pub offset: u64,
+    pub size: u64,
+    pub kind: String,
+    pub name: String,
+    pub filesystem: Option<String>,
+    pub source: String,
+}
+#[derive(Debug, Serialize, Clone)]
+pub struct Layout {
+    pub scheme: String,
+    pub sector_size: u32,
+    pub size: u64,
+    pub partitions: Vec<Partition>,
+    pub warnings: Vec<String>,
+}
+
+struct Gpt {
+    header: Vec<u8>,
+    entries: Vec<u8>,
+    partitions: Vec<Partition>,
+}
+fn guid(b: &[u8]) -> String {
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{}",
+        le32(b, 0),
+        le16(b, 4),
+        le16(b, 6),
+        b[8],
+        b[9],
+        b[10..16]
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect::<String>()
+    )
+}
+fn gpt(v: &View<'_>, ss: u64, primary: bool) -> io::Result<Option<Gpt>> {
+    let blocks = v.len() / ss;
+    if blocks < 6 {
+        return Ok(None);
+    }
+    let (at, other, source) = if primary {
+        (1, blocks - 1, "primary GPT")
+    } else {
+        (blocks - 1, 1, "backup GPT")
+    };
+    let mut h = vec![0; ss as usize];
+    v.read_at(at * ss, &mut h)?;
+    if &h[..8] != b"EFI PART" {
+        return Ok(None);
+    }
+    let len = le32(&h, 12) as usize;
+    if !(92..=h.len()).contains(&len)
+        || le64(&h, 24) != at
+        || le64(&h, 32) != other
+        || le32(&h, 20) != 0
+    {
+        return Ok(None);
+    }
+    let expected = le32(&h, 16);
+    h[16..20].fill(0);
+    if crc32fast::hash(&h[..len]) != expected {
+        return Ok(None);
+    }
+    let (first, last, table) = (le64(&h, 40), le64(&h, 48), le64(&h, 72));
+    let (count, width) = (le32(&h, 80) as usize, le32(&h, 84) as usize);
+    if !(1..=MAX_PARTS).contains(&count)
+        || !(128..=4096).contains(&width)
+        || !width.is_power_of_two()
+        || first > last
+        || last >= blocks - 1
+    {
+        return Ok(None);
+    }
+    let bytes = count * width;
+    let span = (bytes as u64).div_ceil(ss);
+    if first < 2 + span
+        || last + span >= blocks - 1
+        || table < 2
+        || table > blocks - 1 - span
+        || (primary && table + span > first)
+        || (!primary && table <= last)
+    {
+        return Ok(None);
+    }
+    let mut entries = vec![0; bytes];
+    v.read_at(table * ss, &mut entries)?;
+    if crc32fast::hash(&entries) != le32(&h, 88) {
+        return Ok(None);
+    }
+    let mut partitions = vec![];
+    for e in entries.chunks_exact(width) {
+        if e[..16] == [0; 16] {
+            continue;
+        }
+        let (a, b) = (le64(e, 32), le64(e, 40));
+        if a < first || b > last || b < a {
+            return Ok(None);
+        }
+        let label = String::from_utf16_lossy(
+            &e[56..128]
+                .chunks_exact(2)
+                .map(|p| le16(p, 0))
+                .take_while(|&n| n != 0)
+                .collect::<Vec<_>>(),
+        );
+        partitions.push(Partition {
+            offset: a * ss,
+            size: (b + 1 - a) * ss,
+            kind: guid(e),
+            name: label.chars().filter(|c| !c.is_control()).collect(),
+            filesystem: None,
+            source: source.into(),
+        });
+    }
+    partitions.sort_by_key(|p| p.offset);
+    if overlaps(&partitions) {
+        return Ok(None);
+    }
+    Ok(Some(Gpt {
+        header: h,
+        entries,
+        partitions,
+    }))
+}
+fn overlaps(ps: &[Partition]) -> bool {
+    ps.windows(2).any(|p| p[0].offset + p[0].size > p[1].offset)
+}
+fn extended(t: u8) -> bool {
+    matches!(t, 5 | 15 | 0x85)
+}
+fn mbr_entry(e: &[u8]) -> (u8, u64, u64) {
+    (e[4], le32(e, 8) as u64, le32(e, 12) as u64)
+}
+fn mbr_part(t: u8, a: u64, n: u64, ss: u64, source: &str) -> Partition {
+    Partition {
+        offset: a * ss,
+        size: n * ss,
+        kind: format!("0x{t:02x}"),
+        source: source.into(),
+        name: String::new(),
+        filesystem: None,
+    }
+}
+fn mbr(v: &View<'_>, ss: u64, l: &mut Layout) -> io::Result<bool> {
+    if v.len() < 512 {
+        return Ok(false);
+    }
+    let mut b = [0; 512];
+    v.read_at(0, &mut b)?;
+    if b[510..] != [0x55, 0xaa] {
+        return Ok(false);
+    }
+    let mut protective = false;
+    for e in b[446..510].chunks_exact(16) {
+        let (kind, start, len) = mbr_entry(e);
+        if kind == 0 {
+            continue;
+        }
+        if kind == 0xee {
+            protective = true;
+            continue;
+        }
+        if !matches!(e[0], 0 | 128) || start == 0 || len == 0 || start + len > v.len() / ss {
+            l.warnings.push("Ignored invalid MBR entry".into());
+            continue;
+        }
+        if !extended(kind) {
+            l.partitions.push(mbr_part(kind, start, len, ss, "MBR"));
+            continue;
+        }
+        let mut current = start;
+        let mut visited = BTreeSet::new();
+        loop {
+            if visited.len() >= 512 || !visited.insert(current) {
+                l.warnings
+                    .push("Cyclic or excessively long EBR chain".into());
+                break;
+            }
+            let mut ebr = [0; 512];
+            v.read_at(current * ss, &mut ebr)?;
+            if ebr[510..] != [0x55, 0xaa] {
+                l.warnings.push("Missing EBR signature".into());
+                break;
+            }
+            let (t, rel, n) = mbr_entry(&ebr[446..462]);
+            if t != 0 && !extended(t) && rel > 0 && n > 0 && current + rel + n <= start + len {
+                l.partitions.push(mbr_part(t, current + rel, n, ss, "EBR"));
+            } else {
+                l.warnings.push("Ignored invalid logical partition".into())
+            }
+            let (t, next, _) = mbr_entry(&ebr[462..478]);
+            if t == 0 {
+                break;
+            }
+            if !extended(t) || next >= len {
+                l.warnings.push("Invalid EBR link".into());
+                break;
+            }
+            current = start + next;
+        }
+    }
+    l.partitions.sort_by_key(|p| p.offset);
+    if overlaps(&l.partitions) {
+        l.warnings.push("Overlapping MBR partitions".into())
+    }
+    Ok(protective)
+}
+
+// A boot sector is evidence of a possible lost volume, not proof of a current one.
+fn filesystem(b: &[u8]) -> Option<(&'static str, u64)> {
+    if b.len() < 512 {
+        return None;
+    }
+    if b[510..512] == [0x55, 0xaa] {
+        let sector = le16(b, 11) as u64;
+        let clusters = b[13];
+        if &b[3..11] == b"EXFAT   "
+            && (9..=12).contains(&b[108])
+            && b[109] <= 25 - b[108]
+            && le32(b, 92) > 0
+            && le32(b, 88) > 0
+            && b[110] > 0
+        {
+            let n = le64(b, 72);
+            if n > 24 {
+                return Some(("exFAT", n.checked_mul(1 << b[108])?));
+            }
+        }
+        if matches!(sector, 512 | 1024 | 2048 | 4096) && clusters.is_power_of_two() {
+            if &b[3..11] == b"NTFS    "
+                && le64(b, 40) > 0
+                && le64(b, 48) > 0
+                && le64(b, 48) < le64(b, 40) / clusters as u64
+            {
+                return Some(("NTFS", le64(b, 40).checked_add(1)?.checked_mul(sector)?));
+            }
+            if le16(b, 14) > 0 && matches!(b[16], 1 | 2) && b[21] >= 0xf0 {
+                let mut total = le16(b, 19) as u64;
+                if total == 0 {
+                    total = le32(b, 32) as u64
+                }
+                let fat16 = le16(b, 22) as u64;
+                let fat = if fat16 == 0 {
+                    le32(b, 36) as u64
+                } else {
+                    fat16
+                };
+                let data = (le16(b, 17) as u64 * 32).div_ceil(sector)
+                    + le16(b, 14) as u64
+                    + fat * b[16] as u64;
+                if fat > 0 && total > data {
+                    let count = (total - data) / clusters as u64;
+                    let kind = if fat16 == 0 && le32(b, 44) >= 2 {
+                        "FAT32"
+                    } else if count < 4085 {
+                        "FAT12"
+                    } else {
+                        "FAT16"
+                    };
+                    return Some((kind, total * sector));
+                }
+            }
+        }
+    }
+    if b.len() >= 2048
+        && le16(b, 1080) == 0xef53
+        && le32(b, 1024) > 0
+        && le32(b, 1048) <= 6
+        && le32(b, 1056) > 0
+        && le16(b, 1114) == 0
+    {
+        let flags = le32(b, 1120);
+        let mut blocks = le32(b, 1028) as u64;
+        if flags & 0x80 != 0 {
+            blocks |= (le32(b, 1360) as u64) << 32
+        }
+        let kind = if flags & 0xc0 != 0 {
+            "ext4"
+        } else if le32(b, 1116) & 4 != 0 {
+            "ext3"
+        } else {
+            "ext2"
+        };
+        if blocks > 1 {
+            return Some((kind, blocks.checked_mul(1024 << le32(b, 1048))?));
+        }
+    }
+    if &b[..4] == b"XFSB" {
+        let block = u32::from_be_bytes(b[4..8].try_into().unwrap());
+        let count = u64::from_be_bytes(b[8..16].try_into().unwrap());
+        if block.is_power_of_two() && (512..=65536).contains(&block) && count > 1 {
+            return Some(("XFS", count.checked_mul(block as u64)?));
+        }
+    }
+    None
+}
+fn deep_scan(v: &View<'_>, l: &mut Layout) -> io::Result<()> {
+    let step = l.sector_size as usize;
+    let window = 4 << 20;
+    let mut buf = vec![0; window + 2048];
+    let mut offset = 0;
+    let mut known: BTreeSet<_> = l.partitions.iter().map(|p| p.offset).collect();
+    while offset < v.len() {
+        let n = (v.len() - offset).min(buf.len() as u64) as usize;
+        v.read_at(offset, &mut buf[..n])?;
+        for pos in (0..window.min(n)).step_by(step) {
+            let start = offset + pos as u64;
+            if let Some((fs, size)) = filesystem(&buf[pos..n])
+                && size <= v.len() - start
+                && known.insert(start)
+            {
+                if l.partitions.len() >= MAX_PARTS {
+                    return Err(invalid("too many volume candidates"));
+                }
+                l.partitions.push(Partition {
+                    offset: start,
+                    size,
+                    kind: "candidate".into(),
+                    name: String::new(),
+                    filesystem: Some(fs.into()),
+                    source: "volume scan".into(),
+                });
+            }
+        }
+        offset += window.min(n) as u64;
+    }
+    l.partitions.sort_by_key(|p| p.offset);
+    if overlaps(&l.partitions) {
+        l.warnings
+            .push("Some volume candidates overlap. Check their ranges before export.".into())
+    }
+    Ok(())
+}
+/// Validate tables and optionally search every sector for surviving volume metadata.
+pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Result<Layout> {
+    let ss = sector_size(sector)?;
+    let file = File::open(image)?;
+    let size = file.metadata()?.len();
+    let view = View::new(&file, 0, size, cancel)?;
+    let mut l = Layout {
+        scheme: "unknown".into(),
+        sector_size: sector,
+        size,
+        partitions: vec![],
+        warnings: vec![],
+    };
+    let primary = gpt(&view, ss, true)?;
+    let backup = gpt(&view, ss, false)?;
+    if let Some(g) = primary {
+        l.scheme = "GPT".into();
+        if let Some(b) = backup {
+            if b.entries != g.entries || b.header[40..72] != g.header[40..72] {
+                l.warnings.push("Valid GPT copies disagree".into())
+            }
+        } else {
+            l.warnings.push("Invalid or missing backup GPT".into())
+        }
+        l.partitions = g.partitions
+    } else if let Some(b) = backup {
+        l.scheme = "GPT".into();
+        l.warnings
+            .push("Primary GPT invalid or missing. Used validated backup GPT.".into());
+        l.partitions = b.partitions;
+    } else {
+        let protective = mbr(&view, ss, &mut l)?;
+        if protective {
+            l.warnings
+                .push("Protective MBR present but no valid GPT".into())
+        }
+        if !l.partitions.is_empty() {
+            l.scheme = "MBR".into()
+        }
+    }
+    for p in &mut l.partitions {
+        let mut b = [0; 2048];
+        let n = p.size.min(2048) as usize;
+        view.read_at(p.offset, &mut b[..n])?;
+        p.filesystem = filesystem(&b[..n]).map(|(fs, _)| fs.into());
+    }
+    if deep {
+        deep_scan(&view, &mut l)?
+    }
+    Ok(l)
+}
+fn stage(dst: &Path) -> io::Result<tempfile::NamedTempFile> {
+    if dst.try_exists()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    tempfile::NamedTempFile::new_in(
+        dst.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )
+}
+fn commit(out: tempfile::NamedTempFile, dst: &Path, cancel: &Cancel) -> io::Result<()> {
+    out.as_file().sync_all()?;
+    if cancel.cancelled() {
+        return Err(io::Error::other("cancelled"));
+    }
+    out.persist_noclobber(dst).map_err(|e| e.error)?;
+    Ok(())
+}
+/// Export a contiguous partition or byte range, returning its SHA-256 digest.
+pub fn export(
+    image: &Path,
+    destination: &Path,
+    offset: u64,
+    length: u64,
+    cancel: &Cancel,
+) -> io::Result<String> {
+    let file = File::open(image)?;
+    let view = View::new(&file, offset, length, cancel)?;
+    if length == 0 || offset + length > file.metadata()?.len() {
+        return Err(invalid("empty or out-of-bounds export"));
+    }
+    let mut out = stage(destination)?;
+    let (digest, n) = crate::output::copy_hash(view, &mut out)?;
+    if n != length {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    commit(out, destination, cancel)?;
+    Ok(digest)
+}
+/// Rebuild a missing primary GPT on a fresh image using the verified backup.
+/// Does not repair a protective MBR, filesystem data or divergent valid GPTs.
+pub fn repair_gpt(
+    image: &Path,
+    destination: &Path,
+    sector: u32,
+    cancel: &Cancel,
+) -> io::Result<()> {
+    let ss = sector_size(sector)?;
+    let file = File::open(image)?;
+    let size = file.metadata()?.len();
+    if size % ss != 0 {
+        return Err(invalid("image has a partial final sector"));
+    }
+    let mut view = View::new(&file, 0, size, cancel)?;
+    if gpt(&view, ss, true)?.is_some() {
+        return Err(invalid("primary GPT already validates"));
+    }
+    let backup = gpt(&view, ss, false)?.ok_or_else(|| invalid("no valid backup GPT"))?;
+    let mut header = backup.header;
+    header[24..32].copy_from_slice(&1u64.to_le_bytes());
+    header[32..40].copy_from_slice(&(size / ss - 1).to_le_bytes());
+    header[72..80].copy_from_slice(&2u64.to_le_bytes());
+    let crc = crc32fast::hash(&header[..le32(&header, 12) as usize]);
+    header[16..20].copy_from_slice(&crc.to_le_bytes());
+    let mut out = stage(destination)?;
+    if io::copy(&mut view, &mut out)? != size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    out.seek(SeekFrom::Start(ss))?;
+    out.write_all(&header)?;
+    out.write_all(&backup.entries)?;
+    out.flush()?;
+    let check = View::new(out.as_file(), 0, size, cancel)?;
+    if gpt(&check, ss, true)?.is_none() {
+        return Err(io::Error::other("rebuilt primary GPT failed validation"));
+    }
+    commit(out, destination, cancel)
+}

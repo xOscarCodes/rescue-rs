@@ -18,7 +18,10 @@ fn name(offset: u64, ext: &str, integrity: Integrity) -> io::Result<String> {
     };
     Ok(format!("f{offset:016x}{suffix}.{ext}"))
 }
-fn copy_hash(mut reader: impl Read, mut writer: impl Write) -> io::Result<(String, u64)> {
+pub(crate) fn copy_hash(
+    mut reader: impl Read,
+    mut writer: impl Write,
+) -> io::Result<(String, u64)> {
     let mut hash = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
     let mut size = 0u64;
