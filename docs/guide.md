@@ -22,6 +22,11 @@ The EWF reader uses strict parsing. Preserve and independently verify evidence h
 
 ## Choose a recovery method
 
+- To copy a named directory, use [`fs-copy`](fs-copy.md). A damaged boot sector can sometimes be bypassed by [reading from its backup](fs-backup.md).
+- For a quick-formatted FAT disk, [search surviving directory records](fat-unformat.md). For a damaged ext volume, [locate backup superblocks](ext-search.md).
+- For a cancelled carve, [continue into a new directory](resume.md). Once verified, [organize a new copy](organize.md), [export a DFXML report](dfxml.md) or [save the remaining bytes](remaining.md).
+- See [workflow coverage](parity.md) for differences from the pinned C implementation, including restrictions on writes. The [MCP setup guide](mcp.md) describes AI client access.
+
 Use `inspect` to find a volume. If you know its byte range, `export` copies it intact as a range, including unused space. To look for individual files without relying on filesystem metadata, use `scan` and `recover`. If you need a particular file, try `fs-list` first. Surviving metadata can identify names and fragmented data that carving would miss.
 
 All addresses and sizes below are decimal bytes. Replace the example values with those from your image. A range includes the offset and excludes the byte at offset plus length.
@@ -52,7 +57,7 @@ rescue rebuild disk.img --scheme gpt --sector-size 512 --volumes 1048576,6815744
 rescue inspect /mnt/recovery/rebuilt.img --sector-size 512
 ```
 
-Rescue infers lengths from recognized filesystem metadata. The image and volumes must be sector-aligned. Volumes must fit without overlapping each other or the new table. GPT permits up to 128 entries and generates new identifiers. `--scheme mbr` permits four primary entries within 32-bit sector addressing and rejects an image with a valid GPT. Rebuilding cannot recover original partition padding, bootloader code or an extended partition chain. A plausible new layout can still omit data. Keep the original image.
+Rescue infers lengths from recognized filesystem metadata. The image and volumes must be sector-aligned. Volumes must fit without overlapping each other or the new table. GPT permits up to 128 entries and generates new identifiers. `--scheme mbr` permits four primary entries or [an extended chain with up to three primaries](mbr.md) and rejects an image with a valid GPT. Use [TestDisk backup logs](backup.md) to review a saved layout. Inferred lengths cannot recover original padding or loader code. If you have independently verified byte boundaries, [write an explicit MBR or GPT layout](manual-layout.md) to a new copy. A plausible new layout can still omit data. Keep the original image.
 
 ### Repair a volume boot record on a copy
 

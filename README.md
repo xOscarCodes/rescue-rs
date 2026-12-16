@@ -1,14 +1,26 @@
 # Rescue
 
-[![Native builds and tests](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml/badge.svg)](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) · [Download releases](https://github.com/xOscarCodes/rescue-rs/releases) · [Format coverage](docs/formats.md) · [Recovery guide](docs/guide.md)
+[![Native builds and tests](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml/badge.svg)](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) · [Download releases](https://github.com/xOscarCodes/rescue-rs/releases) · [Format coverage](docs/formats.md) · [Recovery guide](docs/guide.md) · [MCP setup](docs/mcp.md) · [Upstream comparison](docs/parity.md)
 
-Rescue is an independent Rust port of selected [TestDisk and PhotoRec](https://github.com/cgsecurity/testdisk) workflows. Inspect a raw disk image or E01, Ex01 or S01 evidence set, recover named files from filesystem records or find files by their contents when names and directories are gone. The CLI and optional desktop app use the same recovery library.
+Rescue is an independent Rust port of selected [TestDisk and PhotoRec](https://github.com/cgsecurity/testdisk) workflows. Inspect a raw disk image or E01, Ex01 or S01 evidence set, recover named files from filesystem records or find files by their contents when names and directories are gone. The standalone CLI, Tauri 2 desktop app and local MCP server use the same recovery library.
 
-**Work from a stable image.** Stop writing to the affected drive. Preserve the original. The [acquire command](docs/acquire.md) copies regular files and supported Unix block devices. Analysis and recovery open seekable image files read-only. Choose a private destination on a different drive with enough free space. Use new output paths. Only `acquire --resume` continues a compatible incomplete copy.
+**Work from a stable image.** Stop writing to the affected drive. Preserve the original. The [acquire command](docs/acquire.md) copies regular files and supported Unix block devices. Analysis and recovery open seekable image files read-only. Choose a private destination on a different drive with enough free space. Use new output paths. Only `acquire --resume` continues writing into an earlier acquisition. [Continue an interrupted carve](docs/resume.md) with `recover --continue-from` and a fresh destination.
 
 ![Rescue desktop at 100% after recovering 13 sample files, with size and integrity details](docs/desktop.png)
 
 *The sample scan recovered 13 files from a 16 MiB image. Select **Verify files** to check the saved bytes against the manifest.*
+
+## Downloads
+
+[Get the latest release](https://github.com/xOscarCodes/rescue-rs/releases/latest) and choose the file for your system. The CLI includes the MCP server. The desktop application runs independently.
+
+| System | Desktop | CLI | Full kit |
+| --- | --- | --- | --- |
+| Windows x86-64 | `rescue-desktop-…-windows-x86_64.exe` | `rescue-…-windows-x86_64.exe` | `windows-x86_64.zip` |
+| macOS 12+, Apple silicon and Intel | `rescue-desktop-…-macos-universal-….zip` | `rescue-…-macos-universal-…` | `rescue-…-macos-universal-….zip` |
+| Linux x86-64 | `rescue-desktop-…-linux-x86_64` | `rescue-…-linux-x86_64` | `linux-x86_64.tar.gz` |
+
+The full kit includes both programs, a sample, license notices, guides and source. On macOS extract the desktop archive to keep `Rescue.app` together. Standalone Unix binaries may need `chmod +x` after downloading. Check the [verification and platform requirements](docs/downloads.md) before launching.
 
 ## Try the sample
 
@@ -39,15 +51,29 @@ Keep the recovered files together with `manifest.jsonl` and `summary.json`. Veri
 | Goal | Start here | What to check |
 | --- | --- | --- |
 | Find a [missing volume](docs/legacy.md) | `inspect --deep`, then `export` for an exact byte range | Review overlapping candidates. A signature can survive after a volume is lost. |
+| Browse a volume with a damaged primary | [Read from a backup](docs/fs-backup.md) with `fs-list --use-backup` | Supply the exact FAT32, exFAT or NTFS volume bounds and sector size. |
+| Copy an entire folder | [`fs-copy`](docs/fs-copy.md), then `verify` | Review encoded host names and per-file SHA-256 records. [ReiserFS 3.x](docs/reiser.md) supports live records. |
 | Copy a named or deleted file | `fs-list` and `fs-recover` on [FAT12/16/32 or exFAT](docs/fatvol.md), [NTFS](docs/ntfs.md), [ext2/3/4](docs/ext.md) or [HFS+/HFSX](docs/hfs.md) | Use the same image, volume offset and record ID. Free clusters may have been reused. HFS readers list existing files only. |
 | Recover by file type | `scan` and `recover`, optionally with `--unallocated` on those filesystems | Carving usually loses names and paths. Free-space scans require readable allocation metadata. |
 | Recover a split file | [Fragment search](docs/fragments.md) with `--fragments` | Searches multiple runs, including reordered pieces, for selected JPEG, PNG, gzip, ZIP and Ogg variants. |
 | Join known ranges | [`assemble`](docs/guide.md#assemble-known-ranges) with a JSON map | Supply a digest, a format check or an explicit `--raw` export. `--reorder` tests every order of up to eight pieces. |
 | Recover pending metadata | `replay-journal` for [ext3/ext4](docs/extjournal.md) or [HFS+/HFSX](docs/hfsjournal.md) | Replay supported internal journals on a new raw copy. Inspect that copy separately. |
 | Reconstruct a partition table | `repair-gpt` from the surviving valid GPT or `rebuild` from selected volume starts | Both write a full image copy. Review the new table before relying on it. |
+| Rebuild a damaged filesystem on a copy | [FAT mirrors](docs/fat-rebuild.md), [NTFS MFT](docs/mft.md), [NTFS boot](docs/ntfs-rebuild.md), [HFS headers](docs/hfs-repair.md) | The engine refuses ambiguous donors. See the [workflow comparison](docs/parity.md) for scope. |
+| Inspect and document results | [`identify-tree`](docs/identify.md), [`organize`](docs/organize.md) and [`dfxml`](docs/dfxml.md) | Embedded metadata is advisory. DFXML reports byte runs and SHA-256. |
 | Restore a [volume boot record](docs/boot.md) | `repair-boot` for FAT32, exFAT or NTFS | One intact record and the exact volume bounds are required. |
 
-Run `rescue formats` for 178 default keys and `rescue formats --extended` for all 346. Extended search includes 66 keys with mixed coverage and 99 that rely on estimated endings. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
+Run `rescue formats` for 178 default keys and `rescue formats --extended` for all 347. Extended search includes 67 keys with mixed coverage and 98 that rely on estimated endings. See the [format inventory](docs/formats.md) for coverage and the [guide](docs/guide.md) for examples. A registered signature does not imply support for every variant or all upstream checks. Rescue implements a subset of TestDisk and PhotoRec in Rust. It does not invoke either C program or repair the source in place.
+
+## Connect an AI client
+
+Configure a local MCP client to launch the CLI over standard input and output. Start with a dedicated read-only input folder.
+
+```sh
+rescue mcp --source-root /mnt/evidence/case-17
+```
+
+See [MCP configuration](docs/mcp.md) for JSON and TOML examples, background jobs and write permissions. Recovery tools appear only when you supply a separate output folder and explicitly enable writes. Your client may send tool results to its model provider. Keep sensitive evidence within an approved environment.
 
 ## Optional desktop
 
@@ -60,6 +86,10 @@ cargo build --release --locked --manifest-path desktop/Cargo.toml
 ```
 
 Choose an image and use **Inspect partitions** to select a volume. Open **Browse files** for individual records. For carving, select an existing destination parent and start recovery. Verify the new child folder when finished. See the [desktop guide](desktop/README.md) for filters and settings.
+
+![Volume tools showing the primary and four backup superblocks in an ext4 partition](docs/volumes.png)
+
+*Volume tools can inspect surviving metadata and save supported repairs to a new raw image.*
 
 ![Filesystem browser showing a live file and a deleted file inside a FAT directory](docs/browser.png)
 

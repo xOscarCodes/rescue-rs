@@ -5,7 +5,7 @@ index,key,callback,recover,fidentify,checked,rescue,integrity,result,hint,select
 3,7z,7z,1,,,,,neither,7z,,,,neither
 4,db,DB,1,DB,DB,db,estimated,different label,DB,DB,DB,db,different label
 5,a,a,1,,,,,neither,a,,,,neither
-6,abr,abr,1,,,abr,structural,Rescue only,abr,,,abr,Rescue only
+6,abr,abr,1,,,,,neither,abr,,,,neither
 7,acb,acb,1,acb,acb,acb,estimated,same label,acb,acb,acb,acb,same label
 8,accdb,accdb,1,accdb,accdb,accdb,estimated,same label,accdb,accdb,accdb,accdb,same label
 9,ace,ace,1,,,,,neither,ace,,,,neither

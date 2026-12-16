@@ -1,7 +1,7 @@
 {
   "python": "3.12.14",
-  "rescue": "rescue-rs 0.3.0",
-  "rescue_sha256": "2c9ed4d25d297a5836f0d1b8a506ad11145f915c2d73e540693ee221d3f60ca7",
+  "rescue": "rescue-rs 0.4.0",
+  "rescue_sha256": "bc283d182f197997eb6bc49309081b17c9b90c18f779f4b6bb6562dc3238e867",
   "ffmpeg": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
   "registrations_sha256": "b42a142c9098b092001d71957afdadf2148d8ee114efa12aad58b633b9487a07",
   "photorec": [

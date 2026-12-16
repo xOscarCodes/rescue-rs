@@ -1,10 +1,10 @@
 # Validation and coverage
 
-Rescue 0.3.0 is tested on synthetic files and newly formatted disk images. The tests do not exercise failing hardware. Preserve the original and independently check important results.
+Rescue 0.4.0 is tested on synthetic files and newly formatted disk images. The tests do not exercise failing hardware. Preserve the original and independently check important results.
 
 ## Platform results
 
-The [native matrix](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) builds on each operating system. [Run 49730688459](https://github.com/xOscarCodes/rescue-rs/actions/runs/49730688459) passed all four jobs, including desktop startup. See the native run linked on each release for the checks on the exact shipped revision.
+The [native matrix](https://github.com/xOscarCodes/rescue-rs/actions/workflows/native.yml) builds on each operating system. Publication requires all four jobs and packaging to succeed. The [release notes](https://github.com/xOscarCodes/rescue-rs/releases/tag/v0.4.0) link to the native run for the exact shipped revision. See [download verification](downloads.md) for checksums and signed build provenance.
 
 | Host | Checks | Limits |
 | --- | --- | --- |
@@ -33,9 +33,11 @@ cargo build --locked --release --manifest-path desktop/Cargo.toml
 python3 tools/check_ui.py
 ```
 
-On Linux, install `mkfs.fat`, `mkfs.exfat` with sector-size support, `mkntfs`, `ntfscp`, e2fsprogs and CPython 3.12 on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. The `--no-default-features` configuration exercises the library separately. These test sets overlap.
+On Linux, install dosfstools, mtools, `mkfs.exfat` and `sfdisk` with sector-size support, NTFS-3G tools, TestDisk, e2fsprogs and CPython 3.12 on PATH to include optional tests with `cargo test --locked --all-targets -- --include-ignored`. The `--no-default-features` configuration exercises the library separately. These test sets overlap.
 
-In the 0.3.0 Linux run, 352 tests passed with the optional fixtures enabled. The library-only configuration passed 338 tests with five optional tests skipped. Seven desktop backend tests passed. The packaged CLI test checks all 13 sample outputs, including the shorter TAR without optional padding, and verifies the manifest.
+At `962eef3` on Linux, 526 tests passed with the optional fixtures enabled. The library-only configuration passed 489 tests with 16 optional tests skipped. All 14 desktop backend tests passed. The packaged CLI test checks all 13 sample outputs, including the shorter TAR without optional padding, and verifies the manifest.
+
+The [official Python MCP client test](../tools/mcp_smoke.py) negotiated protocol `2025-11-25` with 20 read-only tools and 47 total tools when writes were explicitly enabled. It exercised progress, scope enforcement and recovery using the release CLI. To repeat in a Python virtual environment run `python -m pip install 'mcp>=1.22,<2'` and `python tools/mcp_smoke.py target/release/rescue`.
 
 ## What the tests exercise
 
@@ -43,12 +45,15 @@ In the 0.3.0 Linux run, 352 tests passed with the optional fixtures enabled. The
 - Byte-exact recovery across chunks with one or multiple workers, a sparse range crossing 4 GiB, embedded files, corrupt checksums, false positives, output limits, cancellation, path collisions and changed source metadata.
 - An automatically recovered PNG split across 128 runs, reordered pieces, ambiguous mappings, free-space scans and verification of saved ranges. Explicit maps cover non-aligned fragments and digest-guided permutations. The release smoke test reconstructs a split gzip payload, changes a saved file and checks that verification fails.
 - Journal replay on new images, including committed and incomplete transactions, revoked blocks, circular logs, checksums and source preservation. Linux comparisons use `e2fsck -E journal_only` on six ext configurations. A [desktop ext4 test](journal.png) produced the same bytes as the CLI and passed `e2fsck -fn`.
+- Explicit and inferred MBR and GPT layouts, logical partitions, TestDisk log import and export, FAT root and mirror checks, NTFS boot reconstruction and MFT mirror repair on copies, extent validation and read-only verification of exported directory trees.
 - GPT checksums, MBR and GPT reconstruction, boot records, legacy labels, named and deleted records, compressed and sparse data, file forks and allocation chains. A separate HFS+ image generated with xorriso yielded 201 byte-identical regular files. The symbolic link was skipped.
-- A Linux AddressSanitizer [libFuzzer smoke run](../fuzz/README.md) completed 12,000 executions with 4 KiB maximum input size, seed 326493 and the included signature dictionary. No crash, timeout or invariant failure occurred. This run cannot establish exhaustive safety.
+- A Linux AddressSanitizer [libFuzzer smoke run](../fuzz/README.md) completed 100,000 executions in 281 seconds using a retained corpus, a 4 KiB maximum input size, seed 326493 and the included signature dictionary. The target exercises deep partition discovery and samples identification and metadata parsing. No crash, timeout or invariant failure occurred. This run cannot establish exhaustive safety.
 
 The desktop ran on a virtual Linux display at [1100 × 760](desktop.png) and [800 × 600](desktop-small.png). Automated interaction selected an image and a destination, started recovery, verified all 13 saved files and opened a [FAT directory with live and deleted entries](browser.png). Tests used an isolated GTK/WebKit installation with a relocated helper path. GTK logged widget event warnings during scripted picker interactions. All selections and verification completed.
 
 ## Comparison on a known image
+
+The larger [upstream comparison](comparison.md) uses the pinned 7.3-WIP sources and measures 53 complete fixtures, six partition layouts and 790 isolated signature probes. Extended mode matched 52 originals byte for byte. The remaining TAR output omitted optional padding. These results cannot establish equivalence for other files, media or failure modes.
 
 A 16 MiB zero-filled image contained 13 generated samples starting at successive 1 MiB boundaries. The reference program was Debian PhotoRec 7.2 with whole-image search. The upstream checkout used for code analysis and catalogue generation is pinned separately in [NOTICE](../NOTICE). Results compare original file bytes with SHA-256 independently of each tool's own validation.
 

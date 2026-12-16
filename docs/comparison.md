@@ -1,16 +1,15 @@
 # Differential tests against PhotoRec and TestDisk
 
-Rescue at `328c0cc` recovered **51 of 53 original byte sequences exactly** with
+Rescue 0.4.0 at `962eef3` recovered **52 of 53 original byte sequences exactly** with
 `--extended` and 43 with default settings. PhotoRec recovered 32 exactly in its
 default whole-image search. These counts describe two deliberately simple,
 zero-filled images. They cannot predict recovery from used or damaged media.
 
 The primary comparison used the [upstream revision in NOTICE](../NOTICE),
 `1656893508ab347212b9694e3fef40e6c26c3be4` (7.3-WIP). A second run used Debian
-7.2. Both gave identical carve and partition tables. See the [pinned build
+7.2. Both reference builds gave identical PhotoRec carve and TestDisk partition results. See the [pinned build
 metadata](comparison/versions.json) and [Debian metadata](comparison/versions-7.2.json)
-for optional libraries, Python, FFmpeg and executable hashes. The Rescue binary
-still reported 0.3.0 at that commit.
+for optional libraries, Python, FFmpeg and executable hashes. The pinned run used the Linux 0.4.0 CLI. The Debian run predates the TGA, JAR and ABR changes.
 
 ## Carved files
 
@@ -22,11 +21,11 @@ when a tool chose a different suffix. It runs Rescue verification independently.
 | Run | Exact bytes | Short prefix | Original plus trailing bytes | Missing | Extra outputs |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Rescue default | 43 | 1 | 0 | 9 | 0 |
-| Rescue extended | 51 | 1 | 0 | 1 | 0 |
+| Rescue extended | 52 | 1 | 0 | 0 | 0 |
 | PhotoRec `partition_none,search` | 32 | 1 | 10 | 10 | 0 |
 
-- Both Rescue modes stopped TAR at 2,560 bytes, after the two zero end blocks. The original included 7,680 more bytes of optional record padding. All three runs missed the TGA file.
-- Extended mode added EML, HTML, ICS, binary plist, PYC, SVG, TXT and XML. The EML output was labeled TXT. Both Rescue modes labeled JAR as ZIP.
+- Both Rescue modes stopped TAR at 2,560 bytes, after the two zero end blocks. The original included 7,680 more bytes of optional record padding. Extended mode recovered the 1,674-byte TGA from its validated footer. The other two runs missed it.
+- Extended mode added EML, HTML, ICS, binary plist, PYC, SVG, TGA, TXT and XML. The EML output was labeled TXT. Both Rescue modes labeled JAR correctly.
 - PhotoRec cut CAF one byte short. It included trailing data for gzip, TAR, TIFF, bzip2, EXR, FLAC, JP2, PCX, plist and torrent. It missed AAC, DPX, EML, FITS, PBM, PGM, PPM, PYC, TGA and TXT.
 - On the individual originals, `fidentify` returned 46 labels and `fidentify --check` retained 45. DPX lost its label with checks enabled. A label does not establish successful carving.
 
@@ -42,12 +41,12 @@ recovery, metadata recovery, physical devices or recovery speed.
 ### A false positive caught by the comparison
 
 The [released v0.3.0 binary](comparison/versions-v0.3.0.json) from `143fb8e`
-also recovered 51 exact originals with `--extended`. But it wrote **47 extra
+recovered 51 exact originals with `--extended`. But it wrote **47 extra
 Dovecot estimates**, 12 on the demo and 35 on the generated image. Each was
 81,920 zero bytes immediately before a real file. The scanner had truncated
 a candidate at the next header, leaving only padding. The [earlier
 table](comparison/carves-v0.3.0.csv) contains every extra offset and digest.
-After `328c0cc`, all 47 disappeared and all 53 original rows stayed identical.
+At `328c0cc` all 47 disappeared and all 53 original rows stayed identical. Subsequent changes added one exact recovery and corrected the JAR label.
 
 ## Signature probes
 
@@ -61,8 +60,8 @@ fields, payloads, checksums or terminators required for a valid file.
 
 | Probe comparison against 7.3-WIP | Same label | Different labels | fidentify only | Rescue only | Neither |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| All 790 registrations, unrestricted | 156 | 9 | 73 | 7 | 545 |
-| 782 recoverable registrations, selected family with checks | 156 | 4 | 21 | 1 | 600 |
+| All 790 registrations, unrestricted | 156 | 9 | 73 | 6 | 546 |
+| 782 recoverable registrations, selected family with checks | 156 | 4 | 21 | 0 | 601 |
 
 The unrestricted result compares `fidentify` with Rescue's extended scan
 at byte zero. The CSV separately records `fidentify --check`. Rescue always
@@ -73,12 +72,11 @@ The second row limits Rescue to `--formats KEY` and requests the upstream
 hint via `fidentify +HINT --check`. It excludes eight registrations whose
 upstream hint disables recovery. The 782 remaining rows cover 342 distinct
 Rescue keys. The four spelling differences are DB/db, cp_/cp,
-DS_Store/dsstore and MYI/myi. Rescue accepted one empty ABR record where
-the upstream header check required additional records. The 21 upstream-only
+DS_Store/dsstore and MYI/myi. Rescue now rejects the empty ABR record that previously passed without the additional records required upstream. The 21 upstream-only
 rows include FLAC and EXR probes even though Rescue recovered both complete
 fixtures exactly. Some upstream formats have no final check.
 
-[Debian 7.2 probes](comparison/headers-7.2.csv) differed at four indices.
+The C labels in the [Debian 7.2 probes](comparison/headers-7.2.csv) differed at four indices.
 7.2 labeled the HDF5 probe at 213 as HDF and lacked the labels for Maxis at
 275 and wallet at 747 and 748. An unrecognized hint can make `fidentify`
 fall back to all families on another version.
