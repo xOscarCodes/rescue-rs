@@ -20,7 +20,7 @@ For a known name or path, [browse the volume](#browse-an-existing-filesystem) fi
 
 ## Recover files by type
 
-1. Pick a raw image or the first segment of an E01, Ex01 or S01 set. **Inspect partitions** reads the partition table at the chosen sector size. Select a partition from the resulting range menu or keep the whole image. Use **Deep search** to check sector boundaries for lost volumes. Review overlaps before selecting one. Use the CLI for partition export, acquisition and repairs.
+1. Pick a raw image or the first segment of an E01, Ex01 or S01 set. **Inspect partitions** reads the partition table at the chosen sector size. Select a partition from the resulting range menu or keep the whole image. Use **Deep search** to check sector boundaries for lost volumes. Review overlaps before selecting one. Use [Volume tools](#check-and-repair-volume-metadata) to inspect and repair volume metadata on a copy. The CLI also supports partition export, acquisition and partition table reconstruction.
 2. Select a trusted parent directory on a separate drive. Each recovery creates a new child folder named `Rescue-<Unix milliseconds>`. Keep the source image unchanged during inspection and recovery.
 3. Adjust **Scan settings** if necessary. Estimated or partial files can contain unrelated data. A local model trained with Rescue can label files without uploading them. Its labels do not determine integrity.
 4. Start recovery. The table shows the latest 100 files. Hover over a filename for its SHA-256. The full list is in `manifest.jsonl`. Cancellation preserves committed files and records an incomplete run. Closing the window during recovery requests cancellation. Close again after the worker stops.
@@ -30,11 +30,31 @@ Only native picker selections supply file paths. The app uses no shell, external
 
 ## Browse an existing filesystem
 
-Choose an image containing one volume, or inspect a partitioned image and select the desired partition in the range menu. Choose **Browse files** to list FAT12/16/32, exFAT, NTFS, ext2/3/4 or HFS+/HFSX records. Whole image starts at byte zero. Choose the destination when saving each record. See the reader notes for [FAT and exFAT](../docs/fatvol.md), [NTFS](../docs/ntfs.md) [ext](../docs/ext.md) and [HFS](../docs/hfs.md). HFS lists live records only.
+Choose an image containing one volume, or inspect a partitioned image and select the desired partition in the range menu. Choose **Browse files** to list FAT12/16/32, exFAT, NTFS, ext2/3/4, HFS+/HFSX or ReiserFS 3.5/3.6 records. Whole image starts at byte zero. Choose the destination when saving each record. See the reader notes for [FAT and exFAT](../docs/fatvol.md), [NTFS](../docs/ntfs.md), [ext](../docs/ext.md), [HFS](../docs/hfs.md) and [ReiserFS](../docs/reiser.md). HFS and ReiserFS list live records only. ReiserFS requires a clean unmount.
 
 - Search for a case-insensitive substring of a path. **Deleted only** and **Recoverable only** can be combined. The browser lists up to 100 entries per page. Listings over the 32 MiB cache budget require a new metadata scan for each search or page.
 - **Save as…** rechecks the file by its exact ID. Choose a fresh filename on a separate drive. The dialog suggests a neutral filename derived from the record ID. Names stored inside the image are only display labels. Existing paths cannot be overwritten.
 - Copy the displayed SHA-256 digest to keep a record of the exported bytes. Single-file exports have no scan manifest. Allocation checks cannot guarantee that deleted contents survived intact. Keep the image stable throughout browsing and extraction.
+
+## Check and repair volume metadata
+
+Open a stable image and choose **Volume tools**. For a partitioned disk, use **Inspect partitions** first, select the volume from the range menu, then open the tools. The scan destination folder is independent of repairs.
+
+**Confirm the bounds independently.** The offset is measured from the start of the raw disk, even for a partition or EWF set. Enter exact decimal byte values. The range may be narrowed within the selection, for example to exclude partition padding. Use **Reset to selection** to restore the original values. For boot and FAT tools choose the volume’s logical sector size (512, 1024, 2048 or 4096 bytes). Include the final backup sector for NTFS. A wrong length or sector size can yield plausible reconstruction results.
+
+| Operation | When to use it |
+| --- | --- |
+| [Check and repair the MFT](../docs/mft.md) | Compare the mirrored prefix of the NTFS file table. The check derives the sector size from surviving boot records. Review differing record numbers and validation errors. |
+| [Rebuild both boot headers](../docs/ntfs-rebuild.md) | Both NTFS headers are lost. **Preview rebuild** scans the volume. Confirm the proposed offsets, cluster size and record sizes before saving. |
+| [Compare and repair tables](../docs/fat-rebuild.md) | A valid FAT12/16/32 boot sector describes two mirrored tables. Compare them against the live directory tree. |
+| [Find superblocks](../docs/ext-search.md) | Find ext2/3/4 primary and backup records without writing. The table gives volume-relative block numbers and absolute byte offsets, 100 rows per page. A surviving backup can be stale. |
+| [Restore a boot record](../docs/boot.md) | A usable NTFS, FAT32 or exFAT boot record can restore its damaged counterpart. |
+| [Rebuild a boot sector](../docs/fat-rebuild.md) | A FAT12/16/32 boot sector is lost and matching tables and live directory entries survive. |
+| [Restore a volume header](../docs/hfs-repair.md) | One HFS, HFS+ or HFSX header survives. Exclude any outer HFS wrapper. Offset and length must be multiples of 512 bytes. |
+
+Rescue offers **Save repaired copy…** after a successful NTFS reconstruction preview or an unambiguous MFT or FAT comparison. Changing any parameters clears that result. The three operations under **Repair a copy** run their checks after you choose a new filename. The engine rejects conflicting evidence. **Cancel** requests a stop before publication.
+
+Save to a separate drive with room for the **entire uncompressed disk**, including other partitions. Existing files cannot be replaced. The source stays selected. Open the new raw image to inspect or recover from it. A successful repair cannot establish that files are intact. Never boot from the copy.
 
 ## Replay a journal on a copy
 

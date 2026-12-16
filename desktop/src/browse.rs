@@ -123,7 +123,7 @@ impl Workspace {
                 base,
                 filesystem: filesystem::detect(&image, base, &cancel).map_err(|e| {
                     format!(
-                        "{e}. Select a FAT, exFAT, NTFS, HFS+ or ext volume under Inspect partitions."
+                        "{e}. Select a FAT, exFAT, NTFS, HFS+, ext or ReiserFS volume under Inspect partitions."
                     )
                 })?,
                 cache: None,

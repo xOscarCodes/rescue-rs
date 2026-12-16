@@ -35,8 +35,9 @@
       </button>
       <div class="row source-actions">
         <button class="link lock" id="inspect" disabled>Inspect partitions</button>
-        <button class="link lock" id="journal" disabled>Replay journal</button>
         <button class="link lock" id="browse" disabled>Browse files</button>
+        <button class="link lock" id="tools" aria-haspopup="dialog" disabled>Volume tools</button>
+        <button class="link lock" id="journal" disabled>Replay journal</button>
       </div>
       <select class="lock" id="range" aria-label="Scan range" hidden></select>
     </section>
@@ -118,7 +119,7 @@
       <label><input type="checkbox" id="embedded">Look for embedded files</label>
       <div class="option-group">
         <label><input type="checkbox" id="unallocated">Scan unallocated space only</label>
-        <p>Select a FAT, exFAT, NTFS, HFS+ or ext volume. Only clusters marked free are scanned.</p>
+        <p>Select a FAT, exFAT, NTFS, HFS+, ext or ReiserFS volume. Only clusters marked free are scanned.</p>
       </div>
       <div class="option-group">
         <div class="row">
@@ -205,6 +206,73 @@
   <button id="stopDeep" class="outline" hidden>Cancel search</button>
   <div class="notice" role="alert"></div>
   <button class="primary lock dismiss">Done</button>
+</dialog>
+<dialog id="volumeTools" aria-labelledby="tools-title">
+  <div class="row">
+    <h2 id="tools-title">Volume tools</h2>
+    <span class="protection"><svg aria-hidden="true"><use href="#shield"/></svg>Read-only source</span>
+  </div>
+  <p id="toolSource"></p>
+  <div id="toolOptions" hidden>
+    <label for="tool">Operation</label>
+    <select id="tool" class="lock" aria-describedby="toolHelp" autofocus>
+      <optgroup label="Inspect first">
+        <option value="mft">NTFS · Check and repair the MFT</option>
+        <option value="ntfs">NTFS · Rebuild both boot headers</option>
+        <option value="fat">FAT12/16/32 · Compare and repair tables</option>
+        <option value="ext">ext2/3/4 · Find superblocks</option>
+      </optgroup>
+      <optgroup label="Repair a copy">
+        <option value="boot">NTFS, FAT32 or exFAT · Restore a boot record</option>
+        <option value="fat_boot">FAT12/16/32 · Rebuild a boot sector</option>
+        <option value="hfs">HFS, HFS+ or HFSX · Restore a volume header</option>
+      </optgroup>
+    </select>
+    <p id="toolHelp"></p>
+    <div class="row">
+      <strong>Volume bounds</strong>
+      <button id="toolReset" class="link lock">Reset to selection</button>
+    </div>
+    <div class="inputs">
+      <label>Offset in bytes<input id="toolOffset" class="lock" inputmode="numeric" maxlength="20" required aria-describedby="boundsHelp"></label>
+      <label>Length in bytes<input id="toolLength" class="lock" inputmode="numeric" maxlength="20" required aria-describedby="boundsHelp"></label>
+      <label id="toolSectorLabel">Sector size
+        <select class="lock" id="toolSector">
+          <option value="512">512 B</option><option value="1024">1024 B</option>
+          <option value="2048">2048 B</option><option value="4096">4096 B</option>
+        </select>
+      </label>
+    </div>
+    <p id="boundsHelp">Check the exact volume boundaries independently. Exclude any partition padding.</p>
+  </div>
+  <div id="toolResults" hidden>
+    <h3 id="toolHeading" tabindex="-1" aria-describedby="toolSummary"></h3>
+    <p id="toolSummary"></p>
+    <div id="superblocks" hidden>
+      <div id="blockScroll" tabindex="0" role="region" aria-label="Discovered superblocks">
+        <table aria-label="ext superblock positions">
+          <thead><tr><th>Copy</th><th>Group</th><th>Volume block</th><th>Byte offset</th></tr></thead>
+          <tbody id="blockRows"></tbody>
+        </table>
+      </div>
+      <div class="row">
+        <small id="blockCount" role="status"></small>
+        <button id="blockPrev" class="link">Previous</button>
+        <button id="blockNext" class="link">Next</button>
+      </div>
+    </div>
+    <p id="toolSaved"></p>
+  </div>
+  <p id="copyHint" hidden></p>
+  <progress id="toolProgress" aria-label="Volume operation" hidden></progress>
+  <p id="toolStatus" role="status"></p>
+  <div class="notice" role="alert" hidden></div>
+  <div class="row footer">
+    <button class="outline lock dismiss" id="toolClose">Close</button>
+    <button class="outline" id="toolCancel" hidden>Cancel</button>
+    <button class="primary lock" id="toolCheck" hidden>Check</button>
+    <button class="primary lock" id="toolSave" aria-describedby="copyHint" hidden>Save repaired copy…</button>
+  </div>
 </dialog>
 <dialog id="replay" aria-labelledby="replay-title">
   <h2 id="replay-title">Replay journal on a copy</h2>

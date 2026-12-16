@@ -3,6 +3,7 @@
 
 mod browse;
 mod journal;
+mod volume;
 
 use rescue::{Cancel, Event, Finding, Options, Stats, Verification, disk};
 use serde::{Deserialize, Serialize};
@@ -334,6 +335,8 @@ fn main() {
             browse::browse,
             browse::extract,
             journal::replay_journal,
+            volume::volume_bounds,
+            volume::volume_tool,
             catalog,
             recover,
             progress,

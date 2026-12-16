@@ -94,7 +94,7 @@ function list(page = 0) {
     hasMore = data.has_more;
     matches = data.total.toLocaleString() + (data.total === 1 ? " entry" : " entries");
     if (current || hasMore) matches += " · Page " + (current + 1);
-    text("#volume", data.filesystem.toUpperCase() + " · Byte offset " + data.base);
+    text("#volume", (data.filesystem === "reiserfs" ? "ReiserFS" : data.filesystem.toUpperCase()) + " · Byte offset " + data.base);
     data.rows.forEach(add);
     get("#fileList").scrollTop = 0;
     get("#listEmpty").hidden = !!data.rows.length;

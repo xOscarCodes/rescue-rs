@@ -4,6 +4,7 @@ import { get, text, input, button, dialog, range, partition, size, state, start,
 import { loadFormats, selectedFormats, validSettings, showTypes } from "./formats";
 import "./browse";
 import "./journal";
+import "./volume";
 
 type Finding = {
   offset: number; size: number; filename: string; sha256: string;

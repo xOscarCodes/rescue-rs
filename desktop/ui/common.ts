@@ -19,6 +19,7 @@ function lock(busy: boolean) {
   button("inspect").disabled = busy || !state.image;
   button("browse").disabled = busy || !state.image;
   button("journal").disabled = busy || !state.image;
+  button("tools").disabled = busy || !state.image;
   start.disabled = busy || !state.destination || !state.image;
   if (!state.hasReport) {
     text("#state", !state.image ? "Waiting for source" : !state.destination ? "Choose a destination" : "Ready to recover");
