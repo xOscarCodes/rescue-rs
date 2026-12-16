@@ -186,6 +186,36 @@ async def fat(executable):
         fixed = "@output/fixed.img"
         assert entries == (await call("fs_list", image=fixed))["records"]
         advanced = "partition_none,advanced,"
+        await call("testdisk", image=image.name, script=advanced + "boot,backupfat", fail=True)
+        request = dict(image=image.name, script=advanced + "boot,backupfat", output="scripted.img")
+        await call("testdisk_copy", **request, max_output_bytes=size - 1, fail=True)
+        assert not (out / "scripted.img").exists()
+        result = await call("testdisk_copy", **request, max_output_bytes=size)
+        assert result["summary"]["repair"] == "backupfat"
+        assert sha(out / "scripted.img") == healthy
+        await call("testdisk_copy", **request, fail=True)
+        whole = src / "lost.img"
+        with whole.open("xb") as f:
+            f.seek(MIB)
+            f.write(image.read_bytes())
+            f.truncate(size + 2 * MIB)
+        whole.chmod(0o400)
+        before = sha(whole)
+        backup_at = MIB + 6 * 512
+        rebuild = dict(image=whole.name, scheme="gpt", volumes=[MIB], output="table.img")
+        await call("rebuild", **rebuild, backup_record=[backup_at + 512], fail=True)
+        assert not (out / "table.img").exists()
+        await call("rebuild", **rebuild, backup_record=[backup_at])
+        table = "@output/table.img"
+        row, = (await call("inspect", image=table, deep=True))["records"]
+        assert (row["offset"], row["size"], row["filesystem"]) == (MIB, size, "FAT32")
+        volume = dict(image=table, offset=MIB, use_backup=True, length=size)
+        reread = (await call("fs_list", **volume))["records"]
+        relocated, = [r for r in reread if r["deleted"]]
+        # FAT entry IDs are disk addresses. Never reuse the previous image's ID.
+        assert relocated["id"] == gone["id"] + MIB
+        await call("fs_recover", **volume, id=relocated["id"], output="table.bin")
+        assert sha(out / "table.bin") == sha(deleted) and sha(whole) == before
         boot = (await call("testdisk", image=fixed, script=advanced + "boot"))["summary"]
         assert boot["identical"] and boot["backup"]["valid"] and boot["primary"]["valid"]
         listing = await call("testdisk", image=fixed, script=advanced + "list,recursive,fullpathname")
@@ -195,6 +225,56 @@ async def fat(executable):
         assert sha(saved) == sha(deleted)
         assert sha(image) == broken
     print("FAT32 backup browsing, tree export, undelete and whole-image repair matched the originals.")
+
+
+async def external_log(executable):
+    """Generate an external JBD2 log in regular files and replay a copy with e2fsck."""
+    async with session(executable, True) as (call, src, out):
+        disk, journal = src / "disk", src / "journal"
+        journal_id = "8149f640-9a8c-46af-84f2-f0e1b03b2590"
+        run("mke2fs", "-t", "ext4", "-q", "-F", "-O", "^has_journal", "-b", "1024",
+            disk, "32M")
+        run("mke2fs", "-q", "-F", "-O", "journal_dev", "-b", "1024", "-U",
+            journal_id, journal, "16M")
+        # A single registered user. No loop devices or mounted filesystems.
+        with journal.open("r+b") as f:
+            f.seek(2048 + 64)
+            f.write(struct.pack(">I", 1))
+            f.seek(2048 + 256)
+            f.write(disk.read_bytes()[1128:1144])
+        payload = src / "blocks"
+        payload.write_bytes(b"A" * 1024 + b"B" * 1024)
+        commands = [
+            f"set_super_value journal_uuid {journal_id}", "set_super_value journal_dev 1",
+            "feature has_journal", f"journal_open -c -v 3 -f {journal.name}",
+            f"journal_write -b 7000,7001 {payload.name}",
+            f"journal_write -b 7002 -r 7001 {payload.name}", "journal_close",
+        ]
+        subprocess.run(["debugfs", "-w", "-f", "-", disk.name], cwd=src, check=True,
+                       input=("\n".join(commands) + "\n").encode(), capture_output=True, timeout=60)
+        disk.chmod(0o400)
+        journal.chmod(0o400)
+        before = sha(disk), sha(journal)
+        ref, ref_j = src.parent / "ref", src.parent / "ref.journal"
+        ref.write_bytes(disk.read_bytes())
+        ref_j.write_bytes(journal.read_bytes())
+        run("e2fsck", "-y", "-E", "journal_only", "-j", ref_j, ref)
+        request = dict(image=disk.name, output="result")
+        for bad in [payload.name, "../ref.journal", str(ref_j)]:
+            await call("replay_journal", **request, external_journal=bad, fail=True)
+            assert not (out / "result").exists()
+        report, = (await call("replay_journal", **request, external_journal=journal.name))["records"]
+        assert report["external_journal"] and report["filesystem"] == "ext"
+        assert (report["transactions"], report["blocks"], report["revokes"]) == (2, 2, 1)
+        ours, theirs = (out / "result").read_bytes(), ref.read_bytes()
+        assert ours[:1024] == theirs[:1024] and ours[2048:] == theirs[2048:]
+        assert ours[1120:1144] == theirs[1120:1144] and not (ours[1120] & 4)
+        assert ours[7000*1024:7001*1024] == b"A" * 1024
+        assert ours[7001*1024:7002*1024] == bytes(1024)
+        assert ours[7002*1024:7003*1024] == b"A" * 1024
+        await call("replay_journal", **request, external_journal=journal.name, fail=True)
+        assert (sha(disk), sha(journal)) == before
+    print("External journal replay matched e2fsck outside the separately checked primary superblock.")
 
 
 async def ntfs(executable, sector, cluster):
@@ -250,6 +330,7 @@ async def main():
     await cancellation(exe)
     await gpt(exe, args.testdisk.resolve(strict=True))
     await fat(exe)
+    await external_log(exe)
     for sector, cluster in [(512, 4096), (4096, 4096), (512, 65536)]:
         await ntfs(exe, sector, cluster)
 

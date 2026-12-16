@@ -506,3 +506,116 @@ fn fidentify_explicit_inputs_cannot_escape_or_inject_options() {
         client.call("fidentify", json!({"inputs":input}), true);
     }
 }
+
+#[allow(dead_code)]
+#[path = "common/boot.rs"]
+mod boot;
+
+#[test]
+fn compatibility_requires_an_explicit_request_and_survives_script_selection() {
+    let tmp = dirs();
+    let mut disk = vec![0; 4096];
+    disk[512..516].copy_from_slice(b"FDS\x1a");
+    fs::write(tmp.path().join("src/disk.img"), &disk).unwrap();
+    let mut ro = Client::start(tmp.path(), false);
+    let strict = ro.call(
+        "scan",
+        json!({"image":"disk.img","extended":true,"formats":["fds"]}),
+        false,
+    );
+    assert_eq!(strict["total_records"], 0);
+    let dry = ro.call(
+        "scan",
+        json!({"image":"disk.img","photorec_compat":true,"formats":["fds"]}),
+        false,
+    );
+    assert_eq!(dry["records"][0]["integrity"], "estimated");
+    assert_eq!(dry["records"][0]["size"], 16);
+    let mut rw = Client::start(tmp.path(), true);
+    let saved=rw.call("recover",json!({"image":"disk.img","output":"compat","photorec_compat":true,
+        "photorec_cmd":"partition_none,options,lowmem,blocksize,512,fileopt,everything,disable,fds,enable,search"}),false);
+    assert_eq!(saved["records"][0]["offset"], 512);
+    let name = saved["records"][0]["filename"].as_str().unwrap();
+    assert!(name.ends_with(".estimated.fds"));
+    assert_eq!(
+        fs::read(tmp.path().join("out/compat").join(name)).unwrap(),
+        disk[512..528]
+    );
+}
+
+#[test]
+fn scripted_repairs_and_backup_records_require_explicit_copies() {
+    let tmp = dirs();
+    let src = tmp.path().join("src");
+    let out = tmp.path().join("out");
+    let healthy = boot::fat32(512, 6);
+    let mut bad = healthy.clone();
+    bad[..512].fill(0);
+    fs::write(src.join("bad.dd"), &bad).unwrap();
+    let mut ro = Client::start(tmp.path(), false);
+    let script = "partition_none,advanced,boot,backupfat";
+    ro.call("testdisk", json!({"image":"bad.dd","script":script}), true);
+    let mut rw = Client::start(tmp.path(), true);
+    let request = json!({"image":"bad.dd","script":script,"output":"fixed.dd","max_files":1,"max_output_bytes":65536});
+    for (field, value) in [
+        ("max_output_bytes", json!(65535)),
+        ("script", json!("partition_none,advanced,boot,originalfat")),
+        ("script", json!("partition_none,advanced,boot,backupntfs")),
+        ("output", json!("../src/other.dd")),
+    ] {
+        let mut denied = request.clone();
+        denied[field] = value;
+        rw.call("testdisk_copy", denied, true);
+        assert!(!out.join("fixed.dd").exists());
+    }
+    let result = rw.call("testdisk_copy", request.clone(), false);
+    assert_eq!(result["summary"]["repair"], "backupfat");
+    assert_eq!(result["summary"]["bytes"], 65536);
+    rw.call("testdisk_copy", request, true);
+    assert_eq!(fs::read(src.join("bad.dd")).unwrap(), bad);
+    assert_eq!(fs::read(out.join("fixed.dd")).unwrap(), healthy);
+    let mut disk = vec![0; 256 * 512];
+    disk[32768..32768 + bad.len()].copy_from_slice(&bad);
+    fs::write(src.join("whole.dd"), &disk).unwrap();
+    let mut table = json!({"image":"whole.dd","scheme":"gpt","volumes":[32768],"backup_record":[36352],"output":"table.dd"});
+    rw.call("rebuild", table.clone(), true);
+    assert!(!out.join("table.dd").exists());
+    table["backup_record"] = json!(["35840"]);
+    let result = rw.call("rebuild", table, false);
+    assert_eq!(result["records"][0]["backup_record"], json!([35840]));
+    let inspected = ro.call(
+        "inspect",
+        json!({"image":"@output/table.dd","deep":true}),
+        false,
+    );
+    assert_eq!(inspected["records"][0]["offset"], 32768);
+    assert_eq!(inspected["records"][0]["filesystem"], "FAT32");
+    assert_eq!(fs::read(src.join("whole.dd")).unwrap(), disk);
+    assert_eq!(
+        &fs::read(out.join("table.dd")).unwrap()[32768..32768 + bad.len()],
+        bad
+    );
+}
+
+#[test]
+fn external_journal_is_scoped_as_a_file_before_replay() {
+    let tmp = dirs();
+    let root = tmp.path();
+    fs::write(root.join("outside"), [0; 512]).unwrap();
+    let mut rw = Client::start(root, true);
+    for journal in [
+        "../outside",
+        "@output/../outside",
+        "/outside",
+        "./",
+        "--help",
+    ] {
+        let result = rw.call(
+            "replay_journal",
+            json!({"image":"input","external_journal":journal,"output":"copy"}),
+            true,
+        );
+        assert_ne!(result["status"], "completed");
+    }
+    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 0);
+}

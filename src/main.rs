@@ -203,6 +203,9 @@ enum Command {
     ReplayJournal {
         #[command(flatten)]
         volume: Volume,
+        /// Single-user external ext3/4 journal device image. Read only.
+        #[arg(long)]
+        external_journal: Option<PathBuf>,
         #[command(flatten)]
         dst: Destination,
     },
@@ -585,7 +588,7 @@ struct Search {
     /// Bytes to scan (default through end of image).
     #[arg(long)]
     length: Option<u64>,
-    /// Interpret a supported PhotoRec /cmd selection. Ends with search.
+    /// Interpret a supported PhotoRec /cmd search script.
     #[arg(long,conflicts_with_all=["formats","offset","length","unallocated","fragments","alignment","extended","partial","ext_group","ext_inode"])]
     photorec_cmd: Option<String>,
     /// Logical sector size for the table reader selected by --photorec-cmd.
@@ -679,13 +682,12 @@ fn search(
     };
     if let Some(script) = &args.photorec_cmd {
         let command =
-            rescue::photorec_cmd::parse_with_signatures(script, opts.signature_file.take())?;
+            rescue::photorec_cmd::parse_with_signatures(script, opts.signature_file.take())?
+                .with_scan_buffers(opts.threads, opts.chunk_size)?;
         let selected = command.resolve(&args.image, args.sector_size.unwrap_or(512), cancel)?;
         // Resource limits, user-selected output policy and the optional
         // classifier are independent of PhotoRec's search script.
         opts = Options {
-            threads: opts.threads,
-            chunk_size: opts.chunk_size,
             max_file_size: opts.max_file_size,
             max_files: opts.max_files,
             max_output_bytes: opts.max_output_bytes,
@@ -1431,8 +1433,21 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
             json,
             disk::load_backup(&image, &backup, sector_size, entry, cancel)?,
         )?,
-        ReplayJournal { volume: v, dst } => {
-            let report = filesystem::replay_journal(&v.image, &dst.output, v.offset, cancel)?;
+        ReplayJournal {
+            volume: v,
+            dst,
+            external_journal,
+        } => {
+            let report = match external_journal.as_deref() {
+                Some(journal) => filesystem::replay_external_journal(
+                    &v.image,
+                    journal,
+                    &dst.output,
+                    v.offset,
+                    cancel,
+                )?,
+                None => filesystem::replay_journal(&v.image, &dst.output, v.offset, cancel)?,
+            };
             if json {
                 line(out, &report)?;
             } else {
@@ -1443,6 +1458,12 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                             "ext journal replayed on copy, {} committed transactions, {} blocks, {} revokes",
                             r.transactions, r.blocks, r.revokes
                         )?;
+                        if r.external_journal {
+                            writeln!(
+                                out,
+                                "The copy retains the external journal reference. Inspect it unmounted and keep the original journal separate."
+                            )?;
+                        }
                         if r.incomplete_tail {
                             writeln!(out, "Skipped incomplete transaction at the end of the log.")?;
                         }
@@ -2204,7 +2225,7 @@ fn command_line(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
         argv.truncate(first);
         argv.extend(args);
     } else if let [d, dest, cmd, image, script] = tail
-        && d == "/d"
+        && (d == "/d" || d == "-d")
         && cmd == "/cmd"
     {
         let mut output = std::ffi::OsString::from("--output=");
