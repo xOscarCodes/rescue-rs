@@ -8,6 +8,8 @@ use std::{
     path::Path,
 };
 
+mod legacy;
+
 const MAX_PARTS: usize = 4096;
 fn le16(b: &[u8], p: usize) -> u16 {
     u16::from_le_bytes(b[p..p + 2].try_into().unwrap())
@@ -334,26 +336,36 @@ pub(crate) fn filesystem(b: &[u8]) -> Option<(&'static str, u64)> {
 fn deep_scan(v: &View<'_>, l: &mut Layout) -> io::Result<()> {
     let step = l.sector_size as usize;
     let window = 4 << 20;
-    let mut buf = vec![0; window + 2048];
+    let mut buf = vec![0; window + legacy::LOOKAHEAD];
+    let mut replicas = legacy::Replicas::default();
     let mut offset = 0;
     let mut known: BTreeSet<_> = l.partitions.iter().map(|p| p.offset).collect();
     while offset < v.len() {
         let n = (v.len() - offset).min(buf.len() as u64) as usize;
         v.read_at(offset, &mut buf[..n])?;
+        let mut probes = legacy::Probes::new(n);
         for pos in (0..window.min(n)).step_by(step) {
             let start = offset + pos as u64;
-            if let Some((fs, size)) = filesystem(&buf[pos..n])
+            let b = &buf[pos..n];
+            if let Some((fs, size)) = probes.probe(b)?
                 && size <= v.len() - start
+                && !replicas.duplicate(b, start, fs, size)
                 && known.insert(start)
             {
                 if l.partitions.len() >= MAX_PARTS {
                     return Err(invalid("too many volume candidates"));
                 }
+                let kind = if legacy::header_only(fs) {
+                    l.warnings.push(format!("{fs} at byte {start} has no known volume length. The range covers only header metadata."));
+                    "header"
+                } else {
+                    "candidate"
+                };
                 l.partitions.push(Partition {
                     offset: start,
                     size,
-                    kind: "candidate".into(),
-                    name: String::new(),
+                    kind: kind.into(),
+                    name: legacy::label(fs, b),
                     filesystem: Some(fs.into()),
                     source: "volume scan".into(),
                 });
@@ -411,17 +423,31 @@ pub fn inspect(image: &Path, sector: u32, deep: bool, cancel: &Cancel) -> io::Re
         }
         if !l.partitions.is_empty() {
             l.scheme = "MBR".into()
+        } else if !protective {
+            legacy::tables(&view, &mut l)?;
         }
     }
+    let mut buf = vec![0; legacy::LOOKAHEAD];
     for p in &mut l.partitions {
-        let mut b = [0; 2048];
-        let n = p.size.min(2048) as usize;
+        let b = &mut buf[..p.size.min(legacy::LOOKAHEAD as u64) as usize];
+        let n = b.len().min(4096);
         view.read_at(p.offset, &mut b[..n])?;
-        if let Some((fs, length)) = filesystem(&b[..n]) {
+        let mut probes = legacy::Probes::new(b.len());
+        let mut result = probes.probe(&b[..n])?;
+        if result.is_none() && n < b.len() {
+            view.read_at(p.offset + n as u64, &mut b[n..])?;
+            result = probes.probe(b)?;
+        }
+        if let Some((fs, length)) = result {
             p.filesystem = Some(fs.into());
+            if p.name.is_empty() {
+                p.name = legacy::label(fs, b);
+            }
             if length > p.size {
                 l.warnings.push(format!("{fs} metadata at byte {} reports a volume of {length} bytes, larger than its {}-byte partition", p.offset,p.size));
             }
+        } else if l.scheme == "MBR" {
+            p.filesystem = legacy::nested(p, b, size, ss);
         }
     }
     if deep {
