@@ -99,6 +99,15 @@ enum Command {
         #[command(flatten)]
         dst: Destination,
     },
+    /// Join remaining bytes from a verified carve in physical order.
+    Remaining {
+        image: PathBuf,
+        /// A completed carving run on this same source.
+        #[arg(long)]
+        dir: PathBuf,
+        #[command(flatten)]
+        dst: Destination,
+    },
     /// Verify a carving manifest and export DFXML with ordered byte runs.
     Dfxml {
         /// Completed recovery directory.
@@ -1388,6 +1397,11 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 )?
             }
         }
+        Remaining { image, dir, dst } => report(
+            out,
+            json,
+            &rescue::remaining(&image, &dir, &dst.output, cancel)?,
+        )?,
         Dfxml { dir, dst } => {
             let files = rescue::dfxml(&dir, &dst.output, cancel)?;
             if json {
@@ -1555,6 +1569,25 @@ fn digest(out: &mut impl Write, json: bool, hash: String) -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    // The generated clap command builder can require over 1 MiB in debug
+    // builds. MCP also rebuilds that parser while handling a request. Keep
+    // both uses off the smaller Windows executable stack.
+    match std::thread::Builder::new()
+        .name("rescue-cli".into())
+        .stack_size(8 << 20)
+        .spawn(cli_main)
+    {
+        Ok(handle) => handle
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+        Err(e) => {
+            eprintln!("Cannot start Rescue: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cli_main() -> ExitCode {
     let cli = Cli::parse();
     if let Command::Mcp(config) = cli.command {
         return match mcp::serve(config) {
