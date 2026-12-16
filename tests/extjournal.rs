@@ -280,6 +280,52 @@ fn rejects(bytes: Vec<u8>) -> io::Result<()> {
 }
 
 #[test]
+fn active_log_must_start_with_the_advertised_transaction() -> io::Result<()> {
+    for modern in [true, false] {
+        for offset in [0, 8] {
+            let mut b = fixture(modern);
+            b[log(14) + offset] ^= 1;
+            rejects(b)?;
+        }
+    }
+    let mut b = fixture(true);
+    // A valid, stale descriptor still cannot anchor an active log.
+    be(&mut b, log(14) + 8, 1);
+    seal(&mut b, 14, BS - 4, crc(!0, UUID));
+    rejects(b)
+}
+
+#[test]
+fn damaged_control_headers_cannot_truncate_a_checksummed_log() -> io::Result<()> {
+    for i in [2, 3, 4, 6] {
+        for offset in [0, 8] {
+            let mut b = fixture(true);
+            b[log(i) + offset] ^= 1;
+            rejects(b)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn initial_uncommitted_transaction_has_no_effect_on_targets() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("source");
+    let dest = dir.path().join("copy");
+    let mut b = fixture(true);
+    // Valid descriptor and payloads, followed by an unwritten commit slot.
+    b[log(2)..log(2) + BS].fill(0);
+    fs::write(&src, &b)?;
+    let report = replay_journal(&src, &dest, BASE as u64, &Cancel::default())?;
+    assert_eq!((report.transactions, report.blocks), (0, 0));
+    assert!(report.incomplete_tail);
+    assert_eq!(fs::read(&src)?, b);
+    let actual = fs::read(dest)?;
+    assert_eq!(&actual[block(64)..block(67)], &b[block(64)..block(67)]);
+    Ok(())
+}
+
+#[test]
 fn damaged_checksums_discard_the_entire_staged_image() -> io::Result<()> {
     for i in [0, 14, 15, 1, 2, 3, 4, 5, 6] {
         let mut b = fixture(true);

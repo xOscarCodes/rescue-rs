@@ -144,12 +144,35 @@ impl Log<'_, '_> {
             crc: !0,
             damaged: false,
         };
+        let start = self.cursor;
         while self.left != 0 {
+            let first = self.cursor == start;
             let (_, block) = self.next()?;
-            if be32(&block, 0) != MAGIC || be32(&block, 8) != self.sequence {
+            let magic = be32(&block, 0) == MAGIC;
+            let sequence = be32(&block, 8) == self.sequence;
+            let kind = be32(&block, 4);
+            if !magic || !sequence {
+                // A nonzero log start promises a specific first transaction.
+                // Without that anchor we cannot safely reset the journal.
+                if first {
+                    return Err(bad("invalid first JBD record or transaction sequence"));
+                }
+                // An unwritten slot or a stale transaction ends the active
+                // log. If one header field still identifies a v2/v3 control,
+                // check its CRC before treating the mismatch as a boundary.
+                let sums = self.journal.checksums;
+                if sums.modern() && (magic || sequence) {
+                    match kind {
+                        DESCRIPTOR | REVOKE => {
+                            sums.control(&block)?;
+                        }
+                        COMMIT => sums.commit(&block, tx.crc)?,
+                        _ => (),
+                    }
+                }
                 break;
             }
-            match be32(&block, 4) {
+            match kind {
                 DESCRIPTOR => {
                     report.incomplete_tail = true;
                     self.descriptor(&block, &mut tx)?;
