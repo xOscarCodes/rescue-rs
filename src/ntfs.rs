@@ -15,7 +15,7 @@ use stream::{Bitmap, Stream};
 
 mod lznt1;
 mod mft;
-pub use mft::{MftReport, MftStatus, check_mft, repair_mft};
+pub use mft::{MftReport, MftStatus, check_mft, check_mft_in, repair_mft, repair_mft_in};
 mod rebuild;
 pub use rebuild::{BootReport, inspect_boot_rebuild, rebuild_boot};
 mod record;

@@ -29,7 +29,11 @@ fn either_direction_restores_only_the_indicated_bytes() -> io::Result<()> {
                 damaged[i + 510] ^= 1;
             }
             fs::write(&src, &damaged)?;
-            let report = check_mft(&src, BASE as u64, &cancel)?;
+            let length = (damaged.len() - BASE) as u64;
+            assert!(rescue::ntfs::check_mft_in(&src, BASE as u64, u64::MAX, &cancel).is_err());
+            assert!(rescue::ntfs::repair_mft_in(&src, &dst, BASE as u64, 4096, &cancel).is_err());
+            assert!(!dst.exists());
+            let report = rescue::ntfs::check_mft_in(&src, BASE as u64, length, &cancel)?;
             assert_eq!(report.status, expected, "{report:?}");
             assert_eq!(report.primary_offset, (BASE + PRIMARY * cluster) as u64);
             assert_eq!(report.mirror_offset, (BASE + MIRROR * cluster) as u64);

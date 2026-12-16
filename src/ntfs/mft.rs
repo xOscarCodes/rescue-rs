@@ -328,8 +328,37 @@ fn inspect(
 /// Geometry, source I/O and cancellation errors are returned separately from
 /// corruption of one or both prefixes.
 pub fn check_mft(image: &Path, base: u64, cancel: &Cancel) -> io::Result<MftReport> {
+    check_bounded(image, base, None, cancel)
+}
+
+/// Compare both prefixes without probing beyond a selected partition.
+pub fn check_mft_in(
+    image: &Path,
+    base: u64,
+    length: u64,
+    cancel: &Cancel,
+) -> io::Result<MftReport> {
+    check_bounded(image, base, Some(length), cancel)
+}
+
+fn end_of_selection(size: u64, base: u64, length: Option<u64>) -> io::Result<u64> {
+    match length {
+        None => Ok(size),
+        Some(n) => base
+            .checked_add(n)
+            .filter(|&end| end <= size)
+            .ok_or_else(|| invalid("selected NTFS partition exceeds image")),
+    }
+}
+fn check_bounded(
+    image: &Path,
+    base: u64,
+    length: Option<u64>,
+    cancel: &Cancel,
+) -> io::Result<MftReport> {
     let snapshot = Snapshot::open(image)?;
-    let result = inspect(&snapshot.file, snapshot.size, base, cancel)?;
+    let end = end_of_selection(snapshot.size, base, length)?;
+    let result = inspect(&snapshot.file, end, base, cancel)?;
     snapshot.check()?;
     Ok(result.report)
 }
@@ -342,8 +371,30 @@ pub fn repair_mft(
     base: u64,
     cancel: &Cancel,
 ) -> io::Result<MftReport> {
+    repair_bounded(image, destination, base, None, cancel)
+}
+
+/// Confine validation and restoration to the selected partition. Bytes
+/// outside the selection are still copied unchanged to the new raw image.
+pub fn repair_mft_in(
+    image: &Path,
+    destination: &Path,
+    base: u64,
+    length: u64,
+    cancel: &Cancel,
+) -> io::Result<MftReport> {
+    repair_bounded(image, destination, base, Some(length), cancel)
+}
+fn repair_bounded(
+    image: &Path,
+    destination: &Path,
+    base: u64,
+    length: Option<u64>,
+    cancel: &Cancel,
+) -> io::Result<MftReport> {
     let snapshot = Snapshot::open(image)?;
-    let inspection = inspect(&snapshot.file, snapshot.size, base, cancel)?;
+    let end = end_of_selection(snapshot.size, base, length)?;
+    let inspection = inspect(&snapshot.file, end, base, cancel)?;
     let r = inspection.report;
     let (at, target, donor) = match r.status {
         MftStatus::RepairPrimary => (r.primary_offset, &inspection.primary, &inspection.mirror),
@@ -369,7 +420,7 @@ pub fn repair_mft(
     output.seek(SeekFrom::Start(at))?;
     output.write_all(donor)?;
     output.as_file().sync_all()?;
-    let staged = inspect(output.as_file(), snapshot.size, base, cancel)?;
+    let staged = inspect(output.as_file(), end, base, cancel)?;
     if output.as_file().metadata()?.len() != snapshot.size
         || staged.report.status != MftStatus::Matching
         || staged.report.primary_offset != r.primary_offset
