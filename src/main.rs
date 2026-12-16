@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use clap::{Args, Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
-use rescue::{Cancel, Event, Options, ai, disk, fat};
+use rescue::{Cancel, Event, Options, ai, disk, fat, filesystem};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -14,7 +14,7 @@ use std::{
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Emit JSON (JSON Lines for scan, recover and deleted).
+    /// Emit JSON (JSON Lines for scan, recover, deleted and fs-list).
     #[arg(long, global = true)]
     json: bool,
     /// Suppress progress, including JSON progress events.
@@ -87,6 +87,45 @@ enum Command {
         #[arg(long, default_value_t = 512)]
         sector_size: u32,
     },
+    /// Build a partition table on a new image copy from selected volume starts.
+    ///
+    /// Check offsets with inspect --deep. Bootloader code is not restored.
+    Rebuild {
+        image: PathBuf,
+        #[arg(long, value_enum)]
+        scheme: Scheme,
+        /// Comma-separated absolute byte offsets (up to 4 for MBR or 128 for GPT).
+        #[arg(long, value_delimiter = ',', required = true)]
+        volumes: Vec<u64>,
+        /// Logical sector size in bytes.
+        #[arg(long, default_value_t = 512)]
+        sector_size: u32,
+        #[command(flatten)]
+        dst: Destination,
+    },
+    /// List FAT, exFAT, NTFS or ext records and their recovery IDs.
+    FsList {
+        #[command(flatten)]
+        volume: Volume,
+        /// Show only deleted entries.
+        #[arg(long)]
+        deleted: bool,
+        /// Show only files with a recovery plan. Contents may have been overwritten.
+        #[arg(long)]
+        recoverable: bool,
+    },
+    /// Copy one filesystem record to a new file and report SHA-256.
+    ///
+    /// Check recovered contents independently, especially for deleted files.
+    FsRecover {
+        #[command(flatten)]
+        volume: Volume,
+        /// Record ID from fs-list for the same image and volume offset.
+        #[arg(long)]
+        id: u64,
+        #[command(flatten)]
+        dst: Destination,
+    },
     /// List deleted FAT12/16/32 root entries. Contiguous free space is advisory.
     Deleted(Volume),
     /// Copy a deleted FAT12/16/32 root file. Assumes contiguous free clusters.
@@ -103,10 +142,16 @@ enum Command {
     },
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Scheme {
+    Gpt,
+    Mbr,
+}
+
 #[derive(Args)]
 struct Volume {
     image: PathBuf,
-    /// FAT volume start in bytes.
+    /// Volume start in bytes.
     #[arg(long, default_value_t = 0)]
     offset: u64,
 }
@@ -120,6 +165,15 @@ struct Search {
     /// Bytes to scan (default through end of image).
     #[arg(long)]
     length: Option<u64>,
+    /// Scan only free runs of the filesystem starting at --offset.
+    #[arg(long)]
+    unallocated: bool,
+    /// Try one forward gap of 1–64 blocks for PNG, JPEG, gzip, ZIP and Ogg (slow).
+    #[arg(long)]
+    fragments: bool,
+    /// Physical block size in bytes for --fragments (power of two, 512–65536).
+    #[arg(long, requires="fragments", default_value_t=Options::default().fragment_block_size)]
+    fragment_block_size: u64,
     /// Parallel scanner workers (1 to 32).
     #[arg(long, default_value_t=Options::default().threads)]
     threads: usize,
@@ -171,6 +225,9 @@ fn search(
     let opts = Options {
         offset: args.offset,
         length: args.length,
+        unallocated: args.unallocated,
+        fragments: args.fragments,
+        fragment_block_size: args.fragment_block_size,
         threads: args.threads,
         chunk_size: args.chunk_size,
         max_file_size: args.max_file_size,
@@ -208,7 +265,7 @@ fn search(
                 Ok(())
             }
             Event::Found(f) => bar.suspend(|| {
-                writeln!(
+                write!(
                     out,
                     "{}\t{} bytes\t{}\t{:?}\t{}\t{}\t{}",
                     f.offset,
@@ -221,7 +278,11 @@ fn search(
                         .as_ref()
                         .map(|p| format!("{:?} ({:.3})", p.label, p.similarity))
                         .unwrap_or_default()
-                )
+                )?;
+                for run in &f.fragments {
+                    write!(out, "\tfragment offset={} bytes={}", run.offset, run.size)?;
+                }
+                writeln!(out)
             }),
         };
         if written.is_err() {
@@ -234,6 +295,20 @@ fn search(
     if json {
         line(out, &json!({"event":"summary","data":s}))
     } else {
+        if opts.unallocated {
+            writeln!(
+                out,
+                "Free space only, {} bytes skipped outside free runs",
+                s.skipped_allocated
+            )?;
+        }
+        if opts.fragments {
+            writeln!(
+                out,
+                "Fragment search ({} bytes/block): {} recovered, {} ambiguous, {} reached search limit",
+                s.fragment_block_size, s.fragmented, s.fragment_ambiguous, s.fragment_limited
+            )?;
+        }
         writeln!(
             out,
             "Scanned {}/{} bytes in {} ms, {} candidates, {} rejected, {} files ({} bytes){}",
@@ -349,6 +424,68 @@ fn execute(cli: Cli, cancel: &Cancel, out: &mut impl Write) -> io::Result<()> {
                 writeln!(out, "Wrote repaired copy")?;
             }
         }
+        Rebuild {
+            image,
+            scheme,
+            volumes,
+            sector_size,
+            dst,
+        } => {
+            let (table, name) = match scheme {
+                Scheme::Gpt => (disk::Table::Gpt, "GPT"),
+                Scheme::Mbr => (disk::Table::Mbr, "MBR"),
+            };
+            disk::rebuild(&image, &dst.output, sector_size, table, &volumes, cancel)?;
+            if json {
+                line(
+                    out,
+                    &json!({"rebuilt":true,"scheme":name,"volumes":volumes}),
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Wrote image copy with rebuilt {name} and {} partitions",
+                    volumes.len()
+                )?;
+            }
+        }
+        FsList {
+            volume: v,
+            deleted,
+            recoverable,
+        } => {
+            if !json {
+                writeln!(
+                    out,
+                    "ID\tFilesystem\tBytes\tDirectory\tDeleted\tRecoverable (advisory)\tPath"
+                )?;
+            }
+            let mut written = Ok(());
+            let result = filesystem::list(&v.image, v.offset, cancel, |e| {
+                if written.is_err() || (deleted && !e.deleted) || (recoverable && !e.recoverable) {
+                    return;
+                }
+                written = if json {
+                    line(out, &e)
+                } else {
+                    writeln!(
+                        out,
+                        "{}\t{:?}\t{}\t{}\t{}\t{}\t{:?}",
+                        e.id, e.filesystem, e.size, e.directory, e.deleted, e.recoverable, e.path
+                    )
+                };
+                if written.is_err() {
+                    cancel.cancel();
+                }
+            });
+            written?;
+            result?;
+        }
+        FsRecover { volume: v, id, dst } => digest(
+            out,
+            json,
+            filesystem::recover(&v.image, v.offset, id, &dst.output, cancel)?,
+        )?,
         Deleted(v) => {
             if !json {
                 writeln!(
@@ -419,6 +556,9 @@ fn main() -> ExitCode {
         cli.command,
         Command::Scan(_)
             | Command::Recover { .. }
+            | Command::FsList { .. }
+            | Command::FsRecover { .. }
+            | Command::Rebuild { .. }
             | Command::Deleted(_)
             | Command::Undelete { .. }
             | Command::Inspect { .. }

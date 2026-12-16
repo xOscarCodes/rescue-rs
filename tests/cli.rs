@@ -102,3 +102,166 @@ fn full_stdout_is_an_io_failure() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("os error 28"), "{stderr}");
 }
+
+fn fat_image(dir: &Path) -> Vec<u8> {
+    let mut image = vec![0; 256 * 512];
+    let b = &mut image[32768..];
+    b[510..512].copy_from_slice(&[85, 170]);
+    b[12..18].copy_from_slice(&[2, 1, 1, 0, 2, 16]);
+    b[19] = 128;
+    b[21] = 0xf8;
+    b[22] = 1;
+    for table in [512, 1024] {
+        // Cluster 2 allocated, cluster 3 free.
+        b[table..table + 5].copy_from_slice(&[0xf8, 255, 255, 255, 15]);
+    }
+    for (i, name) in [b"LIVE    TXT", b"\xe5OST    TXT", b"\xe5EUSED  TXT"]
+        .into_iter()
+        .enumerate()
+    {
+        let entry = 1536 + i * 32;
+        b[entry..entry + 11].copy_from_slice(name);
+        b[entry + 11] = 32;
+        b[entry + 26] = if i == 1 { 3 } else { 2 };
+        b[entry + 28] = 14;
+    }
+    b[2048..2062].copy_from_slice(b"UniqueMarker42");
+    b[2560..2574].copy_from_slice(b"UniqueMarker42");
+    fs::write(dir.join("img"), &image).unwrap();
+    image
+}
+
+#[test]
+fn list_filter_and_recover() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let original = fat_image(d);
+    let args = ["fs-list", "img", "--offset", "32768"];
+    assert_eq!(run(d, &args, 0).len(), 3);
+    assert_eq!(run(d, &[&args[..], &["--deleted"]].concat(), 0).len(), 2);
+    let files = run(d, &[&args[..], &["--deleted", "--recoverable"]].concat(), 0);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["filesystem"], "fat");
+    assert_eq!(files[0]["deleted"], true);
+    let id = files[0]["id"].to_string();
+    let cmd = [
+        "fs-recover",
+        "img",
+        "--offset",
+        "32768",
+        "--id",
+        &id,
+        "-o",
+        "saved",
+    ];
+    assert_eq!(run(d, &cmd, 0)[0]["sha256"].as_str().unwrap().len(), 64);
+    run(d, &cmd, 1);
+    assert_eq!(fs::read(d.join("saved")).unwrap(), b"UniqueMarker42");
+    assert_eq!(fs::read(d.join("img")).unwrap(), original);
+}
+
+#[test]
+fn rebuild_selected_volume() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let original = fat_image(d);
+    for scheme in ["mbr", "gpt"] {
+        let args = [
+            "rebuild",
+            "img",
+            "--scheme",
+            scheme,
+            "--volumes",
+            "32768",
+            "-o",
+            scheme,
+        ];
+        assert_eq!(run(d, &args, 0)[0]["rebuilt"], true);
+        run(d, &args, 1);
+        let info = run(d, &["inspect", scheme], 0);
+        assert_eq!(info[0]["scheme"], scheme.to_uppercase());
+        assert_eq!(info[0]["partitions"][0]["offset"], 32768);
+    }
+    run(
+        d,
+        &[
+            "rebuild",
+            "img",
+            "--scheme",
+            "mbr",
+            "--volumes",
+            "32768,32768",
+            "-o",
+            "invalid",
+        ],
+        1,
+    );
+    assert!(!d.join("invalid").exists());
+    assert_eq!(fs::read(d.join("img")).unwrap(), original);
+}
+
+#[test]
+fn fragment_recovery() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::none());
+    encoder.write_all(&[42; 1500]).unwrap();
+    let raw = encoder.finish().unwrap();
+    fs::write(
+        d.join("img"),
+        [&raw[..1024], &[11; 1024], &raw[1024..]].concat(),
+    )
+    .unwrap();
+    let args = [
+        "img",
+        "--quiet",
+        "--formats",
+        "gz",
+        "--fragments",
+        "--fragment-block-size",
+        "1024",
+    ];
+    let events = run(d, &[&["recover", "-o", "out"][..], &args].concat(), 0);
+    assert_eq!(events[0]["data"]["fragments"][1]["offset"], 2048);
+    assert_eq!(events[1]["data"]["fragmented"], 1);
+    assert_eq!(events[1]["data"]["fragment_block_size"], 1024);
+    let path = events[0]["data"]["filename"].as_str().unwrap();
+    assert_eq!(fs::read(d.join("out").join(path)).unwrap(), raw);
+    run(d, &["scan", "img", "--fragment-block-size", "1024"], 2);
+    run(
+        d,
+        &["scan", "img", "--fragments", "--fragment-block-size", "600"],
+        1,
+    );
+}
+
+#[test]
+fn scan_free_clusters_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fat_image(d);
+    fs::write(d.join("extra.sig"), "demofile 0 \"UniqueMarker42\"\n").unwrap();
+    let events = run(
+        d,
+        &[
+            "scan",
+            "img",
+            "--offset",
+            "32768",
+            "--length",
+            "65536",
+            "--quiet",
+            "--signature-file",
+            "extra.sig",
+            "--formats",
+            "demofile",
+            "--unallocated",
+        ],
+        0,
+    );
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["data"]["offset"], 32768 + 2560);
+    assert_eq!(events[1]["data"]["skipped_allocated"], 2560);
+}
