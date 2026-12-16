@@ -1,5 +1,8 @@
-//! Restore one damaged volume boot record on a new whole-image copy.
-//! See docs/boot.md for the required evidence and the limits of these checks.
+//! Restore boot records or mirrored FATs on a new whole-image copy.
+//! See docs/boot.md and docs/fat-rebuild.md for limits and required evidence.
+mod fat;
+pub use fat::{compare_fat, rebuild_fat, repair_fat};
+
 use crate::{Cancel, View, invalid, source::Snapshot};
 use std::{
     io::{self, Seek, SeekFrom, Write},
@@ -477,6 +480,89 @@ impl BootRecord {
     }
 }
 
+impl<'a> Volume<'a> {
+    fn open(
+        source: &'a Snapshot,
+        base: u64,
+        length: u64,
+        sector: u32,
+        cancel: &'a Cancel,
+    ) -> io::Result<Self> {
+        let sector = u64::from(sector);
+        if !matches!(sector, 512 | 1024 | 2048 | 4096)
+            || !base.is_multiple_of(sector)
+            || !length.is_multiple_of(sector)
+            || length < 24 * sector
+            || base.checked_add(length).is_none_or(|end| end > source.size)
+        {
+            return Err(invalid(
+                "expected an aligned, in-bounds volume of at least 24 logical sectors",
+            ));
+        }
+        Ok(Self {
+            disk: View::new(&source.file, base, length, cancel)?,
+            sector,
+            blocks: length / sector,
+            start: base / sector,
+        })
+    }
+
+    // All patches use volume-relative byte positions, never host file offsets.
+    fn publish(
+        &self,
+        source: &Snapshot,
+        destination: &Path,
+        patches: &[(u64, &[u8])],
+        cancel: &Cancel,
+        verify: impl FnOnce(&Volume<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        source.check()?;
+        if destination.try_exists()? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let parent = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut out = tempfile::NamedTempFile::new_in(parent)?;
+        let input = View::new(&source.file, 0, source.size, cancel)?;
+        let mut input = io::BufReader::with_capacity(256 * 1024, input);
+        if io::copy(&mut input, &mut out)? != source.size {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let base = self.start * self.sector;
+        for &(offset, bytes) in patches {
+            if offset
+                .checked_add(bytes.len() as u64)
+                .is_none_or(|end| end > self.disk.len())
+            {
+                return Err(invalid("repair exceeds volume"));
+            }
+            out.seek(SeekFrom::Start(base + offset))?;
+            for chunk in bytes.chunks(256 << 10) {
+                if cancel.cancelled() {
+                    return Err(io::Error::other("cancelled"));
+                }
+                out.write_all(chunk)?;
+            }
+        }
+        out.as_file().sync_all()?;
+        if out.as_file().metadata()?.len() != source.size {
+            return Err(io::Error::other("repaired image changed size"));
+        }
+        verify(&Volume {
+            disk: View::new(out.as_file(), base, self.disk.len(), cancel)?,
+            ..*self
+        })?;
+        source.check()?;
+        if cancel.cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
+        out.persist_noclobber(destination).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+
 /// Restore the primary or backup FAT32, NTFS or exFAT boot record in a new
 /// whole-image copy. `base` and `length` delimit one exact volume in bytes.
 /// `sector` is its logical sector size. Exactly one copy must validate.
@@ -489,27 +575,9 @@ pub fn repair(
     sector: u32,
     cancel: &Cancel,
 ) -> io::Result<String> {
-    let sector = u64::from(sector);
     let source = Snapshot::open(image)?;
-    if !matches!(sector, 512 | 1024 | 2048 | 4096)
-        || !base.is_multiple_of(sector)
-        || !length.is_multiple_of(sector)
-        || length < 24 * sector
-        || base.checked_add(length).is_none_or(|end| end > source.size)
-    {
-        return Err(invalid(
-            "expected an aligned, in-bounds volume of at least 24 logical sectors",
-        ));
-    }
-    if destination.try_exists()? {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    let volume = Volume {
-        disk: View::new(&source.file, base, length, cancel)?,
-        sector,
-        blocks: length / sector,
-        start: base / sector,
-    };
+    let volume = Volume::open(&source, base, length, sector, cancel)?;
+    let sector = volume.sector;
     let copies = volume.copies()?;
     let donor = match copies.as_slice() {
         [] => {
@@ -528,48 +596,34 @@ pub fn repair(
     let patch = donor.replacement(&volume)?;
     let from = base + donor.at * sector;
     let to = base + donor.other * sector;
-    source.check()?;
-
-    let parent = destination
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut out = tempfile::NamedTempFile::new_in(parent)?;
-    let input = View::new(&source.file, 0, source.size, cancel)?;
-    let mut input = io::BufReader::with_capacity(256 * 1024, input);
-    if io::copy(&mut input, &mut out)? != source.size {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    out.seek(SeekFrom::Start(to))?;
-    out.write_all(&patch)?;
-    out.as_file().sync_all()?;
-
-    let staged = Volume {
-        disk: View::new(out.as_file(), base, length, cancel)?,
-        ..volume
-    };
-    let verified = staged.copies()?;
-    if out.as_file().metadata()?.len() != source.size
-        || verified.len() != 2
-        || !verified.iter().any(|c| {
-            c.kind == donor.kind
-                && c.at == donor.at
-                && c.other == donor.other
-                && c.bytes == donor.bytes
-        })
-        || !verified.iter().any(|c| {
-            c.kind == donor.kind && c.at == donor.other && c.other == donor.at && c.bytes == patch
-        })
-    {
-        return Err(io::Error::other(
-            "repaired boot records failed read-back validation",
-        ));
-    }
-    source.check()?;
-    if cancel.cancelled() {
-        return Err(io::Error::other("cancelled"));
-    }
-    out.persist_noclobber(destination).map_err(|e| e.error)?;
+    volume.publish(
+        &source,
+        destination,
+        &[(to - base, &patch)],
+        cancel,
+        |staged| {
+            let verified = staged.copies()?;
+            if verified.len() != 2
+                || !verified.iter().any(|c| {
+                    c.kind == donor.kind
+                        && c.at == donor.at
+                        && c.other == donor.other
+                        && c.bytes == donor.bytes
+                })
+                || !verified.iter().any(|c| {
+                    c.kind == donor.kind
+                        && c.at == donor.other
+                        && c.other == donor.at
+                        && c.bytes == patch
+                })
+            {
+                return Err(io::Error::other(
+                    "repaired boot records failed read-back validation",
+                ));
+            }
+            Ok(())
+        },
+    )?;
     let side = if donor.other == 0 {
         "primary"
     } else {
