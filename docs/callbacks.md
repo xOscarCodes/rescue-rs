@@ -10,7 +10,7 @@ key can yield a boundary for one variant and an estimate for another.
 | No header assigns a check | 17 | 50 | 93 | 160 |
 | Some headers assign a check | 0 | 9 | 0 | 9 |
 | Every header assigns a check | 160 | 8 | 5 | 173 |
-| Separate Rust selector | 4 | 0 | 0 | 4 |
+| Separate Rust selector | 5 | 0 | 0 | 5 |
 
 Counts use the extended catalog. A C header can assign checks conditionally.
 The table counts a function once if **any** branch assigns a check. It does

@@ -128,16 +128,43 @@ fn build(extended: bool) -> Registry {
             structured: true,
         });
     }
+    let mut catalog = (list, sigs);
     if extended {
-        sigs.extend(boundaries::extra())
+        catalog.1.extend(boundaries::extra());
+        add_tga(&mut catalog);
     }
-    (list, sigs)
+    catalog
 }
+
+fn add_tga((list, sigs): &mut Registry) {
+    list.insert(
+        "tga".into(),
+        Format {
+            extension: "tga".into(),
+            description: "TGA 2.0 image with a validated footer".into(),
+            structured: true,
+        },
+    );
+    sigs.extend(tga::signatures());
+}
+
 pub(crate) fn list(extended: bool) -> Vec<Format> {
     registry(extended).0.into_values().collect()
 }
 pub(crate) fn signatures(opts: &Options) -> io::Result<Vec<Signature>> {
-    let (mut list, mut sigs) = registry(opts.extended);
+    select(opts, registry(opts.extended))
+}
+
+pub(crate) fn identify_signatures(opts: &Options) -> io::Result<Vec<Signature>> {
+    // Identification already knows the file starts at byte zero.
+    let mut catalog = registry(opts.extended);
+    if !opts.extended {
+        add_tga(&mut catalog);
+    }
+    select(opts, catalog)
+}
+
+fn select(opts: &Options, (mut list, mut sigs): Registry) -> io::Result<Vec<Signature>> {
     if let Some(path) = &opts.signature_file {
         let builtin: std::collections::BTreeSet<_> = list.keys().cloned().collect();
         for rule in custom::load(path)? {
@@ -185,6 +212,13 @@ pub(crate) fn probe(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
     }
 }
 fn initial(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
+    if s.key == "tga" {
+        return Ok(tga::size(v)?.map(|size| Extent {
+            size,
+            extension: s.key.clone(),
+            integrity: Integrity::Structural,
+        }));
+    }
     if variants::handles(s) {
         return variants::probe(s, v);
     }
@@ -335,11 +369,39 @@ fn initial(s: &Signature, v: &View<'_>) -> io::Result<Option<Extent>> {
     headers::probe(s, v)
 }
 pub(crate) fn prefilter(key: &str, prefix: &[u8]) -> bool {
+    if key == "tga" {
+        return tga::prefilter(prefix);
+    }
     remain::prefilter(key, prefix) && textvol::prefilter(key, prefix)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tga_is_extended_for_scanning_and_always_available_for_identification() {
+        let mut opts = Options {
+            formats: vec!["tga".into()],
+            ..Options::default()
+        };
+        assert!(signatures(&opts).is_err());
+        assert!(!registry(false).0.contains_key("tga"));
+        assert!(registry(true).0["tga"].structured);
+        for extended in [false, true] {
+            opts.extended = extended;
+            let ids = identify_signatures(&opts).unwrap();
+            assert_eq!(ids.len(), 4);
+            if extended {
+                assert_eq!(signatures(&opts).unwrap().len(), 4);
+            }
+            for (s, kind) in ids.iter().zip([2, 3, 10, 11]) {
+                assert_eq!(s.key, "tga");
+                assert!(s.structured);
+                assert_eq!(s.offset, 1);
+                assert_eq!(s.magic, [0, kind, 0, 0, 0, 0, 0]);
+            }
+        }
+    }
+
     #[test]
     fn checked_in_rules() {
         let (list, sigs) = registry(true);

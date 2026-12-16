@@ -1,5 +1,5 @@
 //! Identify the file at byte zero, independently of its name and suffix.
-use crate::{Cancel, Integrity, Options, View, catalog, invalid, source::Snapshot, tga};
+use crate::{Cancel, Integrity, Options, View, catalog, invalid, source::Snapshot};
 use serde::Serialize;
 use std::{cmp::Reverse, io, path::Path, sync::atomic::AtomicU64};
 
@@ -22,8 +22,8 @@ pub struct Identification {
 /// `Ok(None)`. EWF segments are read literally, without opening adjacent files.
 ///
 /// Honors `formats`, `extended`, `signature_file`, `partial` and `max_file_size`.
-/// Scan and recovery settings are ignored. In addition to the scan selectors,
-/// `tga` accepts a limited set of footer-validated TGA 2.0 files.
+/// Scan and recovery settings are ignored. Identification accepts supported
+/// footer-validated TGA 2.0 files by default, even without extended mode.
 pub fn identify(
     path: &Path,
     opts: &Options,
@@ -35,7 +35,6 @@ pub fn identify(
 struct Matcher<'a> {
     opts: &'a Options,
     signatures: Vec<crate::Signature>,
-    tga: bool,
     span: usize,
 }
 impl<'a> Matcher<'a> {
@@ -43,17 +42,9 @@ impl<'a> Matcher<'a> {
         if opts.max_file_size == 0 {
             return Err(invalid("max_file_size must be positive"));
         }
-        let mut scan = opts.clone();
-        scan.formats.retain(|key| key != "tga");
-        let mut signatures = catalog::signatures(&scan)?;
-        if signatures.iter().any(|s| s.key == "tga") {
-            return Err(invalid("tga is reserved for built-in file identification"));
-        }
-        let tga = opts.formats.is_empty() || opts.formats.len() != scan.formats.len();
-        if !opts.formats.is_empty() && scan.formats.is_empty() {
-            signatures.clear();
-        }
-        signatures.sort_by_key(|s| (!s.structured, Reverse(s.magic.len())));
+        let mut signatures = catalog::identify_signatures(opts)?;
+        // Preserve precedence of the footer-validated reader at byte zero.
+        signatures.sort_by_key(|s| (s.key != "tga", !s.structured, Reverse(s.magic.len())));
         let span = signatures
             .iter()
             .map(|s| s.offset + s.magic.len())
@@ -62,7 +53,6 @@ impl<'a> Matcher<'a> {
         Ok(Self {
             opts,
             signatures,
-            tga,
             span,
         })
     }
@@ -81,17 +71,6 @@ impl<'a> Matcher<'a> {
 
     fn classify(&self, v: &View<'_>, file_size: u64) -> io::Result<Option<Identification>> {
         let opts = self.opts;
-        if self.tga
-            && let Some(size) = tga::size(v)?
-        {
-            return Ok(Some(Identification {
-                family: "tga".into(),
-                extension: "tga".into(),
-                size,
-                file_size,
-                integrity: Integrity::Structural,
-            }));
-        }
         let mut header = vec![0; v.len().min(self.span.max(512) as u64) as usize];
         v.read_at(0, &mut header)?;
         let matching = self.signatures.iter().filter(|s| {

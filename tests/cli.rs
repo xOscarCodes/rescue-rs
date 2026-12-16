@@ -286,3 +286,86 @@ fn assemble_mapped_bytes() {
     assert_eq!(run(d, &checked, 0)[0]["bytes"], 11);
     assert_eq!(fs::read(d.join("out")).unwrap(), b"hello world");
 }
+
+#[test]
+fn tga_only_carves_aligned_supported_images_with_a_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let mut img = vec![0; 7 + 512 * 9];
+    let mut samples = Vec::new();
+    for (i, kind) in [2, 3, 10, 11].into_iter().enumerate() {
+        let mut b = vec![0; 12];
+        b[0] = 2;
+        b[2] = kind;
+        let color = matches!(kind, 2 | 10);
+        b.extend([1, 0, 1, 0, if color { 24 } else { 8 }, 0x20]);
+        b.extend(b"ID");
+        if kind >= 10 {
+            b.push(0x80);
+        }
+        if color {
+            b.extend([7, 8, 9]);
+        } else {
+            b.push(7);
+        }
+        b.extend([0; 8]);
+        b.extend(b"TRUEVISION-XFILE.\0");
+        let start = 7 + 512 * (i + 1);
+        img[start..start + b.len()].copy_from_slice(&b);
+        samples.push((start, b));
+    }
+    let first = &samples[0].1;
+    // A valid image at an unaligned start, invalid layout, missing footer,
+    // and zero-filled sectors must not be carved, even with --partial.
+    let unaligned = 7 + 512 * 5 + 1;
+    img[unaligned..unaligned + first.len()].copy_from_slice(first);
+    img[7 + 512 * 6 + 2] = 2;
+    let bad = 7 + 512 * 7;
+    img[bad..bad + first.len() - 26].copy_from_slice(&first[..first.len() - 26]);
+    fs::write(d.join("img"), &img).unwrap();
+    fs::write(d.join("single"), first).unwrap();
+    run(d, &["scan", "img", "--formats", "tga"], 1);
+    for flags in [
+        &["identify", "single", "--formats", "tga"][..],
+        &["identify", "single", "--extended"][..],
+    ] {
+        assert_eq!(run(d, flags, 0)[0]["family"], "tga");
+    }
+    // With 257-byte chunks the first marker crosses a worker boundary.
+    let results = run(
+        d,
+        &[
+            "recover",
+            "img",
+            "--offset",
+            "7",
+            "--extended",
+            "--formats",
+            "tga",
+            "--partial",
+            "--quiet",
+            "--chunk-size",
+            "257",
+            "--threads",
+            "2",
+            "-o",
+            "photos",
+        ],
+        0,
+    );
+    let totals = &results.last().unwrap()["data"];
+    assert_eq!(totals["candidates"], 5);
+    assert_eq!(totals["rejected"], 1);
+    assert_eq!(totals["files"], 4);
+    for (event, (start, b)) in results.iter().zip(samples) {
+        let info = &event["data"];
+        assert_eq!(info["offset"], start);
+        assert_eq!(info["extension"], "tga");
+        assert_eq!(info["integrity"], "structural");
+        assert_eq!(
+            fs::read(d.join("photos").join(info["filename"].as_str().unwrap())).unwrap(),
+            b
+        );
+    }
+    run(d, &["verify", "photos"], 0);
+}

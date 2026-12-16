@@ -34,7 +34,7 @@ async def test(executable, source, out, write):
             return result.structuredContent
 
         assert (await call("files"))["entries"][0]["name"] == "original.dd"
-        assert (await call("formats", extended=True))["total_records"] == 346
+        assert (await call("formats", extended=True))["total_records"] == 347
         await call("scan", expected=False, image="../original.dd")
         await call("scan", expected=False, image="original.dd", output="ignored")
         if not write:

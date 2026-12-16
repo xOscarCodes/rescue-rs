@@ -122,7 +122,7 @@ fn explicit_write_scope_and_no_shell_flags() {
     c.call("scan", json!({"image":"input","formats":["--help"]}), true);
     assert_eq!(c.request("ping", json!({})), json!({}));
     let page = c.call("formats", json!({"extended":true}), false);
-    assert_eq!(page["total_records"], 346);
+    assert_eq!(page["total_records"], 347);
     assert_eq!(page["next_offset"], 64);
     let second = c.call("status", json!({"offset":"64","limit":2}), false);
     assert_eq!(second["next_offset"], 66);

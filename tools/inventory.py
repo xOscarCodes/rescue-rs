@@ -26,7 +26,7 @@ SRC = ROOT / "src"
 DOC = ROOT / "docs" / "formats.md"
 CHECKS = DOC.with_name("callbacks.md")
 LIST_SHA256 = "b120f9b4f4d3183a29afa65073a832b9655040fb8c0f80a99b314f7600bab05a"
-EXTRA_KEYS = set("aac jp2 qoi rtf".split())
+EXTRA_KEYS = set("aac jp2 qoi rtf tga".split())
 
 # Reviewed return paths. A CLI boolean cannot describe a probe that can return
 # either a structural extent or an estimate. Review these when changing probes.
@@ -49,6 +49,7 @@ STRUCTURAL = {
 }
 LINKS = {
     "formats": "../src/formats/mod.rs",
+    "tga": "identify.md#tga-images",
     "extra": "../src/extra.rs",
     "headers": "../src/headers.rs",
     "boundaries": "../src/boundaries.rs",
@@ -144,6 +145,8 @@ def rust_patterns():
 
     for key, offset, magic in re.findall(TRIPLE, table("formats/mod.rs", "let patterns:")):
         add("formats", key, offset, magic)
+    for key, offset, magic in re.findall(TRIPLE, table("tga.rs", "const RULES:")):
+        add("tga", key, offset, magic)
     for key, magic in re.findall(rf'\(\s*"(\w+)",\s*({BYTE_STRING}),', table("extra.rs", "const RULES:")):
         add("extra", key, 0, magic)
     media = table("media.rs", "const RULES:")
@@ -165,7 +168,7 @@ def rust_patterns():
     counts = Counter()
     for key, values in patterns.items():
         counts[modules[key]] += len(values)
-    require(counts == {"formats": 13, "extra": 10, "media": 49, "translated": 122},
+    require(counts == {"formats": 13, "extra": 10, "media": 49, "translated": 122, "tga": 4},
             f"review Rust signature tables {counts}")
 
     # Other keys come straight from signatures.json. Extract the groups that

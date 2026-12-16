@@ -1,12 +1,52 @@
-//! Standalone TGA 2.0 detector for a known candidate start. TGA has no unique
-//! leading magic. Do not scan for its short image-type fields in arbitrary data.
-use crate::View;
+//! TGA lacks a unique leading magic. Only test aligned starts when scanning
+//! images, and require the TGA 2.0 footer even for partial scans.
+use crate::{Signature, View};
 use std::io::{self, BufReader, Read};
+
+// Byte zero is the variable ID length. Match the color map flag, image
+// type and all five bytes of the empty color map specification together.
+const RULES: &[(&str, usize, &[u8])] = &[
+    ("tga", 1, b"\0\x02\0\0\0\0\0"),
+    ("tga", 1, b"\0\x03\0\0\0\0\0"),
+    ("tga", 1, b"\0\x0a\0\0\0\0\0"),
+    ("tga", 1, b"\0\x0b\0\0\0\0\0"),
+];
+
+pub(crate) fn signatures() -> impl Iterator<Item = Signature> {
+    RULES.iter().map(|&(key, offset, magic)| Signature {
+        key: key.into(),
+        offset,
+        magic: magic.into(),
+        structured: true,
+    })
+}
 
 // The TGA 2.0 footer starts with extension-area and developer-directory offsets.
 // This subset requires both absent and the footer immediately after the raster.
 const FOOTER: &[u8; 26] = b"\0\0\0\0\0\0\0\0TRUEVISION-XFILE.\0";
 const MAX_PACKETS: u64 = 1_000_000;
+
+// Reject incidental sector matches before recording them as candidates.
+// Dimensions and pixel size must also pass the same checks at probe time.
+pub(crate) fn prefilter(prefix: &[u8]) -> bool {
+    prefix.first_chunk::<18>().and_then(layout).is_some()
+}
+
+fn layout(h: &[u8; 18]) -> Option<(u64, u64, u64)> {
+    // No color map, no interleaving. The two orientation bits are unrestricted.
+    if h[1] != 0 || h[3..8] != [0; 5] || h[17] & 0xc0 != 0 {
+        return None;
+    }
+    let pixel_bytes = match (h[2], h[16], h[17] & 15) {
+        (3 | 11, 8, 0) => 1,
+        (2 | 10, 24, 0) => 3,
+        (2 | 10, 32, 0 | 8) => 4,
+        _ => return None,
+    };
+    let width = u64::from(u16::from_le_bytes([h[12], h[13]]));
+    let height = u64::from(u16::from_le_bytes([h[14], h[15]]));
+    (width != 0 && height != 0).then_some((width, height, pixel_bytes))
+}
 
 /// Return the exact byte length for an unpaletted 8-bit grayscale or 24/32-bit
 /// true-color TGA. The view may also contain unrelated bytes after the image.
@@ -17,21 +57,12 @@ pub(crate) fn size(v: &View<'_>) -> io::Result<Option<u64>> {
         return Ok(None);
     }
     v.read_at(0, &mut h)?;
-    // No color map, no interleaving. The two orientation bits are unrestricted.
-    if h[1] != 0 || h[3..8] != [0; 5] || h[17] & 0xc0 != 0 {
+    let Some((width, height, pixel_bytes)) = layout(&h) else {
         return Ok(None);
-    }
-    let pixel_bytes = match (h[2], h[16], h[17] & 15) {
-        (3 | 11, 8, 0) => 1,
-        (2 | 10, 24, 0) => 3,
-        (2 | 10, 32, 0 | 8) => 4,
-        _ => return Ok(None),
     };
-    let width = u64::from(u16::from_le_bytes([h[12], h[13]]));
-    let height = u64::from(u16::from_le_bytes([h[14], h[15]]));
     let start = 18 + u64::from(h[0]); // Optional image identification string.
     let limit = v.len() - FOOTER.len() as u64;
-    if width == 0 || height == 0 || start > limit {
+    if start > limit {
         return Ok(None);
     }
     // Both dimensions are 16-bit values. The largest raw size fits in u64.

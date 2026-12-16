@@ -17,13 +17,13 @@ rescue scan disk.img --extended --formats txt,fasttxt
 | Scan mode | Boundary only | Mixed | Estimate only | Total keys |
 | --- | ---: | ---: | ---: | ---: |
 | Default | 178 | 0 | 0 | 178 |
-| With `--extended` | 181 | 67 | 98 | 346 |
+| With `--extended` | 182 | 67 | 98 | 347 |
 
 - **Boundary** uses format evidence such as a fixed size, length, record sequence, footer or checksum. Valid lengths can describe damaged content. A record walk can end at a valid prefix or join adjacent streams.
-- **Mixed** uses a boundary for some variants and estimates others. Built-in estimates require `--extended`. Check the `integrity` of each finding. The CLI’s `structured` flag is true for 186 keys in the extended catalog and cannot distinguish every mixed case.
+- **Mixed** uses a boundary for some variants and estimates others. Built-in estimates require `--extended`. Check the `integrity` of each finding. The CLI’s `structured` flag is true for 187 keys in the extended catalog and cannot distinguish every mixed case.
 - **Estimate** relies on a header and sometimes secondary checks. Rescue usually caps estimates at 16 MiB, with format-specific exceptions. It can shorten estimates at a later accepted start, the selected range or another limit. Expect false positives, truncated files and unrelated trailing bytes.
 
-`--extended` adds 168 keys and can change the variants accepted under a default key.
+`--extended` adds 169 keys and can change the variants accepted under a default key.
 `--partial` separately retains some candidates when a parser runs out of bytes.
 The counts exclude partial results, user signatures and [fragment searches](fragments.md).
 The [recovery guide](guide.md#tune-carving) covers scan limits and output verification.
@@ -38,7 +38,7 @@ a single reader count separately. For example, `txt` accounts for 167 rows.
 
 Of these, 782 rows belong to 346 recovery hints. They map to 342 keys.
 Four keys each combine two upstream hints (`db`, `drw`, `dump`, `sit`).
-Rescue also exposes `aac`, `jp2`, `qoi`, `rtf` as separate selectors. Some overlap
+Rescue also exposes `aac`, `jp2`, `qoi`, `rtf`, `tga` as separate selectors. Some overlap
 existing families, such as `rtf` with `fasttxt` and `jp2` with `mov` in PhotoRec.
 Upstream enables a different set by default. Its opt-in recovery hints map to
 `dbf`, `dovecot`, `dta`, `ext2`, `fat`, `fds`, `gsm`, `http`, `mdat`, `msa`, `nes`, `ts`. Of these, Rescue enables `ts` by default.
@@ -446,6 +446,7 @@ separate Rescue key without its own upstream hint.
 | `tar` | Default | [Boundary](../src/formats/mod.rs) | `tar` (2) | Tape archive |
 | `tax` | Extended | [Estimate](../src/headers.rs) | `tax` (1) | Turbo Tax |
 | `tg` | Extended | [Estimate](../src/headers.rs) | `tg` (1) | Tux Guitar 1.2 |
+| `tga` | Extended | [Boundary](identify.md#tga-images) | — | TGA 2.0 image with a validated footer |
 | `tib` | Extended | [Mixed](remain.md) | `tib` (2) | Acronis True Image |
 | `tif` | Default | [Boundary](../src/extra.rs) | `tiff` (2) | TIFF image |
 | `tivo` | Default | [Boundary](translated.md) | `tivo` (1) | TiVo video record |

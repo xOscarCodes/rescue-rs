@@ -91,7 +91,7 @@ fn block_only(s: &Signature) -> bool {
         && (s.magic.len() == 1
             || matches!(
                 s.key.as_str(),
-                "dovecot" | "ecryptfs" | "fat" | "ext2" | "xfs" | "dta" | "myi"
+                "dovecot" | "ecryptfs" | "fat" | "ext2" | "xfs" | "dta" | "myi" | "tga"
             )
             || (s.key == "crw" && s.magic.len() == 2))
 }
